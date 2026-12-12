@@ -2,11 +2,12 @@
  *
  *   filescape [FOLDER]        (default: your home folder)
  *
- * Folders are platforms, files are blocks on them (taller = bigger), and the tree
+ * Folders are platforms, files are blocks on them (wider = bigger), and the tree
  * of folders runs away from you. Scanning happens in the background; the
  * landscape grows as folders are read. Nothing is drawn unless something moved. */
 #define _GNU_SOURCE
 #include <SDL2/SDL.h>
+#include <ctype.h>
 #include <epoxy/gl.h>
 #include <limits.h>
 #include <spawn.h>
@@ -39,6 +40,20 @@ static int mouse_x, mouse_y, need_pick = 0;
 static const uint8_t WHITE[4] = {255, 255, 255, 255}, DIM[4] = {178, 171, 230, 255},
                      CYAN[4] = {79, 227, 255, 255}, PINK[4] = {255, 79, 216, 255},
                      PANEL[4] = {11, 8, 32, 200}, LABEL_BG[4] = {11, 8, 32, 150};
+
+/* search: results gathered into one neighbourhood in front of the tree */
+#define MAX_RESULTS 2000
+static int typing = 0, swallow_slash = 0;
+static char query[256], shown_query[256];
+static uint32_t results[MAX_RESULTS], nresults = 0, total_matches = 0;
+static Spot spots[MAX_RESULTS], sbase;
+static uint32_t marked = NONE;               /* glows after "go to its location" */
+
+/* right-click menu */
+enum { M_GOTO, M_OPEN, M_SHOW, M_COPY, M_COUNT };
+static int menu_open = 0, menu_x, menu_y, menu_sel = -1;
+static uint32_t menu_target = NONE;
+#define MENU_ROW 28
 
 static double now(void) { return SDL_GetPerformanceCounter() / (double)SDL_GetPerformanceFrequency(); }
 
@@ -140,7 +155,139 @@ static void open_node(uint32_t i)
 static void relayout(void)
 {
     layout_build(&tree, &scene, show_hidden);
+    if (nresults) layout_search(&tree, &scene, results, nresults, spots, &sbase);
     render_upload(&scene);
+}
+
+/* ---- search -------------------------------------------------------------------- */
+
+static int cmp_result(const void *a, const void *b)
+{
+    const Node *x = &tree.n[*(const uint32_t *)a], *y = &tree.n[*(const uint32_t *)b];
+    if ((x->kind == K_DIR) != (y->kind == K_DIR)) return x->kind == K_DIR ? -1 : 1;
+    return x->size < y->size ? 1 : x->size > y->size ? -1 : 0;     /* biggest first */
+}
+
+static void fly_to_results(void)
+{
+    if (!nresults) return;
+    float size = sbase.w * 0.62f > sbase.d * 1.1f ? sbase.w * 0.62f : sbase.d * 1.1f;
+    focus = NONE;
+    fly_to(sbase.x, sbase.z, size + 8);
+}
+
+static void run_search(void)
+{
+    nresults = total_matches = 0;
+    snprintf(shown_query, sizeof shown_query, "%s", query);
+    if (query[0])
+        for (uint32_t i = 1; i < tree.count; i++) {
+            Node *n = &tree.n[i];
+            if (!show_hidden && n->hidden) continue;
+            if (!strcasestr(tree_name(&tree, i), query)) continue;
+            total_matches++;
+            if (nresults < MAX_RESULTS) results[nresults++] = i;
+        }
+    qsort(results, nresults, sizeof *results, cmp_result);
+    tree_changed = 1; last_layout = 0;
+    if (nresults) pending_fly = SEARCH_BASE;
+}
+
+static void clear_search(void)
+{
+    if (!nresults && !shown_query[0]) return;
+    nresults = total_matches = 0;
+    shown_query[0] = 0;
+    tree_changed = 1; last_layout = 0;
+}
+
+/* open every folder on the way down to i, then fly to it there */
+static void go_to_location(uint32_t i)
+{
+    if (i == NONE || i >= tree.count) return;
+    for (uint32_t p = tree.n[i].parent; p != NONE; p = tree.n[p].parent) tree.n[p].collapsed = 0;
+    if (show_hidden == 0)
+        for (uint32_t p = i; p != NONE; p = tree.n[p].parent)
+            if (tree.n[p].hidden) { show_hidden = 1; break; }
+    marked = i;
+    tree_changed = 1; last_layout = 0;
+    pending_fly = i;
+}
+
+static void spawn(char *const argv[])
+{
+    pid_t pid;
+    posix_spawnp(&pid, argv[0], NULL, NULL, argv, environ);
+}
+
+static void show_in_file_manager(uint32_t i)
+{
+    char path[PATH_MAX], uri[PATH_MAX * 3 + 16] = "array:string:file://", *o = uri + strlen(uri);
+    if (i == NONE || tree_path(&tree, i, path, sizeof path)) return;
+    for (const unsigned char *c = (const unsigned char *)path; *c; c++)
+        if (isalnum(*c) || strchr("/-._~", *c)) *o++ = (char)*c;
+        else o += sprintf(o, "%%%02X", *c);
+    *o = 0;
+    char *argv[] = {"dbus-send", "--session", "--type=method_call", "--dest=org.freedesktop.FileManager1",
+                    "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1.ShowItems",
+                    uri, "string:", NULL};
+    spawn(argv);
+}
+
+static const char *menu_label(int k)
+{
+    int dir = menu_target != NONE && tree.n[menu_target].kind == K_DIR;
+    switch (k) {
+    case M_GOTO: return "Go to its location";
+    case M_OPEN: return dir ? "Open in file manager" : "Open";
+    case M_SHOW: return dir ? "Show in its parent folder" : "Show in file manager";
+    default:     return "Copy path";
+    }
+}
+
+static float menu_width(void)
+{
+    float w = 0;
+    for (int k = 0; k < M_COUNT; k++) { float t = text_width(14, menu_label(k)); if (t > w) w = t; }
+    return w + 32;
+}
+
+static int menu_item_at(int x, int y)
+{
+    if (!menu_open || x < menu_x || x > menu_x + menu_width()) return -1;
+    int k = (y - menu_y - 30) / MENU_ROW;
+    return y >= menu_y + 30 && k < M_COUNT ? k : -1;
+}
+
+static void menu_do(int k)
+{
+    uint32_t t = menu_target;
+    menu_open = 0;
+    if (t == NONE || t >= tree.count) return;
+    char path[PATH_MAX];
+    if (k == M_GOTO) go_to_location(t);
+    else if (k == M_OPEN) open_node(t);
+    else if (k == M_SHOW) show_in_file_manager(t);
+    else if (k == M_COPY && !tree_path(&tree, t, path, sizeof path)) SDL_SetClipboardText(path);
+}
+
+static void draw_menu(void)
+{
+    if (!menu_open) return;
+    float w = menu_width(), h = 30 + MENU_ROW * M_COUNT + 6;
+    if (menu_x + w > win_w) menu_x = win_w - (int)w - 4;
+    if (menu_y + h > win_h) menu_y = win_h - (int)h - 4;
+    const uint8_t BG[4] = {18, 14, 44, 240}, EDGE[4] = {79, 227, 255, 255}, SEL[4] = {255, 79, 216, 110};
+    text_rect(menu_x - 1, menu_y - 1, w + 2, h + 2, EDGE);
+    text_rect(menu_x, menu_y, w, h, BG);
+    char name[64];
+    snprintf(name, sizeof name, "%s", tree_name(&tree, menu_target));
+    text_draw(menu_x + 14, menu_y + 20, 12, name, DIM);
+    for (int k = 0; k < M_COUNT; k++) {
+        float y = menu_y + 30 + k * MENU_ROW;
+        if (k == menu_sel) text_rect(menu_x + 3, y, w - 6, MENU_ROW, SEL);
+        text_draw(menu_x + 14, y + 19, 14, menu_label(k), WHITE);
+    }
 }
 
 /* ---- labels and the information bar ------------------------------------------ */
@@ -194,6 +341,22 @@ static void draw_labels(Mat4 vp)
     for (int y = 0; y < 5; y++) memset(occ + y * occ_w, 1, (size_t)occ_w);
     for (int y = occ_h - 9; y < occ_h; y++) if (y >= 0) memset(occ + y * occ_w, 1, (size_t)occ_w);
 
+    /* the search neighbourhood: its heading, then every result's name */
+    if (nresults) {
+        float sx, sy, depth;
+        if (project(vp, sbase.x, PLATFORM_H, sbase.z + sbase.d / 2, win_w, win_h, &sx, &sy, &depth)) {
+            char h[320];
+            snprintf(h, sizeof h, "Search: \u201c%s\u201d", shown_query);
+            float w = text_width(15, h);
+            if (occupy(sx - w / 2 - 6, sy + 6, sx + w / 2 + 6, sy + 30)) {
+                text_rect(sx - w / 2 - 6, sy + 6, w + 12, 24, LABEL_BG);
+                text_draw(sx - w / 2, sy + 24, 15, h, PINK);
+            }
+        }
+        for (uint32_t k = 0; k < nresults; k++)
+            label(vp, results[k], spots[k].x, PLATFORM_H + spots[k].h, spots[k].z, 12, 140);
+    }
+
     static Cand *cand;
     static uint32_t cap;
     uint32_t n = 0;
@@ -229,6 +392,25 @@ static void draw_hud(void)
     text_rect(0, 0, (float)win_w, 34, PANEL);
     float x = text_draw(14, 23, 15, "FILESCAPE", CYAN);
     if (focus != NONE && !tree_path(&tree, focus, a, sizeof a)) text_draw(x + 16, 23, 14, a, WHITE);
+    else if (nresults || shown_query[0]) {
+        char r[400], t1[32], t2[32];
+        group(nresults, t1, sizeof t1); group(total_matches, t2, sizeof t2);
+        if (!total_matches) snprintf(r, sizeof r, "Nothing found for \u201c%s\u201d   Esc: clear", shown_query);
+        else if (total_matches > nresults)
+            snprintf(r, sizeof r, "Biggest %s of %s results for \u201c%s\u201d   Esc: clear", t1, t2, shown_query);
+        else snprintf(r, sizeof r, "%s result%s for \u201c%s\u201d   Esc: clear", t1, nresults == 1 ? "" : "s", shown_query);
+        text_draw(x + 16, 23, 14, r, PINK);
+    }
+    if (typing) {                       /* the search box */
+        float bw = 520, bx = (win_w - bw) / 2;
+        const uint8_t EDGE[4] = {255, 79, 216, 255}, BG[4] = {18, 14, 44, 240};
+        text_rect(bx - 1, 45, bw + 2, 46, EDGE);
+        text_rect(bx, 46, bw, 44, BG);
+        float qx = text_draw(bx + 14, 74, 16, "Search ", PINK);
+        qx = text_draw(qx + 4, 74, 16, query, WHITE);
+        if ((SDL_GetTicks() / 500) % 2 == 0) text_rect(qx + 2, 58, 2, 22, WHITE);
+        text_draw(bx + bw - text_width(11, "Enter: find   Esc: cancel") - 12, 74, 11, "Enter: find   Esc: cancel", DIM);
+    }
     group(tree.files, b, sizeof b);
     group(tree.dirs, c, sizeof c);
     char sz[32];
@@ -254,12 +436,16 @@ static void draw_hud(void)
         } else {
             snprintf(line, sizeof line, "%s · modified %s", sz, when);
         }
+        if (nresults && n->parent != NONE && !tree_path(&tree, n->parent, a, sizeof a)) {
+            size_t l = strlen(line);
+            snprintf(line + l, sizeof line - l, " · in %s", a);
+        }
         float x2 = text_draw(14, (float)win_h - 42, 15, tree_name(&tree, hover), WHITE);
         text_draw(x2 + 14, (float)win_h - 42, 13, line, DIM);
     }
     text_draw(14, (float)win_h - 16, 12,
-              "Drag: turn   Right-drag: move   Wheel: zoom   Click: fly to   Double-click / Enter: open   "
-              "Backspace: up   C: fold   E: open all inside   H: hidden files   F: see all   Esc: quit", DIM);
+              "Drag: turn   Right-drag: move   Wheel: zoom   Click: fly to   Double-click: open   Right-click: menu   "
+              "/: search   Tab: results   Backspace: up   C: fold   E: open all   H: hidden   F: see all   Q: quit", DIM);
 }
 
 /* ---- main --------------------------------------------------------------------- */
@@ -284,6 +470,7 @@ int main(int argc, char **argv)
     SDL_GLContext gl = SDL_GL_CreateContext(win);
     if (!gl) { fprintf(stderr, "OpenGL 3.3: %s\n", SDL_GetError()); return 1; }
     SDL_GL_SetSwapInterval(1);
+    SDL_StopTextInput();                    /* typed text only while searching */
     glEnable(GL_MULTISAMPLE);
     render_init();
     if (text_init()) return 1;
@@ -299,7 +486,8 @@ int main(int argc, char **argv)
         SDL_Event ev;
         int animating = anim_t < 1;
         int have = animating || dirty ? SDL_PollEvent(&ev)
-                 : SDL_WaitEventTimeout(&ev, tree_changed ? 100 : 1000);
+                 : SDL_WaitEventTimeout(&ev, tree_changed || typing ? 100 : 1000);
+        if (typing) dirty = 1;
         for (; have; have = SDL_PollEvent(&ev)) {
             switch (ev.type) {
             case SDL_QUIT: running = 0; break;
@@ -310,18 +498,31 @@ int main(int argc, char **argv)
                 dirty = 1;
                 break;
             case SDL_MOUSEBUTTONDOWN:
+                if (menu_open) {            /* a click on the menu picks; anywhere else closes it */
+                    int k = menu_item_at(ev.button.x, ev.button.y);
+                    if (k >= 0 && ev.button.button == SDL_BUTTON_LEFT) menu_do(k);
+                    menu_open = 0; dirty = 1; button = 0;
+                    break;
+                }
                 button = ev.button.button; dragging = 0;
                 down_x = ev.button.x; down_y = ev.button.y;
                 break;
             case SDL_MOUSEBUTTONUP:
+                if (!button) break;     /* the press closed the menu */
                 if (!dragging && ev.button.button == SDL_BUTTON_LEFT && hover != NONE) {
                     if (ev.button.clicks >= 2) open_node(hover);
                     else fly_to_node(hover);
+                }
+                if (!dragging && ev.button.button == SDL_BUTTON_RIGHT && hover != NONE) {
+                    menu_open = 1; menu_target = hover; menu_sel = -1;
+                    menu_x = ev.button.x + 2; menu_y = ev.button.y + 2;
+                    dirty = 1;
                 }
                 button = 0; dragging = 0;
                 break;
             case SDL_MOUSEMOTION: {
                 mouse_x = ev.motion.x; mouse_y = ev.motion.y; mouse_in = 1;
+                if (menu_open) { menu_sel = menu_item_at(mouse_x, mouse_y); dirty = 1; break; }
                 if (button && (abs(mouse_x - down_x) > 3 || abs(mouse_y - down_y) > 3)) dragging = 1;
                 if (dragging && button == SDL_BUTTON_LEFT) {
                     cam.yaw -= ev.motion.xrel * 0.006f;
@@ -345,11 +546,45 @@ int main(int argc, char **argv)
                 if (cam.dist > 6000) cam.dist = 6000;
                 anim_t = 1; need_pick = 1; dirty = 1;
                 break;
+            case SDL_TEXTINPUT:
+                if (typing) {
+                    if (swallow_slash && !strcmp(ev.text.text, "/")) { swallow_slash = 0; break; }
+                    swallow_slash = 0;
+                    size_t l = strlen(query);
+                    if (l + strlen(ev.text.text) < sizeof query - 1) strcat(query, ev.text.text);
+                    dirty = 1;
+                }
+                break;
             case SDL_KEYDOWN: {
                 SDL_Keycode k = ev.key.keysym.sym;
+                dirty = 1;
+                if (menu_open) {
+                    if (k == SDLK_ESCAPE) menu_open = 0;
+                    else if (k == SDLK_DOWN) menu_sel = (menu_sel + 1) % M_COUNT;
+                    else if (k == SDLK_UP) menu_sel = (menu_sel + M_COUNT - 1) % M_COUNT;
+                    else if (k == SDLK_RETURN && menu_sel >= 0) menu_do(menu_sel);
+                    break;
+                }
+                if (typing) {
+                    if (k == SDLK_ESCAPE) { typing = 0; SDL_StopTextInput(); }
+                    else if (k == SDLK_RETURN || k == SDLK_KP_ENTER) { typing = 0; SDL_StopTextInput(); run_search(); }
+                    else if (k == SDLK_BACKSPACE && query[0]) {
+                        size_t l = strlen(query);
+                        do l--; while (l > 0 && ((unsigned char)query[l] & 0xC0) == 0x80);   /* whole UTF-8 letter */
+                        query[l] = 0;
+                    }
+                    break;
+                }
+                if (k == SDLK_SLASH || (k == SDLK_f && (ev.key.keysym.mod & KMOD_CTRL))) {
+                    typing = 1; swallow_slash = k == SDLK_SLASH; query[0] = 0;
+                    SDL_StartTextInput();
+                    break;
+                }
                 float step = cam.dist * 0.08f;
                 float fx = -sinf(cam.yaw), fz = -cosf(cam.yaw), rx = cosf(cam.yaw), rz = -sinf(cam.yaw);
-                if (k == SDLK_ESCAPE || k == SDLK_q) running = 0;
+                if (k == SDLK_q) running = 0;
+                else if (k == SDLK_ESCAPE) { clear_search(); marked = NONE; }
+                else if (k == SDLK_TAB) fly_to_results();
                 else if (k == SDLK_BACKSPACE && focus != NONE && tree.n[focus].parent != NONE) fly_to_node(tree.n[focus].parent);
                 else if (k == SDLK_HOME) fly_to_node(0);
                 else if (k == SDLK_f) fit_all();
@@ -393,7 +628,8 @@ int main(int argc, char **argv)
             last_layout = t;
             tree_changed = 0;
             dirty = 1; need_pick = 1;
-            if (pending_fly != NONE) { uint32_t f = pending_fly; pending_fly = NONE; fly_to_node(f); }
+            if (pending_fly == SEARCH_BASE) { pending_fly = NONE; fly_to_results(); }
+            else if (pending_fly != NONE) { uint32_t f = pending_fly; pending_fly = NONE; fly_to_node(f); }
             else if (first_fit) fly_to_node(0);
             if (first_fit && !scan_busy(scanner)) first_fit = 0;
         }
@@ -413,12 +649,14 @@ int main(int argc, char **argv)
         Mat4 vp = view_proj(eye);
         if (need_pick) {          /* not over the bars, and only once the mouse has been in */
             int over_bar = mouse_y < 34 || mouse_y > win_h - 66;
-            hover = mouse_in && !over_bar ? render_pick(vp, win_w, win_h, mouse_x, mouse_y) : NONE;
+            hover = mouse_in && !over_bar && !menu_open ? render_pick(vp, win_w, win_h, mouse_x, mouse_y) : NONE;
+            if (hover == SEARCH_BASE) hover = NONE;
             need_pick = 0;
         }
-        render_scene(vp, eye, cam.dist, hover, focus, win_w, win_h);
+        render_scene(vp, eye, cam.dist, hover != NONE ? hover : marked, focus, win_w, win_h);
         draw_labels(vp);
         draw_hud();
+        draw_menu();
         text_flush(win_w, win_h);
         SDL_GL_SwapWindow(win);
         dirty = 0;
