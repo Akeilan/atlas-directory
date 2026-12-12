@@ -95,31 +95,6 @@ static Mat4 view_proj(float eye[3])
     return mat_mul(p, v);
 }
 
-/* where the ray through pixel (mx, my) meets the ground the camera looks at */
-static int ground_under(int mx, int my, float *gx, float *gz)
-{
-    float e[3];
-    eye_of(&cam, e);
-    float f[3] = {cam.tx - e[0], 0.6f - e[1], cam.tz - e[2]};
-    float fl = sqrtf(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
-    for (int i = 0; i < 3; i++) f[i] /= fl;
-    float r[3] = {-f[2], 0, f[0]};                               /* forward x up */
-    float rl = sqrtf(r[0] * r[0] + r[2] * r[2]);
-    r[0] /= rl; r[2] /= rl;
-    float u[3] = {r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]};
-    float th = tanf(0.9f / 2), aspect = (float)win_w / (float)win_h;
-    float nx = (2.0f * mx / win_w - 1) * th * aspect, ny = (1 - 2.0f * my / win_h) * th;
-    float d[3];
-    for (int i = 0; i < 3; i++) d[i] = f[i] + r[i] * nx + u[i] * ny;
-    if (d[1] > -1e-4f) return 0;                                 /* above the horizon */
-    float t = (0.6f - e[1]) / d[1];
-    float len = t * sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-    if (t <= 0 || len > cam.dist * 8) return 0;                  /* too far off to aim at */
-    *gx = e[0] + d[0] * t;
-    *gz = e[2] + d[2] * t;
-    return 1;
-}
-
 static void fly_to(float tx, float tz, float dist)
 {
     cam_from = cam;
@@ -470,7 +445,7 @@ static void draw_hud(void)
         text_draw(x2 + 14, (float)win_h - 42, 13, line, DIM);
     }
     text_draw(14, (float)win_h - 16, 12,
-              "Drag: move   Right-drag: turn   Wheel: zoom to pointer   Click: fly to   Double-click: open   Right-click: menu   "
+              "Drag: move   Right-drag: turn   Wheel: zoom   Click: fly to   Double-click: open   Right-click: menu   "
               "/: search   Tab: results   Backspace: up   C: fold   E: open all   H: hidden   F: see all   Q: quit", DIM);
 }
 
@@ -577,21 +552,12 @@ int main(int argc, char **argv)
                 need_pick = 1; dirty = 1;
                 break;
             }
-            case SDL_MOUSEWHEEL: {
-                float old = cam.dist;
+            case SDL_MOUSEWHEEL:
                 cam.dist *= powf(0.87f, (float)ev.wheel.y);
                 if (cam.dist < 2) cam.dist = 2;
                 if (cam.dist > 6000) cam.dist = 6000;
-                /* keep the ground under the pointer where it is: move toward it */
-                float gx, gz;
-                if (mouse_in && ground_under(mouse_x, mouse_y, &gx, &gz)) {
-                    float k = cam.dist / old;
-                    cam.tx = gx + (cam.tx - gx) * k;
-                    cam.tz = gz + (cam.tz - gz) * k;
-                }
                 anim_t = 1; need_pick = 1; dirty = 1;
                 break;
-            }
             case SDL_TEXTINPUT:
                 if (typing) {
                     if (swallow_slash && !strcmp(ev.text.text, "/")) { swallow_slash = 0; break; }
