@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Filescape
+GenericName=3D File Landscape
+Comment=Fly over your folders and files in 3D
+Exec=filescape %f
+Icon=filescape
+Terminal=false
+Categories=Utility;FileTools;

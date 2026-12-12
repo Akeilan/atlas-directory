@@ -1,0 +1,28 @@
+/* Filescape: where everything stands in the landscape, and what gets drawn. */
+#ifndef FS_LAYOUT_H
+#define FS_LAYOUT_H
+#include "tree.h"
+
+#define PLATFORM_H 0.35f
+
+typedef struct {            /* one box, as the graphics card reads it */
+    float x, y, z;          /* bottom centre */
+    float w, h, d;
+    uint8_t r, g, b, a;     /* a: 255 file, 128 folder platform */
+    uint32_t id;
+} Box;
+
+typedef struct { float x, y, z; } Vec3;
+
+typedef struct {
+    Box      *boxes;  uint32_t nboxes, cap_boxes;
+    Vec3     *lines;  uint32_t nlines, cap_lines;     /* pairs of points */
+    uint32_t *dirs;   uint32_t ndirs, cap_dirs;       /* folders on screen, for labels */
+    float minx, maxx, minz, maxz;
+} Scene;
+
+void layout_build(Tree *t, Scene *s, int show_hidden);
+void layout_colour(const Node *n, uint8_t rgb[3]);
+float file_height(uint64_t size);
+
+#endif
