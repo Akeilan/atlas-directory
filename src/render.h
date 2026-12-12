@@ -9,4 +9,10 @@ void     render_upload(const Scene *s);
 void     render_scene(Mat4 vp, const float eye[3], float dist, uint32_t hover, uint32_t focus, int w, int h);
 uint32_t render_pick(Mat4 vp, int w, int h, int mx, int my);   /* node under the mouse, or NONE */
 
+/* previews on the roofs, and one flat picture for the pane */
+void     render_layers(const int16_t *layer, uint32_t n);      /* per box: which tile, or -1 */
+void     render_tile(int layer, int nlayers, const uint16_t *levels);
+void     render_set_picture(const uint8_t *rgb, int w, int h);
+void     render_picture(float x, float y, int win_w, int win_h);
+
 #endif

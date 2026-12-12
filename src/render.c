@@ -1,6 +1,7 @@
 /* Filescape: drawing the landscape. Every block is one instance of a single cube,
  * so the whole scene is uploaded once and drawn in one call. */
 #include "render.h"
+#include "thumb.h"
 #include <epoxy/gl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,6 +11,9 @@ static GLuint cube_vbo, inst_vbo, box_vao, pick_vao, line_vao, line_vbo, grid_va
 static GLuint pick_fbo, pick_col, pick_depth;
 static int pick_w, pick_h;
 static uint32_t nboxes, nlines;
+static GLuint layer_vbo, tiles, pic_prog, pic_vao, pic_tex;
+static GLint pic_rect, pic_screen;
+static int pic_w, pic_h;
 static GLint bu_vp, bu_eye, bu_hover, bu_focus, pu_vp, lu_vp, lu_eye, gu_vp, gu_eye, bu_fog, lu_fog, gu_fog;
 
 GLuint gl_program(const char *vs, const char *fs)
@@ -43,15 +47,15 @@ static const char *BOX_VS =
     "#version 330 core\n"
     "layout(location=0) in vec3 p; layout(location=1) in vec3 nrm;\n"
     "layout(location=2) in vec3 ipos; layout(location=3) in vec3 isize; layout(location=4) in vec4 icol;\n"
-    "layout(location=5) in uint iid;\n"
-    "uniform mat4 vp; out vec3 wpos; out vec3 lpos; out vec3 vn; out vec4 col; flat out uint id; out vec3 sz;\n"
+    "layout(location=5) in uint iid; layout(location=6) in int ilayer;\n"
+    "uniform mat4 vp; flat out int layer; out vec3 wpos; out vec3 lpos; out vec3 vn; out vec4 col; flat out uint id; out vec3 sz;\n"
     "void main(){ vec3 w = ipos + vec3(p.x*isize.x, p.y*isize.y, p.z*isize.z);\n"
-    "  wpos=w; lpos=p+vec3(0.5,0.0,0.5); vn=nrm; col=icol; id=iid; sz=isize; gl_Position = vp*vec4(w,1); }\n";
+    "  wpos=w; lpos=p+vec3(0.5,0.0,0.5); vn=nrm; col=icol; id=iid; layer=ilayer; sz=isize; gl_Position = vp*vec4(w,1); }\n";
 
 static const char *BOX_FS =
     "#version 330 core\n"
-    "in vec3 wpos; in vec3 lpos; in vec3 vn; in vec4 col; flat in uint id; in vec3 sz;\n"
-    "uniform uint hover; uniform uint focus; out vec4 o;\n" FOG
+    "in vec3 wpos; in vec3 lpos; in vec3 vn; in vec4 col; flat in uint id; in vec3 sz; flat in int layer;\n"
+    "uniform sampler2DArray tiles; uniform uint hover; uniform uint focus; out vec4 o;\n" FOG
     "void main(){\n"
     "  bool platform = col.a < 0.75;\n"
     "  vec3 a = abs(vn);\n"
@@ -64,10 +68,13 @@ static const char *BOX_FS =
     "  float light = 0.45 + 0.55*max(dot(vn, normalize(vec3(0.4,1.0,0.6))), 0.0);\n"
     "  vec3 body = platform ? vec3(0.16,0.12,0.38)*light : col.rgb*0.42*light;\n"
     "  vec3 c = body + col.rgb*(line*1.1 + glow);\n"
+    "  vec3 pic = texture(tiles, vec3(lpos.xz, float(max(layer, 0)))).rgb;\n"
+    "  if (layer >= 0 && vn.y > 0.5) c = mix(pic, min(col.rgb*1.1, vec3(1.0)), line);\n"
     "  float a255 = col.a*255.0;\n"
     "  if (abs(a255-254.0) < 0.5 || abs(a255-127.0) < 0.5)\n"
     "    c = mix(c, vec3(1.0,0.31,0.85), 0.45) + vec3(1.0,0.31,0.85)*(line*1.4 + glow);\n"
-    "  if (id == hover) c = mix(c, vec3(1.0), 0.35) + col.rgb*0.3;\n"
+    "  if (id == hover && layer >= 0 && vn.y > 0.5) c = mix(c*1.1, vec3(1.0), smoothstep(0.35, 1.0, max(line, glow*2.5)));\n"
+    "  else if (id == hover) c = mix(c, vec3(1.0), 0.35) + col.rgb*0.3;\n"
     "  if (id == focus && platform) c += vec3(0.08,0.06,0.18);\n"
     "  o = vec4(mix(c, " BG ", fog(wpos)), 1.0); }\n";
 
@@ -101,6 +108,15 @@ static const char *GRID_FS =
     "  vec3 c = " BG " + vec3(0.12,0.10,0.35)*l;\n"
     "  o = vec4(mix(c, " BG ", fog(wpos)), 1.0); }\n";
 
+static const char *PIC_VS =
+    "#version 330 core\n"
+    "uniform vec4 rect; uniform vec2 screen; out vec2 uv;\n"
+    "void main(){ uv = vec2(gl_VertexID & 1, gl_VertexID >> 1); vec2 p = rect.xy + uv*rect.zw;\n"
+    "  gl_Position = vec4(p.x/screen.x*2.0-1.0, 1.0-p.y/screen.y*2.0, 0, 1); }\n";
+static const char *PIC_FS =
+    "#version 330 core\n"
+    "in vec2 uv; uniform sampler2D pic; out vec4 o; void main(){ o = vec4(texture(pic, uv).rgb, 1); }\n";
+
 static void cube(float *v)
 {
     /* 36 vertices: position (x,z in -0.5..0.5, y in 0..1) and normal */
@@ -129,7 +145,9 @@ static void instance_attribs(void)
     glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, sizeof(Box), (void *)12);
     glVertexAttribPointer(4, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(Box), (void *)24);
     glVertexAttribIPointer(5, 1, GL_UNSIGNED_INT, sizeof(Box), (void *)28);
-    for (int i = 2; i <= 5; i++) { glEnableVertexAttribArray(i); glVertexAttribDivisor(i, 1); }
+    glBindBuffer(GL_ARRAY_BUFFER, layer_vbo);
+    glVertexAttribIPointer(6, 1, GL_SHORT, 2, (void *)0);
+    for (int i = 2; i <= 6; i++) { glEnableVertexAttribArray(i); glVertexAttribDivisor(i, 1); }
 }
 
 void render_init(void)
@@ -157,6 +175,8 @@ void render_init(void)
     glBindBuffer(GL_ARRAY_BUFFER, cube_vbo);
     glBufferData(GL_ARRAY_BUFFER, sizeof v, v, GL_STATIC_DRAW);
     glGenBuffers(1, &inst_vbo);
+    glGenBuffers(1, &layer_vbo);
+    glGenTextures(1, &tiles);
 
     GLuint vaos[2];
     glGenVertexArrays(2, vaos);
@@ -229,8 +249,76 @@ void render_scene(Mat4 vp, const float eye[3], float dist, uint32_t hover, uint3
     glUniform2f(bu_fog, fs, fr);
     glUniform1ui(bu_hover, hover);
     glUniform1ui(bu_focus, focus);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, tiles);
     glBindVertexArray(box_vao);
     glDrawArraysInstanced(GL_TRIANGLES, 0, 36, (GLsizei)nboxes);
+}
+
+/* ---- previews ------------------------------------------------------------------ */
+
+void render_layers(const int16_t *layer, uint32_t n)
+{
+    glBindBuffer(GL_ARRAY_BUFFER, layer_vbo);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(n * sizeof *layer), layer, GL_STATIC_DRAW);
+}
+
+void render_tile(int layer, int nlayers, const uint16_t *levels)
+{
+    static int ready = 0;
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, tiles);
+    if (!ready) {                            /* the memory is only taken once there is a preview */
+        for (int l = 0; l < TILE_LEVELS; l++)
+            glTexImage3D(GL_TEXTURE_2D_ARRAY, l, GL_RGB565, TILE >> l, TILE >> l, nlayers, 0,
+                         GL_RGB, GL_UNSIGNED_SHORT_5_6_5, NULL);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, TILE_LEVELS - 1);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        if (epoxy_has_gl_extension("GL_EXT_texture_filter_anisotropic"))
+            glTexParameterf(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_ANISOTROPY_EXT, 8);
+        ready = 1;
+    }
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    for (int l = 0; l < TILE_LEVELS; l++) {
+        int s = TILE >> l;
+        glTexSubImage3D(GL_TEXTURE_2D_ARRAY, l, 0, 0, layer, s, s, 1, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, levels);
+        levels += s * s;
+    }
+}
+
+void render_set_picture(const uint8_t *rgb, int w, int h)
+{
+    if (!pic_tex) {
+        pic_prog = gl_program(PIC_VS, PIC_FS);
+        pic_rect = glGetUniformLocation(pic_prog, "rect");
+        pic_screen = glGetUniformLocation(pic_prog, "screen");
+        glGenVertexArrays(1, &pic_vao);
+        glGenTextures(1, &pic_tex);
+    }
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, pic_tex);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, w, h, 0, GL_RGB, GL_UNSIGNED_BYTE, rgb);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);       /* drawn at exactly its size */
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    pic_w = w; pic_h = h;
+}
+
+void render_picture(float x, float y, int win_w, int win_h)
+{
+    if (!pic_tex) return;
+    glUseProgram(pic_prog);
+    glUniform4f(pic_rect, x, y, (float)pic_w, (float)pic_h);
+    glUniform2f(pic_screen, (float)win_w, (float)win_h);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, pic_tex);
+    glBindVertexArray(pic_vao);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
 
 uint32_t render_pick(Mat4 vp, int w, int h, int mx, int my)

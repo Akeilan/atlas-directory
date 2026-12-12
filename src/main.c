@@ -26,6 +26,7 @@
 #include "layout.h"
 #include "math3d.h"
 #include "ops.h"
+#include "preview.h"
 #include "render.h"
 #include "scan.h"
 #include "text.h"
@@ -101,6 +102,7 @@ static double last_layout = 0;
 static uint32_t changed_dirs[256];
 static int nchanged = 0;
 static double changed_at = 0;
+static int want_previews = 0;                /* the view changed: see which blocks are worth a preview */
 
 static double now(void) { return SDL_GetPerformanceCounter() / (double)SDL_GetPerformanceFrequency(); }
 
@@ -344,6 +346,8 @@ static void relayout(void)
     if (nresults) layout_search(&tree, &scene, results, nresults, spots, &sbase);
     apply_marks();
     render_upload(&scene);
+    preview_assign(&scene);
+    want_previews = 1;
     watch_set(&tree, scene.dirs, scene.ndirs);
     marks_changed = 0;
 }
@@ -612,11 +616,25 @@ static int over_panel(int x, int y) { return panel_on && x >= panel_x() && y >= 
 
 #define CARD_H 226
 static uint32_t inspected = NONE;
+static int pic_state = PV_NONE, pic_w, pic_h;       /* the preview on the card */
+
+static int pic_space(void)                    /* room kept for it, so nothing jumps when it arrives */
+{
+    int h = win_h / 4;
+    return h < 110 ? 110 : h > 320 ? 320 : h;
+}
+
+/* asked once per frame, before anything is placed */
+static void card_update(void)
+{
+    if (inspected != NONE && !tree_alive(&tree, inspected)) inspected = NONE;
+    pic_state = inspected != NONE && panel_on
+              ? preview_pane(inspected, PANEL_W - 36, pic_space(), &pic_w, &pic_h) : PV_NONE;
+}
 
 static int card_h(void)
 {
-    if (inspected != NONE && !tree_alive(&tree, inspected)) inspected = NONE;
-    return inspected != NONE ? CARD_H : 0;
+    return inspected == NONE ? 0 : CARD_H + (pic_state != PV_NONE ? pic_space() + 14 : 0);
 }
 
 static void inspect(uint32_t i)               /* NONE clears it */
@@ -624,6 +642,7 @@ static void inspect(uint32_t i)               /* NONE clears it */
     if (marked == inspected) marked = NONE;
     inspected = i;
     if (i != NONE) marked = i;                /* it glows in the landscape */
+    card_update();
 }
 
 static const char *kind_word(const Node *n)
@@ -674,8 +693,11 @@ static void draw_card(float x0, float top)
     uint8_t rgb[3];
     layout_colour(n, rgb);
     uint8_t chip[4] = {rgb[0], rgb[1], rgb[2], 255};
-    text_rect(x0 + 1, top, PANEL_W - 1, CARD_H, BG);
-    text_rect(x0 + 1, top, 4, CARD_H, chip);
+    text_rect(x0 + 1, top, PANEL_W - 1, (float)card_h(), BG);
+    text_rect(x0 + 1, top, 4, (float)card_h(), chip);
+    if (pic_state == PV_WAIT)
+        text_draw(x0 + 18, top + 14 + pic_space() / 2, 12, "making a preview…", DIM);
+    if (pic_state != PV_NONE) top += pic_space() + 14;
 
     char path[PATH_MAX], parent[PATH_MAX], buf[PATH_MAX], fitted[PATH_MAX], a[40], b[40], sz[32];
     if (tree_path(&tree, i, path, sizeof path)) return;
@@ -758,10 +780,30 @@ static void build_rows(void)
         for (uint32_t c = tree.n[focus].first; c != NONE; c = tree.n[c].next)
             if (tree.n[c].kind != K_DIR && (show_hidden || !tree.n[c].hidden)) rows[nrows++] = c;
     }
+    static int last_card = 0;
+    int grew = (card_h() - last_card) / ROW_H;
+    last_card = card_h();
     if (panel_dir != focus) { panel_dir = focus; panel_scroll = 0; }
+    else if (grew) {                          /* the card opened or closed: keep the rows still if possible */
+        panel_scroll += grew;
+        for (uint32_t k = 0; k < nrows; k++)
+            if (rows[k] == inspected && (int)k < panel_scroll) panel_scroll = (int)k;
+    }
     int maxs = (int)nrows - list_rows_fit();
     if (panel_scroll > maxs) panel_scroll = maxs;
     if (panel_scroll < 0) panel_scroll = 0;
+}
+
+/* where the last click in the list landed: the card it opens moves the rows, so
+ * a double-click is judged by where they were */
+static uint32_t click_id = NONE;
+static int click_top, click_scroll;
+
+static int same_row_again(int y)
+{
+    return click_id != NONE && tree_alive(&tree, click_id) && y >= click_top &&
+           (uint32_t)((y - click_top) / ROW_H + click_scroll) < nrows &&
+           rows[(y - click_top) / ROW_H + click_scroll] == click_id;
 }
 
 static uint32_t row_at(int x, int y)
@@ -920,7 +962,8 @@ static void draw_labels(Mat4 vp)
             }
         }
         for (uint32_t k = 0; k < nresults; k++)
-            label(vp, results[k], spots[k].x, PLATFORM_H + spots[k].h, spots[k].z, 12, 140);
+            label(vp, results[k], spots[k].x, PLATFORM_H + spots[k].h,
+                  preview_has(results[k]) ? spots[k].z + spots[k].d / 2 : spots[k].z, 12, 140);
     }
 
     /* folders nearest first; close up, the files on them too (judged by each
@@ -948,7 +991,7 @@ static void draw_labels(Mat4 vp)
             for (uint32_t c = d->first; c != NONE; c = tree.n[c].next) {
                 Node *f = &tree.n[c];
                 if (f->kind == K_DIR || (!show_hidden && f->hidden)) continue;
-                label(vp, c, f->x, PLATFORM_H + f->h, f->z, 11, 30);
+                label(vp, c, f->x, PLATFORM_H + f->h, preview_has(c) ? f->z + f->d / 2 : f->z, 11, 30);
             }
     }
 }
@@ -1092,10 +1135,11 @@ int main(int argc, char **argv)
     render_init();
     if (text_init()) return 1;
 
-    unsigned wake = SDL_RegisterEvents(2), wake_watch = wake + 1;
+    unsigned wake = SDL_RegisterEvents(3), wake_watch = wake + 1, wake_thumb = wake + 2;
     tree_init(&tree);
     scanner = scan_start(&tree, root, wake);
     ops_init(&tree, scanner, say);
+    preview_init(&tree, wake_thumb);
     if (watch_init(wake_watch)) fprintf(stderr, "filescape: can't watch for changes on disk\n");
 
     int running = 1, dirty = 1, dragging = 0, button = 0, down_x = 0, down_y = 0;
@@ -1104,7 +1148,7 @@ int main(int argc, char **argv)
     while (running) {
         SDL_Event ev;
         int animating = anim_t < 1;
-        int busy = tree_changed || editing || ops_copying() || nchanged;
+        int busy = tree_changed || editing || ops_copying() || nchanged || want_previews;
         int have = animating || dirty ? SDL_PollEvent(&ev)
                  : SDL_WaitEventTimeout(&ev, busy ? 100 : notice[0] ? 250 : 1000);
         if (notice[0] && now() - notice_at > 6) { notice[0] = 0; dirty = 1; }
@@ -1147,9 +1191,16 @@ int main(int argc, char **argv)
                     }
                     carrying = NONE;
                 } else if (!dragging && ev.button.button == SDL_BUTTON_LEFT) {
+                    int twice = ev.button.clicks == 2;
+                    if (in_list) {
+                        if (twice && !ctrl && same_row_again(ev.button.y)) row = hover = click_id;
+                        else twice = 0;
+                        click_id = row == UP_ROW ? NONE : row;
+                        click_top = list_top(); click_scroll = panel_scroll;
+                    }
                     if (row == UP_ROW) {
                         if (focus != NONE && tree.n[focus].parent != NONE) fly_to_node(tree.n[focus].parent);
-                    } else if (ev.button.clicks == 2 && hover != NONE && !ctrl) {
+                    } else if (twice && hover != NONE && !ctrl) {
                         /* double-click: a file opens in its app; a folder opens (or closes) */
                         Node *hn = &tree.n[hover];
                         if (hn->kind != K_DIR) open_node(hover);
@@ -1157,7 +1208,7 @@ int main(int argc, char **argv)
                         else if (hn->collapsed) fly_to_node(hover);
                         else if (hover != 0) { close_dir(hover); relayout_soon(); focus = hover; }
                     } else if (ctrl && hover != NONE) sel_toggle(hover);
-                    else if (hover != NONE && ev.button.clicks == 1) inspect(hover);   /* its details, on the right */
+                    else if (hover != NONE) inspect(hover);   /* its details, on the right */
                     else if (!in_list && hover == NONE) { sel_clear(); inspect(NONE); }   /* empty ground */
                 }
                 if (!dragging && ev.button.button == SDL_BUTTON_RIGHT &&
@@ -1295,6 +1346,7 @@ int main(int argc, char **argv)
             }
             default:
                 if (ev.type == wake) { if (scan_merge(scanner, &tree)) tree_changed = 1; }
+                else if (ev.type == wake_thumb) { if (preview_take(&scene)) dirty = 1; }
                 else if (ev.type == wake_watch) {
                     uint32_t got[256];
                     int n = watch_take(got, 256);
@@ -1341,10 +1393,20 @@ int main(int argc, char **argv)
             dirty = 1; need_pick = 1;
         }
         prev = t;
+        /* standing still, or now and then while moving: previews for what's in view */
+        static double last_want;
+        if (want_previews && anim_t >= 1 && t - last_want > 0.2) {
+            float e[3];
+            preview_update(&scene, view_proj(e), view_w(), win_h);
+            want_previews = 0; last_want = t;
+        }
         if (!dirty) continue;
 
         float eye[3];
         Mat4 vp = view_proj(eye);
+        static Mat4 last_vp;
+        if (memcmp(&vp, &last_vp, sizeof vp)) { last_vp = vp; want_previews = 1; }
+        card_update();
         build_rows();
         if (need_pick) {          /* the list, or the landscape (not over the bars) */
             int over_bar = mouse_y < 34 || mouse_y > win_h - 66;
@@ -1362,6 +1424,10 @@ int main(int argc, char **argv)
         glViewport(0, 0, win_w, win_h);
         draw_labels(vp);
         draw_panel();
+        if (pic_state == PV_READY) {            /* over the card, under any menu */
+            text_flush(win_w, win_h);
+            render_picture((float)(panel_x() + 4 + (PANEL_W - 4 - pic_w) / 2), (float)(34 + 12 + (pic_space() - pic_h) / 2), win_w, win_h);
+        }
         draw_hud();
         draw_menu();
         draw_carry();
@@ -1370,6 +1436,7 @@ int main(int argc, char **argv)
         SDL_GL_SwapWindow(win);
         dirty = 0;
     }
+    preview_stop();
     scan_stop(scanner);
     SDL_GL_DeleteContext(gl);
     SDL_DestroyWindow(win);
