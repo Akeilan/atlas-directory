@@ -35,5 +35,7 @@ uint32_t    tree_add(Tree *t, uint32_t parent, const char *name, int kind, uint6
 const char *tree_name(const Tree *t, uint32_t i);
 int         tree_path(const Tree *t, uint32_t i, char *buf, size_t len);
 int         tree_visible(const Tree *t, uint32_t i, int show_hidden);
+void        tree_move(Tree *t, uint32_t i, uint32_t to);
+int         tree_within(const Tree *t, uint32_t a, uint32_t b);
 
 #endif

@@ -116,3 +116,44 @@ int tree_visible(const Tree *t, uint32_t i, int show_hidden)
     }
     return 1;
 }
+
+/* Move node i under a new parent folder (after the file itself was moved on
+ * disk): unlink, fix sizes and counts on both sides, insert in name order. */
+void tree_move(Tree *t, uint32_t i, uint32_t to)
+{
+    Node *n = &t->n[i];
+    uint32_t from = n->parent;
+    if (from == NONE || to == NONE || from == to) return;
+
+    Node *p = &t->n[from];                       /* unlink from the old parent */
+    uint32_t prev = NONE;
+    for (uint32_t c = p->first; c != NONE && c != i; c = t->n[c].next) prev = c;
+    if (prev == NONE) p->first = n->next; else t->n[prev].next = n->next;
+    if (p->last == i) p->last = prev;
+    if (n->kind == K_DIR) p->ndirs--; else p->nfiles--;
+    for (uint32_t a = from; a != NONE; a = t->n[a].parent) t->n[a].size -= n->size;
+
+    Node *q = &t->n[to];                         /* files first, then folders, by name */
+    const char *nm = tree_name(t, i);
+    prev = NONE;
+    for (uint32_t c = q->first; c != NONE; c = t->n[c].next) {
+        Node *k = &t->n[c];
+        int before = (n->kind == K_DIR) != (k->kind == K_DIR) ? n->kind != K_DIR
+                                                              : strcasecmp(nm, tree_name(t, c)) < 0;
+        if (before) break;
+        prev = c;
+    }
+    n->next = prev == NONE ? q->first : t->n[prev].next;
+    if (prev == NONE) q->first = i; else t->n[prev].next = i;
+    if (n->next == NONE) q->last = i;
+    n->parent = to;
+    if (n->kind == K_DIR) q->ndirs++; else q->nfiles++;
+    for (uint32_t a = to; a != NONE; a = t->n[a].parent) t->n[a].size += n->size;
+}
+
+/* is a inside b (or b itself)? */
+int tree_within(const Tree *t, uint32_t a, uint32_t b)
+{
+    for (; a != NONE; a = t->n[a].parent) if (a == b) return 1;
+    return 0;
+}
