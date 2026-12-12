@@ -91,6 +91,8 @@ static uint32_t menu_target = NONE;          /* NONE: the ground (the folder you
 
 /* moving things: hold the left button on a file or folder and drag it */
 static uint32_t pressed_on = NONE, carrying = NONE;
+static int press_ctrl = 0;                   /* Ctrl was down at the press */
+static uint32_t last_plain = NONE;           /* the last plain click: Ctrl+click adds to it */
 static char notice[PATH_MAX * 2];
 static double notice_at = 0;
 
@@ -307,6 +309,15 @@ static void sel_toggle(uint32_t i)
     sel_mark(i, 0);
     for (uint32_t k = 0; k < nsel; k++) if (sel[k] == i) { sel[k] = sel[--nsel]; break; }
     marks_changed = 1;
+}
+
+/* add to the selection; the first time, what was just clicked plainly comes along */
+static void select_also(uint32_t i)
+{
+    if (!nsel && last_plain != NONE && last_plain != i && tree_alive(&tree, last_plain) &&
+        !tree_within(&tree, i, last_plain) && !tree_within(&tree, last_plain, i)) sel_add(last_plain);
+    last_plain = NONE;
+    sel_add(i);
 }
 
 static void sel_prune(void)                  /* drop what's no longer there */
@@ -1056,9 +1067,11 @@ static void draw_hud(void)
         }
         float x2 = text_draw(14, (float)win_h - 42, 15, tree_name(&tree, hover), WHITE);
         text_draw(x2 + 14, (float)win_h - 42, 13, line, DIM);
-    } else if (nsel) {
-        snprintf(line, sizeof line, "%u selected   Ctrl+C copy · Ctrl+X cut · Delete: Trash · Esc: clear", nsel);
-        text_draw(14, (float)win_h - 42, 14, line, PINK);
+    }
+    if (nsel) {
+        snprintf(line, sizeof line, "%u selected   Drag one to move them all · Right-click one for the menu · Ctrl+C copy · Ctrl+X cut · Delete: Trash · Esc: clear", nsel);
+        text_rect(0, (float)win_h - 96, text_width(14, line) + 28, 30, PANEL);
+        text_draw(14, (float)win_h - 76, 14, line, PINK);
     }
     text_draw(14, (float)win_h - 16, 12,
               "Click: details   Double-click: open / close   Ctrl+click: select   Drag: move it   Right-click: menu   /: search   "
@@ -1088,7 +1101,7 @@ static void draw_carry(void)
 static void draw_notice(void)
 {
     if (!notice[0]) return;
-    float w = text_width(14, notice), x = (win_w - (panel_on ? PANEL_W : 0) - w) / 2, y = win_h - 108;
+    float w = text_width(14, notice), x = (win_w - (panel_on ? PANEL_W : 0) - w) / 2, y = win_h - (nsel ? 140 : 108);
     const uint8_t EDGE[4] = {255, 79, 216, 255}, BG[4] = {18, 14, 44, 235};
     text_rect(x - 15, y - 1, w + 30, 34, EDGE);
     text_rect(x - 14, y, w + 28, 32, BG);
@@ -1172,11 +1185,12 @@ int main(int argc, char **argv)
                 if (editing && editing != E_SEARCH) end_edit(1);   /* clicking away keeps the new name */
                 button = ev.button.button; dragging = 0;
                 down_x = ev.button.x; down_y = ev.button.y;
+                press_ctrl = (SDL_GetModState() & KMOD_CTRL) != 0;
                 pressed_on = button == SDL_BUTTON_LEFT && hover != NONE && hover != 0 ? hover : NONE;
                 break;
             case SDL_MOUSEBUTTONUP: {
                 if (!button) break;     /* the press closed the menu */
-                int ctrl = (SDL_GetModState() & KMOD_CTRL) != 0;
+                int ctrl = press_ctrl;
                 int in_list = over_panel(ev.button.x, ev.button.y);
                 uint32_t row = in_list ? row_at(ev.button.x, ev.button.y) : NONE;
                 if (carrying != NONE) {             /* dropped: move it (or the selection) there */
@@ -1191,6 +1205,7 @@ int main(int argc, char **argv)
                     carrying = NONE;
                 } else if (!dragging && ev.button.button == SDL_BUTTON_LEFT) {
                     int twice = ev.button.clicks == 2;
+                    if (pressed_on != NONE) { hover = pressed_on; if (in_list) row = hover; }   /* where it began counts */
                     if (in_list) {
                         if (twice && !ctrl && same_row_again(ev.button.y)) row = hover = click_id;
                         else twice = 0;
@@ -1201,17 +1216,22 @@ int main(int argc, char **argv)
                         if (focus != NONE && tree.n[focus].parent != NONE) fly_to_node(tree.n[focus].parent);
                     } else if (twice && hover != NONE && !ctrl) {
                         /* double-click: a file opens in its app; a folder opens (or closes) */
+                        last_plain = NONE;
                         Node *hn = &tree.n[hover];
                         if (hn->kind != K_DIR) open_node(hover);
                         else if (in_list) { sel_clear(); fly_to_node(hover); }
                         else if (hn->collapsed) fly_to_node(hover);
                         else if (hover != 0) { close_dir(hover); relayout_soon(); focus = hover; }
-                    } else if (ctrl && hover != NONE) sel_toggle(hover);
-                    else if (hover != NONE) inspect(hover);   /* its details, on the right */
-                    else if (!in_list && hover == NONE) { sel_clear(); inspect(NONE); }   /* empty ground */
+                    } else if (ctrl && hover != NONE) {
+                        if (is_sel(hover)) sel_toggle(hover); else select_also(hover);
+                    } else if (hover != NONE) { last_plain = hover; inspect(hover); }   /* its details, on the right */
+                    else if (!in_list && hover == NONE) { sel_clear(); last_plain = NONE; inspect(NONE); }   /* empty ground */
                 }
                 if (!dragging && ev.button.button == SDL_BUTTON_RIGHT &&
-                    (!in_list || row != UP_ROW)) open_menu(hover, ev.button.x, ev.button.y);
+                    (!in_list || row != UP_ROW)) {
+                    if (ctrl && hover != NONE) select_also(hover);       /* Ctrl+right-click: this one too */
+                    open_menu(hover, ev.button.x, ev.button.y);
+                }
                 pressed_on = NONE;
                 dirty = 1; need_pick = 1;
                 button = 0; dragging = 0;
@@ -1220,7 +1240,9 @@ int main(int argc, char **argv)
             case SDL_MOUSEMOTION: {
                 mouse_x = ev.motion.x; mouse_y = ev.motion.y; mouse_in = 1;
                 if (menu_open) { menu_sel = menu_item_at(mouse_x, mouse_y); dirty = 1; break; }
-                if (button && (abs(mouse_x - down_x) > 3 || abs(mouse_y - down_y) > 3)) dragging = 1;
+                /* a hand is never quite still: a click on a block may wander a little, a Ctrl+click more */
+                int slack = press_ctrl ? 14 : pressed_on != NONE || button == SDL_BUTTON_RIGHT ? 7 : 3;
+                if (button && (abs(mouse_x - down_x) > slack || abs(mouse_y - down_y) > slack)) dragging = 1;
                 if (dragging && button == SDL_BUTTON_RIGHT && !over_panel(down_x, down_y)) {
                     cam.yaw -= ev.motion.xrel * 0.006f;
                     cam.pitch += ev.motion.yrel * 0.005f;
@@ -1228,7 +1250,8 @@ int main(int argc, char **argv)
                     if (cam.pitch > 1.5f) cam.pitch = 1.5f;
                     anim_t = 1;
                 } else if (dragging && button == SDL_BUTTON_LEFT && pressed_on != NONE) {
-                    carrying = pressed_on;          /* carrying it to a new folder */
+                    if (press_ctrl && carrying == NONE) select_also(pressed_on);
+                    carrying = pressed_on;          /* carrying it (or the selection) to a new folder */
                 } else if (dragging && button == SDL_BUTTON_LEFT && !over_panel(down_x, down_y)) {
                     float k = cam.dist * 0.0016f;
                     float rx = cosf(cam.yaw), rz = -sinf(cam.yaw), fx = -sinf(cam.yaw), fz = -cosf(cam.yaw);
@@ -1305,6 +1328,7 @@ int main(int argc, char **argv)
                 float fx = -sinf(cam.yaw), fz = -cosf(cam.yaw), rx = cosf(cam.yaw), rz = -sinf(cam.yaw);
                 if (k == SDLK_q) running = 0;
                 else if (k == SDLK_ESCAPE) {
+                    last_plain = NONE;
                     if (nsel) sel_clear();
                     else if (inspected != NONE) inspect(NONE);
                     else { clear_search(); marked = NONE; }

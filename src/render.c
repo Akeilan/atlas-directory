@@ -80,7 +80,9 @@ static const char *BOX_FS =
     "  float a255 = col.a*255.0;\n"
     "  if (abs(a255-254.0) < 0.5 || abs(a255-127.0) < 0.5)\n"
     "    c = mix(c, vec3(1.0,0.31,0.85), 0.45) + vec3(1.0,0.31,0.85)*(line*1.4 + glow);\n"
-    "  if (id == hover && layer >= 0 && !symbol && vn.y > 0.5) c = mix(c*1.1, vec3(1.0), smoothstep(0.35, 1.0, max(line, glow*2.5)));\n"
+    "  bool chosen = abs(a255-254.0) < 0.5 || abs(a255-127.0) < 0.5;\n"
+    "  if (id == hover && chosen) c = mix(c, vec3(1.0), 0.12 + 0.6*line);\n"
+    "  else if (id == hover && layer >= 0 && !symbol && vn.y > 0.5) c = mix(c*1.1, vec3(1.0), smoothstep(0.35, 1.0, max(line, glow*2.5)));\n"
     "  else if (id == hover) c = mix(c, vec3(1.0), 0.35) + col.rgb*0.3;\n"
     "  if (id == focus && platform) c += vec3(0.08,0.06,0.18);\n"
     "  o = vec4(mix(c, " BG ", fog(wpos)), 1.0); }\n";

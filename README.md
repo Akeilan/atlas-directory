@@ -21,7 +21,8 @@ filescape [FOLDER]          # default: your home folder
 | Click | show its details in the pane on the right (size, dates, owner, access, where a link points); empty ground clears them |
 | Double-click a folder | open it (its row appears at the back) or close it again |
 | Double-click a file | open it in its usual app |
-| Ctrl+click | select / unselect (selected things glow pink); a click on empty ground clears |
+| Ctrl+click | select / unselect, as many as you like (they glow pink); a block you just clicked plainly comes along. A click on empty ground clears |
+| Ctrl+drag, Ctrl+right-click | add this one too, then move them all / open the menu for them all |
 | Hold and drag a file or folder | move it (or everything selected) into the folder you drop it on |
 | Ctrl+C / Ctrl+X, then Ctrl+V | copy / cut, then paste into the folder under the pointer (or the one you're at) |
 | Delete | move to the Trash (the same Trash Nemo uses) |
