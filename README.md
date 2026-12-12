@@ -23,7 +23,8 @@ filescape [FOLDER]          # default: your home folder
 | Esc | close the search box or menu, then clear the search |
 | Drag | move |
 | Right-drag | turn around |
-| Wheel, + / − | zoom |
+| Wheel | zoom toward the pointer |
+| + / − | zoom on the centre |
 | Arrows / WASD | move |
 | Backspace | up one folder |
 | C | fold / unfold a folder |
