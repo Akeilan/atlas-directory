@@ -1,17 +1,18 @@
 #define _GNU_SOURCE
 /* Filescape: which blocks wear a preview, and the one in the pane.
  *
- * Only blocks that are on screen and big enough to see get one, biggest first,
- * and at most LAYERS at a time: those furthest from being useful give up theirs. */
+ * Pictures, video and music with album art get a preview on their roof; every
+ * other file wears the symbol for its type. Only blocks that are on screen and big enough to see get one, biggest first,
+ * and at most PREVIEWS at a time: those furthest from being useful give up theirs. */
 #include "preview.h"
 #include "render.h"
+#include "symbol.h"
 #include "thumb.h"
 #include <glib.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
-#define LAYERS 320
 #define MIN_PX 18.0f                     /* smaller on screen than this: not worth it */
 
 typedef struct {
@@ -25,7 +26,7 @@ typedef struct { uint32_t id; float px; } Want;
 
 static Tree *T;
 static GHashTable *entries;              /* node -> Entry */
-static uint32_t owner[LAYERS];           /* layer -> node */
+static uint32_t owner[PREVIEWS];           /* layer -> node */
 static uint32_t round_no = 0;
 static int16_t *layers;
 static uint32_t caplayers;
@@ -44,17 +45,11 @@ void preview_init(Tree *t, unsigned wake_event)
 {
     T = t;
     entries = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
-    for (int i = 0; i < LAYERS; i++) owner[i] = NONE;
+    for (int i = 0; i < PREVIEWS; i++) owner[i] = NONE;
     thumb_init(wake_event);
 }
 
 void preview_stop(void) { thumb_stop(); }
-
-int preview_has(uint32_t i)
-{
-    Entry *e = find(i);
-    return e && e->layer >= 0;
-}
 
 void preview_assign(const Scene *s)
 {
@@ -62,8 +57,10 @@ void preview_assign(const Scene *s)
     int any = g_hash_table_size(entries) > 0;
     for (uint32_t k = 0; k < s->nboxes; k++) {
         const Box *b = &s->boxes[k];
-        Entry *e = any && b->a >= 200 && b->id < T->count ? find(b->id) : NULL;
-        layers[k] = (int16_t)(e ? e->layer : -1);
+        layers[k] = -1;
+        if (b->a < 200 || b->id >= T->count) continue;       /* a platform */
+        Entry *e = any ? find(b->id) : NULL;
+        layers[k] = (int16_t)(e && e->layer >= 0 ? e->layer : PREVIEWS + symbol_for(T, b->id));
     }
     render_layers(layers, s->nboxes);
 }
@@ -87,12 +84,13 @@ void preview_update(const Scene *s, Mat4 vp, int w, int h)
         float px = b->w / depth * (float)h * 1.035f;       /* 1 / (2 tan(fov/2)) */
         if (px < MIN_PX || sx < -px || sy < -px || sx > w + px || sy > h + px) continue;
         const Node *f = &T->n[b->id];
-        if (f->kind != K_FILE || !f->size || !thumb_can(tree_name(T, b->id))) continue;
+        if (f->kind != K_FILE || !f->size || (f->cat != C_IMAGE && f->cat != C_VIDEO && f->cat != C_AUDIO)) continue;
+        if (!thumb_can(tree_name(T, b->id))) continue;
         if (n == cap) { cap = cap ? cap * 2 : 1024; want = realloc(want, cap * sizeof *want); }
         want[n++] = (Want){b->id, px};
     }
     if (n) qsort(want, n, sizeof *want, cmp_want);
-    if (n > LAYERS) n = LAYERS;
+    if (n > PREVIEWS) n = PREVIEWS;
     round_no++;
     ThumbJob *jobs = n ? malloc(n * sizeof *jobs) : NULL;
     int nj = 0;
@@ -111,7 +109,7 @@ static int free_layer(void)
 {
     int best = -1;
     uint32_t oldest = UINT32_MAX;
-    for (int l = 0; l < LAYERS; l++) {
+    for (int l = 0; l < PREVIEWS; l++) {
         Entry *e = owner[l] == NONE ? NULL : find(owner[l]);
         if (!e) return l;
         if (e->wanted < oldest) { oldest = e->wanted; best = l; }
@@ -142,7 +140,7 @@ int preview_take(const Scene *s)
                 if (!e) { e = g_new0(Entry, 1); g_hash_table_insert(entries, GUINT_TO_POINTER(d.id), e); }
                 e->mtime = d.mtime; e->size = d.size; e->layer = layer; e->wanted = round_no;
             }
-            if (layer >= 0) { owner[layer] = d.id; render_tile(layer, LAYERS, d.tile); }
+            if (layer >= 0) { owner[layer] = d.id; render_tile(layer, d.tile); }
             changed = roofs = 1;
         }
         thumb_done_free(&d);

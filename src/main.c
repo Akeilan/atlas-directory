@@ -962,8 +962,7 @@ static void draw_labels(Mat4 vp)
             }
         }
         for (uint32_t k = 0; k < nresults; k++)
-            label(vp, results[k], spots[k].x, PLATFORM_H + spots[k].h,
-                  preview_has(results[k]) ? spots[k].z + spots[k].d / 2 : spots[k].z, 12, 140);
+            label(vp, results[k], spots[k].x, PLATFORM_H + spots[k].h, spots[k].z + spots[k].d / 2, 12, 140);
     }
 
     /* folders nearest first; close up, the files on them too (judged by each
@@ -991,7 +990,7 @@ static void draw_labels(Mat4 vp)
             for (uint32_t c = d->first; c != NONE; c = tree.n[c].next) {
                 Node *f = &tree.n[c];
                 if (f->kind == K_DIR || (!show_hidden && f->hidden)) continue;
-                label(vp, c, f->x, PLATFORM_H + f->h, preview_has(c) ? f->z + f->d / 2 : f->z, 11, 30);
+                label(vp, c, f->x, PLATFORM_H + f->h, f->z + f->d / 2, 11, 30);
             }
     }
 }
