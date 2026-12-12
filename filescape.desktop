@@ -6,4 +6,5 @@ Comment=Fly over your folders and files in 3D
 Exec=filescape %f
 Icon=filescape
 Terminal=false
+StartupWMClass=filescape
 Categories=Utility;FileTools;
