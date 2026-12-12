@@ -1,7 +1,7 @@
 # Filescape: make && ./filescape [FOLDER]
 PKGS    = sdl2 epoxy freetype2 fontconfig
 CFLAGS ?= -O2 -g
-CFLAGS += -std=c11 -Wall -Wextra -Wno-unused-parameter $(shell pkg-config --cflags $(PKGS))
+CFLAGS += -std=c11 -Wall -Wextra -Wno-unused-parameter -Wno-format-truncation $(shell pkg-config --cflags $(PKGS))
 LDLIBS  = $(shell pkg-config --libs $(PKGS)) -lm -lpthread
 SRC     = $(wildcard src/*.c)
 

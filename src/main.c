@@ -4,27 +4,31 @@
  *
  * Folders are platforms, files are blocks on them (wider = bigger), and the tree
  * of folders runs away from you. Scanning happens in the background; the
- * landscape grows as folders are read. Nothing is drawn unless something moved. */
+ * landscape grows as folders are read. Nothing is drawn unless something moved.
+ * A list on the right shows the folder you're at; the folders on screen are
+ * watched, so changes on disk show up by themselves. */
 #define _GNU_SOURCE
 #include <SDL2/SDL.h>
 #include <ctype.h>
 #include <epoxy/gl.h>
+#include <errno.h>
 #include <limits.h>
 #include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <errno.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
 #include "layout.h"
 #include "math3d.h"
+#include "ops.h"
 #include "render.h"
 #include "scan.h"
 #include "text.h"
 #include "tree.h"
+#include "watch.h"
 
 extern char **environ;
 
@@ -37,7 +41,7 @@ static Cam cam = {0, 0, 0, 0.62f, 30}, cam_from, cam_to;
 static double anim_t = 1;                 /* 0..1 while flying */
 static uint32_t hover = NONE, focus = 0;
 static int show_hidden = 0, win_w = 1280, win_h = 800;
-static int mouse_x, mouse_y, need_pick = 0;
+static int mouse_x, mouse_y, need_pick = 0, mouse_in = 0;
 
 static const uint8_t WHITE[4] = {255, 255, 255, 255}, DIM[4] = {178, 171, 230, 255},
                      CYAN[4] = {79, 227, 255, 255}, PINK[4] = {255, 79, 216, 255},
@@ -45,17 +49,56 @@ static const uint8_t WHITE[4] = {255, 255, 255, 255}, DIM[4] = {178, 171, 230, 2
 
 /* search: results gathered into one neighbourhood in front of the tree */
 #define MAX_RESULTS 2000
-static int typing = 0, swallow_slash = 0;
-static char query[256], shown_query[256];
 static uint32_t results[MAX_RESULTS], nresults = 0, total_matches = 0;
 static Spot spots[MAX_RESULTS], sbase;
+static char shown_query[256];
 static uint32_t marked = NONE;               /* glows after "go to its location" */
 
+/* the text box: searching, renaming */
+enum { E_NONE, E_SEARCH, E_RENAME };
+static int editing = E_NONE, swallow_key = 0;
+static char edit_buf[1024];
+static uint32_t edit_target = NONE;
+
+/* selection (pink) and the clipboard */
+static uint32_t *sel;
+static uint32_t nsel, capsel;
+static uint8_t *selmark;
+static uint32_t capmark;
+static uint32_t *clip;
+static uint32_t nclip, capclip;
+static int clip_cut = 0;
+
+/* the list on the right */
+#define ROW_H 24
+static int panel_scroll = 0;
+static uint32_t panel_dir = NONE - 1;        /* what the list showed last (to reset scrolling) */
+static uint32_t *rows;
+static uint32_t nrows, caprows;
+static uint32_t panel_hover = NONE;          /* row under the pointer: a node, or UP_ROW */
+#define UP_ROW 0xfffffffdu
+
 /* right-click menu */
-enum { M_GOTO, M_OPEN, M_SHOW, M_COPY, M_COUNT };
-static int menu_open = 0, menu_x, menu_y, menu_sel = -1;
-static uint32_t menu_target = NONE;
+enum { A_OPEN, A_GOTO, A_NEMO, A_CUT, A_COPY, A_PASTE, A_RENAME, A_TRASH, A_NEWDIR, A_PATH, A_SELALL };
+typedef struct { int act; char label[64]; } Item;
+static Item menu_items[16];
+static int nmenu = 0, menu_open = 0, menu_x, menu_y, menu_sel = -1;
+static uint32_t menu_target = NONE;          /* NONE: the ground (the folder you're at) */
 #define MENU_ROW 28
+
+/* moving things: hold the left button on a file or folder and drag it */
+static uint32_t pressed_on = NONE, carrying = NONE;
+static char notice[PATH_MAX * 2];
+static double notice_at = 0;
+
+static uint32_t pending_fly = NONE;     /* a folder just opened: fly once it is laid out */
+static int tree_changed = 0, marks_changed = 0;
+static double last_layout = 0;
+
+/* live updates */
+static uint32_t changed_dirs[256];
+static int nchanged = 0;
+static double changed_at = 0;
 
 static double now(void) { return SDL_GetPerformanceCounter() / (double)SDL_GetPerformanceFrequency(); }
 
@@ -65,7 +108,7 @@ static void human(uint64_t b, char *out, size_t n)
     double v = (double)b;
     int i = 0;
     while (v >= 1000 && i < 5) { v /= 1000; i++; }
-    if (i == 0) snprintf(out, n, "%llu bytes", (unsigned long long)b);
+    if (i == 0) snprintf(out, n, "%llu byte%s", (unsigned long long)b, b == 1 ? "" : "s");
     else snprintf(out, n, v < 10 ? "%.1f %s" : "%.0f %s", v, u[i]);
 }
 
@@ -81,6 +124,27 @@ static void group(uint64_t v, char *out, size_t n)       /* 1234567 -> 1,234,567
     out[o] = 0;
 }
 
+static void say(const char *msg)
+{
+    snprintf(notice, sizeof notice, "%s", msg);
+    notice_at = now();
+}
+
+static const char *short_name(uint32_t i)       /* the top folder shows its last part */
+{
+    const char *nm = tree_name(&tree, i);
+    const char *sl = i == 0 ? strrchr(nm, '/') : NULL;
+    return sl && sl[1] ? sl + 1 : nm;
+}
+
+static void relayout_soon(void) { tree_changed = 1; last_layout = 0; }
+
+#define PANEL_W 340
+static int panel_on = 1;
+static int view_w(void) { return panel_on && win_w > PANEL_W * 2 ? win_w - PANEL_W : win_w; }   /* the 3D part */
+
+/* ---- camera -------------------------------------------------------------------- */
+
 static void eye_of(const Cam *c, float e[3])
 {
     e[0] = c->tx + c->dist * sinf(c->yaw) * cosf(c->pitch);
@@ -91,7 +155,7 @@ static void eye_of(const Cam *c, float e[3])
 static Mat4 view_proj(float eye[3])
 {
     eye_of(&cam, eye);
-    Mat4 p = mat_perspective(0.9f, (float)win_w / (float)win_h, 0.3f, 4000);
+    Mat4 p = mat_perspective(0.9f, (float)view_w() / (float)win_h, 0.3f, 4000);
     Mat4 v = mat_lookat(eye[0], eye[1], eye[2], cam.tx, 0.6f, cam.tz);
     return mat_mul(p, v);
 }
@@ -132,28 +196,16 @@ static void close_dir(uint32_t i)
             stack[sp++] = c;
         }
     }
-    if (marked != NONE)                     /* the glow can't stay on something folded away */
-        for (uint32_t p = tree.n[marked].parent; p != NONE; p = tree.n[p].parent)
-            if (p == i) { marked = NONE; break; }
+    if (marked != NONE && tree_within(&tree, marked, i) && marked != i) marked = NONE;
 }
-
-/* moving things: hold the left button on a file or folder and drag it */
-static uint32_t pressed_on = NONE, carrying = NONE;
-static uint32_t undo_node = NONE, undo_from = NONE;
-static char notice[PATH_MAX * 2];
-static double notice_at = 0;
-
-static uint32_t pending_fly = NONE;     /* a folder just opened: fly once it is laid out */
-static int tree_changed = 0;
-static double last_layout = 0;
 
 static void fly_to_node(uint32_t i)
 {
-    if (i == NONE || i >= tree.count) return;
+    if (i == NONE || i >= tree.count || !tree_alive(&tree, i)) return;
     Node *n = &tree.n[i];
     if (n->kind == K_DIR && n->collapsed) {
         open_dir(i);
-        tree_changed = 1; last_layout = 0;
+        relayout_soon();
         pending_fly = i;
         return;
     }
@@ -187,23 +239,112 @@ static void fit_all(void)
     fly_to((scene.minx + scene.maxx) / 2, (scene.minz + scene.maxz) / 2, size * 0.75f + 10);
 }
 
+static void spawn(char *const argv[])
+{
+    pid_t pid;
+    posix_spawnp(&pid, argv[0], NULL, NULL, argv, environ);
+}
+
+/* a file opens in its usual app; a folder opens here */
 static void open_node(uint32_t i)
 {
     char path[PATH_MAX];
-    if (i == NONE || tree_path(&tree, i, path, sizeof path)) return;
-    pid_t pid;
+    if (i == NONE || i >= tree.count || tree_path(&tree, i, path, sizeof path)) return;
+    if (tree.n[i].kind == K_DIR) { fly_to_node(i); return; }
     char *argv[] = {"xdg-open", path, NULL};
-    posix_spawnp(&pid, "xdg-open", NULL, NULL, argv, environ);
+    spawn(argv);
 }
+
+static void open_in_nemo(uint32_t i)
+{
+    char path[PATH_MAX];
+    if (i == NONE || tree_path(&tree, i, path, sizeof path)) return;
+    if (tree.n[i].kind != K_DIR) { char *sl = strrchr(path, '/'); if (sl && sl != path) *sl = 0; }   /* a file: its folder */
+    char *argv[] = {"nemo", path, NULL};
+    spawn(argv);
+}
+
+/* ---- selection ----------------------------------------------------------------- */
+
+static int is_sel(uint32_t i) { return i < capmark && selmark[i]; }
+
+static void sel_mark(uint32_t i, int on)
+{
+    if (i >= capmark) {
+        uint32_t c = capmark ? capmark : 1024;
+        while (c <= i) c *= 2;
+        selmark = realloc(selmark, c);
+        memset(selmark + capmark, 0, c - capmark);
+        capmark = c;
+    }
+    selmark[i] = (uint8_t)on;
+}
+
+static void sel_clear(void)
+{
+    for (uint32_t k = 0; k < nsel; k++) sel_mark(sel[k], 0);
+    if (nsel) marks_changed = 1;
+    nsel = 0;
+}
+
+static void sel_add(uint32_t i)
+{
+    if (i == NONE || i == 0 || i >= tree.count || is_sel(i)) return;
+    if (nsel == capsel) { capsel = capsel ? capsel * 2 : 64; sel = realloc(sel, capsel * sizeof *sel); }
+    sel[nsel++] = i;
+    sel_mark(i, 1);
+    marks_changed = 1;
+}
+
+static void sel_toggle(uint32_t i)
+{
+    if (i == NONE || i == 0 || i >= tree.count) return;
+    if (!is_sel(i)) { sel_add(i); return; }
+    sel_mark(i, 0);
+    for (uint32_t k = 0; k < nsel; k++) if (sel[k] == i) { sel[k] = sel[--nsel]; break; }
+    marks_changed = 1;
+}
+
+static void sel_prune(void)                  /* drop what's no longer there */
+{
+    for (uint32_t k = 0; k < nsel;)
+        if (!tree_alive(&tree, sel[k])) { sel_mark(sel[k], 0); sel[k] = sel[--nsel]; marks_changed = 1; }
+        else k++;
+    for (uint32_t k = 0; k < nclip;)
+        if (!tree_alive(&tree, clip[k])) clip[k] = clip[--nclip]; else k++;
+    if (focus != NONE && !tree_alive(&tree, focus)) focus = 0;
+}
+
+/* what an action applies to: the selection if `i` is in it, else just `i` */
+static uint32_t *targets_for(uint32_t i, int *n)
+{
+    static uint32_t one;
+    if (i != NONE && is_sel(i)) { *n = (int)nsel; return sel; }
+    if (i == NONE && nsel) { *n = (int)nsel; return sel; }
+    one = i; *n = i == NONE ? 0 : 1;
+    return &one;
+}
+
+static void apply_marks(void)                /* selected boxes glow pink */
+{
+    for (uint32_t k = 0; k < scene.nboxes; k++) {
+        Box *b = &scene.boxes[k];
+        int file = b->a >= 200, on = b->id < tree.count && is_sel(b->id);
+        b->a = file ? (on ? 254 : 255) : (on ? 127 : 128);
+    }
+}
+
+/* ---- search -------------------------------------------------------------------- */
 
 static void relayout(void)
 {
     layout_build(&tree, &scene, show_hidden);
     if (nresults) layout_search(&tree, &scene, results, nresults, spots, &sbase);
+    apply_marks();
     render_upload(&scene);
+    watch_set(&tree, scene.dirs, scene.ndirs);
+    marks_changed = 0;
 }
-
-/* ---- search -------------------------------------------------------------------- */
 
 static int cmp_result(const void *a, const void *b)
 {
@@ -220,20 +361,20 @@ static void fly_to_results(void)
     fly_to(sbase.x, sbase.z, size + 8);
 }
 
-static void run_search(void)
+static void run_search(const char *q)
 {
     nresults = total_matches = 0;
-    snprintf(shown_query, sizeof shown_query, "%s", query);
-    if (query[0])
+    snprintf(shown_query, sizeof shown_query, "%s", q);
+    if (q[0])
         for (uint32_t i = 1; i < tree.count; i++) {
             Node *n = &tree.n[i];
             if (!show_hidden && n->hidden) continue;
-            if (!strcasestr(tree_name(&tree, i), query)) continue;
+            if (!strcasestr(tree_name(&tree, i), q) || !tree_alive(&tree, i)) continue;
             total_matches++;
             if (nresults < MAX_RESULTS) results[nresults++] = i;
         }
     qsort(results, nresults, sizeof *results, cmp_result);
-    tree_changed = 1; last_layout = 0;
+    relayout_soon();
     if (nresults) pending_fly = SEARCH_BASE;
 }
 
@@ -242,120 +383,169 @@ static void clear_search(void)
     if (!nresults && !shown_query[0]) return;
     nresults = total_matches = 0;
     shown_query[0] = 0;
-    tree_changed = 1; last_layout = 0;
+    if (focus == NONE) focus = 0;
+    relayout_soon();
+}
+
+static void prune_results(void)
+{
+    uint32_t k = 0;
+    for (uint32_t r = 0; r < nresults; r++) if (tree_alive(&tree, results[r])) results[k++] = results[r];
+    nresults = k;
 }
 
 /* open every folder on the way down to i, then fly to it there */
 static void go_to_location(uint32_t i)
 {
-    if (i == NONE || i >= tree.count) return;
-    {   /* top down, so each level's road ends behind the one before */
-        uint32_t chain[512]; int nc = 0;
-        for (uint32_t p = tree.n[i].parent; p != NONE && nc < 512; p = tree.n[p].parent) chain[nc++] = p;
-        while (nc) open_dir(chain[--nc]);
-    }
+    if (i == NONE || i >= tree.count || !tree_alive(&tree, i)) return;
+    uint32_t chain[512]; int nc = 0;       /* top down, so each road ends behind the one before */
+    for (uint32_t p = tree.n[i].parent; p != NONE && nc < 512; p = tree.n[p].parent) chain[nc++] = p;
+    while (nc) open_dir(chain[--nc]);
     if (show_hidden == 0)
         for (uint32_t p = i; p != NONE; p = tree.n[p].parent)
             if (tree.n[p].hidden) { show_hidden = 1; break; }
     marked = i;
-    tree_changed = 1; last_layout = 0;
+    relayout_soon();
     pending_fly = i;
 }
 
-static void spawn(char *const argv[])
+/* ---- the text box ---------------------------------------------------------------- */
+
+static void start_edit(int mode, uint32_t target, const char *initial, int swallow)
 {
-    pid_t pid;
-    posix_spawnp(&pid, argv[0], NULL, NULL, argv, environ);
+    editing = mode; edit_target = target; swallow_key = swallow;
+    snprintf(edit_buf, sizeof edit_buf, "%s", initial ? initial : "");
+    SDL_StartTextInput();
 }
 
-static void say(const char *msg)
+static void end_edit(int accept)
 {
-    snprintf(notice, sizeof notice, "%s", msg);
-    notice_at = now();
+    int mode = editing;
+    editing = E_NONE;
+    SDL_StopTextInput();
+    if (!accept) return;
+    if (mode == E_SEARCH) run_search(edit_buf);
+    else if (mode == E_RENAME && ops_rename(edit_target, edit_buf)) relayout_soon();
 }
 
-static const char *short_name(uint32_t i)       /* the top folder shows its last part */
+/* ---- file actions ------------------------------------------------------------------ */
+
+/* the folder something dropped or pasted at would land in */
+static uint32_t folder_of(uint32_t i)
 {
-    const char *nm = tree_name(&tree, i);
-    const char *sl = i == 0 ? strrchr(nm, '/') : NULL;
-    return sl && sl[1] ? sl + 1 : nm;
+    if (i == NONE || i >= tree.count) return NONE;
+    return tree.n[i].kind == K_DIR ? i : tree.n[i].parent;
 }
 
-/* where a drop at the pointer would go: a folder, or the folder a file is in */
-static uint32_t drop_target(void)
+static uint32_t drop_target(void) { return folder_of(hover); }
+
+static uint32_t here(void)                    /* the folder you're at */
 {
-    if (hover == NONE || hover >= tree.count) return NONE;
-    return tree.n[hover].kind == K_DIR ? hover : tree.n[hover].parent;
+    return focus != NONE ? focus : 0;
 }
 
-/* move i into folder `to`, on disk and in the picture; returns 1 if it moved */
-static int move_node(uint32_t i, uint32_t to, int is_undo)
+static void do_copy(uint32_t i, int cut)
 {
-    char msg[PATH_MAX * 2], src[PATH_MAX], dst[PATH_MAX];
-    if (i == NONE || to == NONE || i == 0 || to == tree.n[i].parent) return 0;
-    const char *nm = tree_name(&tree, i);
-    if (scan_busy(scanner)) { say("Still scanning: wait for it to finish before moving things"); return 0; }
-    if (tree_within(&tree, to, i)) { say("Can't move a folder into itself"); return 0; }
-    if (tree.n[to].other_fs) {
-        snprintf(msg, sizeof msg, "%s is on another drive: not moved", short_name(to)); say(msg); return 0;
-    }
-    if (tree_path(&tree, i, src, sizeof src) || tree_path(&tree, to, dst, sizeof dst)) return 0;
-    size_t l = strlen(dst);
-    if (l + strlen(nm) + 2 > sizeof dst) return 0;
-    snprintf(dst + l, sizeof dst - l, "/%s", nm);
-    struct stat st;
-    if (lstat(dst, &st) == 0) {
-        snprintf(msg, sizeof msg, "There's already a %s in %s: not moved", nm, short_name(to)); say(msg); return 0;
-    }
-    if (rename(src, dst) != 0) {
-        if (errno == EXDEV) snprintf(msg, sizeof msg, "%s is on another drive: not moved", short_name(to));
-        else snprintf(msg, sizeof msg, "Couldn't move %s: %s", nm, strerror(errno));
-        say(msg);
-        return 0;
-    }
-    uint32_t from = tree.n[i].parent;
-    tree_move(&tree, i, to);
-    if (is_undo) {
-        undo_node = undo_from = NONE;
-        snprintf(msg, sizeof msg, "Put %s back in %s", nm, short_name(to));
-    } else {
-        undo_node = i; undo_from = from;
-        snprintf(msg, sizeof msg, "Moved %s into %s   Ctrl+Z: undo", nm, short_name(to));
-    }
+    int n;
+    uint32_t *t = targets_for(i, &n);
+    if (!n) { say("Nothing to copy: point at something or select it first"); return; }
+    if ((uint32_t)n > capclip) { capclip = (uint32_t)n * 2; clip = realloc(clip, capclip * sizeof *clip); }
+    memcpy(clip, t, (size_t)n * sizeof *clip);
+    nclip = (uint32_t)n; clip_cut = cut;
+    char msg[PATH_MAX + 64];
+    if (n == 1) snprintf(msg, sizeof msg, "%s %s: point at a folder and press Ctrl+V", cut ? "Cut" : "Copied", tree_name(&tree, t[0]));
+    else snprintf(msg, sizeof msg, "%s %d items: point at a folder and press Ctrl+V", cut ? "Cut" : "Copied", n);
     say(msg);
-    tree_changed = 1; last_layout = 0;
-    return 1;
 }
 
-static void show_in_file_manager(uint32_t i)
+static void do_paste(uint32_t to)
 {
-    char path[PATH_MAX], uri[PATH_MAX * 3 + 16] = "array:string:file://", *o = uri + strlen(uri);
-    if (i == NONE || tree_path(&tree, i, path, sizeof path)) return;
-    for (const unsigned char *c = (const unsigned char *)path; *c; c++)
-        if (isalnum(*c) || strchr("/-._~", *c)) *o++ = (char)*c;
-        else o += sprintf(o, "%%%02X", *c);
-    *o = 0;
-    char *argv[] = {"dbus-send", "--session", "--type=method_call", "--dest=org.freedesktop.FileManager1",
-                    "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1.ShowItems",
-                    uri, "string:", NULL};
-    spawn(argv);
-}
-
-static const char *menu_label(int k)
-{
-    int dir = menu_target != NONE && tree.n[menu_target].kind == K_DIR;
-    switch (k) {
-    case M_GOTO: return "Go to its location";
-    case M_OPEN: return dir ? "Open in file manager" : "Open";
-    case M_SHOW: return dir ? "Show in its parent folder" : "Show in file manager";
-    default:     return "Copy path";
+    if (!nclip) { say("Nothing to paste: copy (Ctrl+C) or cut (Ctrl+X) something first"); return; }
+    if (to == NONE) to = here();
+    if (clip_cut) {
+        if (ops_move(clip, (int)nclip, to)) { nclip = 0; relayout_soon(); }
+    } else {
+        ops_copy(clip, (int)nclip, to);
+        say(nclip == 1 ? "Copying…" : "Copying them…");
     }
+}
+
+static void do_trash(uint32_t i)
+{
+    int n;
+    uint32_t *t = targets_for(i, &n);
+    if (!n) return;
+    uint32_t tmp[n];                          /* the selection changes as they go */
+    memcpy(tmp, t, (size_t)n * sizeof *tmp);
+    if (ops_trash(tmp, n)) { sel_prune(); prune_results(); relayout_soon(); }
+}
+
+static void do_rename(uint32_t i)
+{
+    if (i == NONE && nsel == 1) i = sel[0];
+    if (i == NONE || i == 0) { say("Point at what to rename (or select one thing), then press F2"); return; }
+    start_edit(E_RENAME, i, tree_name(&tree, i), 0);
+}
+
+static void do_new_folder(uint32_t in)
+{
+    if (in == NONE) in = here();
+    if (tree.n[in].collapsed) open_dir(in);
+    uint32_t f = ops_new_folder(in);
+    if (f == NONE) return;
+    relayout_soon();
+    start_edit(E_RENAME, f, tree_name(&tree, f), 0);
+}
+
+static void select_all_here(void)
+{
+    uint32_t d = here();
+    sel_clear();
+    for (uint32_t c = tree.n[d].first; c != NONE; c = tree.n[c].next)
+        if (show_hidden || !tree.n[c].hidden) sel_add(c);
+}
+
+/* ---- right-click menu ---------------------------------------------------------- */
+
+static void add_item(int act, const char *label)
+{
+    if (nmenu >= 16) return;
+    menu_items[nmenu].act = act;
+    snprintf(menu_items[nmenu].label, sizeof menu_items[nmenu].label, "%s", label);
+    nmenu++;
+}
+
+static void open_menu(uint32_t target, int x, int y)
+{
+    nmenu = 0; menu_target = target; menu_sel = -1;
+    menu_x = x + 2; menu_y = y + 2;
+    if (target == NONE) {                    /* the ground: the folder you're at */
+        add_item(A_NEWDIR, "New folder here");
+        if (nclip) add_item(A_PASTE, clip_cut ? "Move here (paste)" : "Paste here");
+        add_item(A_SELALL, "Select everything here");
+        add_item(A_NEMO, "Open this folder in Nemo");
+    } else {
+        int n;
+        targets_for(target, &n);
+        int dir = tree.n[target].kind == K_DIR;
+        if (n == 1) add_item(A_OPEN, dir ? "Open" : "Open");
+        if (nresults && n == 1) add_item(A_GOTO, "Go to its location");
+        add_item(A_CUT, "Cut");
+        add_item(A_COPY, "Copy");
+        if (dir && nclip) add_item(A_PASTE, clip_cut ? "Move into this folder" : "Paste into this folder");
+        if (n == 1 && target != 0) add_item(A_RENAME, "Rename…");
+        if (target != 0) add_item(A_TRASH, n > 1 ? "Move them to the Trash" : "Move to the Trash");
+        if (dir) add_item(A_NEWDIR, "New folder inside");
+        if (n == 1) add_item(A_PATH, "Copy its path");
+        if (n == 1) add_item(A_NEMO, dir ? "Open in Nemo" : "Show in Nemo");
+    }
+    menu_open = 1;
 }
 
 static float menu_width(void)
 {
-    float w = 0;
-    for (int k = 0; k < M_COUNT; k++) { float t = text_width(14, menu_label(k)); if (t > w) w = t; }
+    float w = 120;
+    for (int k = 0; k < nmenu; k++) { float t = text_width(14, menu_items[k].label); if (t > w) w = t; }
     return w + 32;
 }
 
@@ -363,38 +553,170 @@ static int menu_item_at(int x, int y)
 {
     if (!menu_open || x < menu_x || x > menu_x + menu_width()) return -1;
     int k = (y - menu_y - 30) / MENU_ROW;
-    return y >= menu_y + 30 && k < M_COUNT ? k : -1;
+    return y >= menu_y + 30 && k < nmenu ? k : -1;
 }
 
 static void menu_do(int k)
 {
     uint32_t t = menu_target;
     menu_open = 0;
-    if (t == NONE || t >= tree.count) return;
+    if (k < 0 || k >= nmenu) return;
     char path[PATH_MAX];
-    if (k == M_GOTO) go_to_location(t);
-    else if (k == M_OPEN) open_node(t);
-    else if (k == M_SHOW) show_in_file_manager(t);
-    else if (k == M_COPY && !tree_path(&tree, t, path, sizeof path)) SDL_SetClipboardText(path);
+    switch (menu_items[k].act) {
+    case A_OPEN:   open_node(t); break;
+    case A_GOTO:   go_to_location(t); break;
+    case A_NEMO:   open_in_nemo(t == NONE ? here() : t); break;
+    case A_CUT:    do_copy(t, 1); break;
+    case A_COPY:   do_copy(t, 0); break;
+    case A_PASTE:  do_paste(t == NONE ? here() : t); break;
+    case A_RENAME: do_rename(t); break;
+    case A_TRASH:  do_trash(t); break;
+    case A_NEWDIR: do_new_folder(t == NONE ? here() : t); break;
+    case A_SELALL: select_all_here(); break;
+    case A_PATH:   if (!tree_path(&tree, t, path, sizeof path)) { SDL_SetClipboardText(path); say("Path copied"); } break;
+    }
 }
 
 static void draw_menu(void)
 {
     if (!menu_open) return;
-    float w = menu_width(), h = 30 + MENU_ROW * M_COUNT + 6;
+    float w = menu_width(), h = 30 + MENU_ROW * nmenu + 6;
     if (menu_x + w > win_w) menu_x = win_w - (int)w - 4;
     if (menu_y + h > win_h) menu_y = win_h - (int)h - 4;
     const uint8_t BG[4] = {18, 14, 44, 240}, EDGE[4] = {79, 227, 255, 255}, SEL[4] = {255, 79, 216, 110};
     text_rect(menu_x - 1, menu_y - 1, w + 2, h + 2, EDGE);
     text_rect(menu_x, menu_y, w, h, BG);
-    char name[64];
-    snprintf(name, sizeof name, "%s", tree_name(&tree, menu_target));
+    char name[80];
+    int n = 0;
+    if (menu_target != NONE) targets_for(menu_target, &n);
+    if (menu_target == NONE) snprintf(name, sizeof name, "%s", short_name(here()));
+    else if (n > 1) snprintf(name, sizeof name, "%d selected", n);
+    else snprintf(name, sizeof name, "%s", short_name(menu_target));
     text_draw(menu_x + 14, menu_y + 20, 12, name, DIM);
-    for (int k = 0; k < M_COUNT; k++) {
+    for (int k = 0; k < nmenu; k++) {
         float y = menu_y + 30 + k * MENU_ROW;
         if (k == menu_sel) text_rect(menu_x + 3, y, w - 6, MENU_ROW, SEL);
-        text_draw(menu_x + 14, y + 19, 14, menu_label(k), WHITE);
+        text_draw(menu_x + 14, y + 19, 14, menu_items[k].label,
+                  menu_items[k].act == A_TRASH ? PINK : WHITE);
     }
+}
+
+/* ---- the list on the right -------------------------------------------------------- */
+
+static int panel_x(void) { return win_w - PANEL_W; }
+static int over_panel(int x, int y) { return panel_on && x >= panel_x() && y >= 34 && y < win_h - 66; }
+static int list_top(void) { return 34 + 52; }
+static int list_rows_fit(void) { return (win_h - 66 - list_top()) / ROW_H; }
+
+static void build_rows(void)
+{
+    nrows = 0;
+    uint32_t want = focus == NONE ? (nresults ? nresults : 0) : 0;
+    if (focus != NONE && tree_alive(&tree, focus)) {
+        for (uint32_t c = tree.n[focus].first; c != NONE; c = tree.n[c].next) want++;
+    }
+    if (want + 1 > caprows) { caprows = want + 64; rows = realloc(rows, caprows * sizeof *rows); }
+    if (focus == NONE) {
+        for (uint32_t k = 0; k < nresults; k++) rows[nrows++] = results[k];
+    } else if (tree_alive(&tree, focus)) {
+        if (tree.n[focus].parent != NONE) rows[nrows++] = UP_ROW;
+        for (uint32_t c = tree.n[focus].first; c != NONE; c = tree.n[c].next)   /* folders first here */
+            if (tree.n[c].kind == K_DIR && (show_hidden || !tree.n[c].hidden)) rows[nrows++] = c;
+        for (uint32_t c = tree.n[focus].first; c != NONE; c = tree.n[c].next)
+            if (tree.n[c].kind != K_DIR && (show_hidden || !tree.n[c].hidden)) rows[nrows++] = c;
+    }
+    if (panel_dir != focus) { panel_dir = focus; panel_scroll = 0; }
+    int maxs = (int)nrows - list_rows_fit();
+    if (panel_scroll > maxs) panel_scroll = maxs;
+    if (panel_scroll < 0) panel_scroll = 0;
+}
+
+static uint32_t row_at(int x, int y)
+{
+    if (!over_panel(x, y) || y < list_top()) return NONE;
+    int k = (y - list_top()) / ROW_H + panel_scroll;
+    return k >= 0 && (uint32_t)k < nrows ? rows[k] : NONE;
+}
+
+/* "a very long name.txt" -> "a very lo….txt", to fit in w pixels */
+static void fit_name(const char *name, int px, float w, char *out, size_t len)
+{
+    snprintf(out, len, "%s", name);
+    if (text_width(px, out) <= w) return;
+    const char *dot = strrchr(name, '.');
+    char tail[32] = "";
+    if (dot && dot != name && strlen(dot) < 10) snprintf(tail, sizeof tail, "%s", dot);
+    size_t keep = strlen(name) - strlen(tail);
+    while (keep > 1) {
+        keep--;
+        while (keep > 0 && ((unsigned char)name[keep] & 0xC0) == 0x80) keep--;
+        snprintf(out, len, "%.*s…%s", (int)keep, name, tail);
+        if (text_width(px, out) <= w) return;
+    }
+}
+
+static void draw_panel(void)
+{
+    if (!panel_on) return;
+    float x0 = (float)panel_x(), top = 34, bottom = (float)win_h - 66;
+    const uint8_t BG[4] = {11, 8, 32, 232}, EDGE[4] = {79, 227, 255, 120}, HOV[4] = {79, 227, 255, 45},
+                  SELB[4] = {255, 79, 216, 90}, HEAD[4] = {18, 14, 44, 255};
+    text_rect(x0, top, PANEL_W, bottom - top, BG);
+    text_rect(x0, top, 1, bottom - top, EDGE);
+    text_rect(x0 + 1, top, PANEL_W - 1, 52, HEAD);
+    char title[PATH_MAX], sub[128], a[32], b[32], fitted[PATH_MAX];
+    if (focus == NONE) {
+        snprintf(title, sizeof title, "Search: %s", shown_query);
+        group(nresults, a, sizeof a);
+        snprintf(sub, sizeof sub, "%s result%s", a, nresults == 1 ? "" : "s");
+    } else {
+        snprintf(title, sizeof title, "%s", short_name(focus));
+        Node *f = &tree.n[focus];
+        group(f->ndirs, a, sizeof a); group(f->nfiles, b, sizeof b);
+        char sz[32];
+        human(f->size, sz, sizeof sz);
+        snprintf(sub, sizeof sub, "%s folder%s · %s file%s · %s", a, f->ndirs == 1 ? "" : "s", b, f->nfiles == 1 ? "" : "s", sz);
+    }
+    fit_name(title, 15, PANEL_W - 28, fitted, sizeof fitted);
+    text_draw(x0 + 14, top + 22, 15, fitted, focus == NONE ? PINK : WHITE);
+    text_draw(x0 + 14, top + 42, 12, sub, DIM);
+
+    int fit = list_rows_fit();
+    for (int r = 0; r < fit && (uint32_t)(r + panel_scroll) < nrows; r++) {
+        uint32_t id = rows[r + panel_scroll];
+        float y = (float)list_top() + r * ROW_H;
+        if (id == UP_ROW) {
+            if (panel_hover == UP_ROW) text_rect(x0 + 2, y, PANEL_W - 4, ROW_H, HOV);
+            text_draw(x0 + 14, y + 17, 13, "..   up to the folder above", DIM);
+            continue;
+        }
+        Node *n = &tree.n[id];
+        if (is_sel(id)) text_rect(x0 + 2, y, PANEL_W - 4, ROW_H, SELB);
+        else if (panel_hover == id || hover == id) text_rect(x0 + 2, y, PANEL_W - 4, ROW_H, HOV);
+        uint8_t rgb[3];
+        layout_colour(n, rgb);
+        uint8_t chip[4] = {rgb[0], rgb[1], rgb[2], 255};
+        if (n->kind == K_DIR) { text_rect(x0 + 12, y + 7, 12, 10, chip); }
+        else text_rect(x0 + 14, y + 6, 8, 12, chip);
+        char right[48];
+        if (n->kind == K_DIR) {
+            uint32_t items = n->nfiles + n->ndirs;
+            group(items, a, sizeof a);
+            snprintf(right, sizeof right, "%s item%s", a, items == 1 ? "" : "s");
+        } else human(n->size, right, sizeof right);
+        float rw = text_width(12, right);
+        fit_name(tree_name(&tree, id), 13, PANEL_W - 52 - rw - 14, fitted, sizeof fitted);
+        text_draw(x0 + 32, y + 17, 13, fitted, n->kind == K_DIR ? WHITE : (const uint8_t[4]){216, 212, 240, 255});
+        text_draw(x0 + PANEL_W - 14 - rw, y + 17, 12, right, DIM);
+    }
+    if ((int)nrows > fit) {                    /* scroll bar */
+        float track = bottom - list_top() - 4, h = track * fit / nrows;
+        if (h < 20) h = 20;
+        float y = list_top() + 2 + (track - h) * panel_scroll / (float)(nrows - fit);
+        text_rect(x0 + PANEL_W - 5, y, 3, h, EDGE);
+    }
+    if (!nrows || (nrows == 1 && rows[0] == UP_ROW))
+        text_draw(x0 + 14, list_top() + (nrows ? ROW_H : 0) + 20, 13, "empty", DIM);
 }
 
 /* ---- labels and the information bar ------------------------------------------ */
@@ -423,11 +745,9 @@ static int occupy(float x0, float y0, float x1, float y1)
 static void label(Mat4 vp, uint32_t id, float wx, float wy, float wz, int px, float maxd)
 {
     float sx, sy, depth;
-    if (!project(vp, wx, wy, wz, win_w, win_h, &sx, &sy, &depth) || depth > maxd) return;
-    const char *nm = tree_name(&tree, id);
+    if (!project(vp, wx, wy, wz, view_w(), win_h, &sx, &sy, &depth) || depth > maxd) return;
     char buf[96];
-    if (id == 0) { const char *s = strrchr(nm, '/'); if (s && s[1]) nm = s + 1; }
-    snprintf(buf, sizeof buf, "%s", nm);
+    snprintf(buf, sizeof buf, "%s", short_name(id));
     float w = text_width(px, buf);
     float x0 = sx - w / 2 - 4, y0 = sy + 4, x1 = sx + w / 2 + 4, y1 = sy + px + 10;
     if (!occupy(x0, y0, x1, y1)) return;
@@ -435,6 +755,7 @@ static void label(Mat4 vp, uint32_t id, float wx, float wy, float wz, int px, fl
     uint8_t bg[4] = {LABEL_BG[0], LABEL_BG[1], LABEL_BG[2], (uint8_t)(LABEL_BG[3] * fade)};
     uint8_t fg[4] = {255, 255, 255, (uint8_t)(255 * fade)};
     if (tree.n[id].kind != K_DIR) { fg[0] = 216; fg[1] = 212; fg[2] = 240; }
+    if (is_sel(id)) { fg[0] = 255; fg[1] = 150; fg[2] = 235; }
     text_rect(x0, y0, x1 - x0, y1 - y0, bg);
     text_draw(sx - w / 2, y0 + px + 1, px, buf, fg);
 }
@@ -444,16 +765,19 @@ static void draw_labels(Mat4 vp)
     int need_w = win_w / OCC_CELL + 1, need_h = win_h / OCC_CELL + 1;
     if (need_w != occ_w || need_h != occ_h) { occ_w = need_w; occ_h = need_h; occ = realloc(occ, (size_t)occ_w * occ_h); }
     memset(occ, 0, (size_t)occ_w * occ_h);
-    /* keep the bars clear */
+    /* keep the bars and the list clear */
     for (int y = 0; y < 5; y++) memset(occ + y * occ_w, 1, (size_t)occ_w);
     for (int y = occ_h - 9; y < occ_h; y++) if (y >= 0) memset(occ + y * occ_w, 1, (size_t)occ_w);
+    if (panel_on)
+        for (int y = 0; y < occ_h; y++)
+            for (int x = panel_x() / OCC_CELL - 1; x < occ_w; x++) if (x >= 0) occ[y * occ_w + x] = 1;
 
     /* the search neighbourhood: its heading, then every result's name */
     if (nresults) {
         float sx, sy, depth;
-        if (project(vp, sbase.x, PLATFORM_H, sbase.z + sbase.d / 2, win_w, win_h, &sx, &sy, &depth)) {
+        if (project(vp, sbase.x, PLATFORM_H, sbase.z + sbase.d / 2, view_w(), win_h, &sx, &sy, &depth)) {
             char h[320];
-            snprintf(h, sizeof h, "Search: \u201c%s\u201d", shown_query);
+            snprintf(h, sizeof h, "Search: “%s”", shown_query);
             float w = text_width(15, h);
             if (occupy(sx - w / 2 - 6, sy + 6, sx + w / 2 + 6, sy + 30)) {
                 text_rect(sx - w / 2 - 6, sy + 6, w + 12, 24, LABEL_BG);
@@ -464,6 +788,8 @@ static void draw_labels(Mat4 vp)
             label(vp, results[k], spots[k].x, PLATFORM_H + spots[k].h, spots[k].z, 12, 140);
     }
 
+    /* folders nearest first; close up, the files on them too (judged by each
+     * platform's middle, so big platforms get their names when you're over them) */
     static Cand *cand;
     static uint32_t cap;
     uint32_t n = 0;
@@ -472,9 +798,10 @@ static void draw_labels(Mat4 vp)
         uint32_t id = scene.dirs[k];
         Node *d = &tree.n[id];
         float sx, sy, depth;
-        if (!project(vp, d->x, PLATFORM_H, d->z + d->d / 2, win_w, win_h, &sx, &sy, &depth)) continue;
-        if (sx < -200 || sx > win_w + 200 || sy < -50 || sy > win_h + 50 || depth > 320) continue;
-        cand[n++] = (Cand){sx, sy, depth, id};
+        if (!project(vp, d->x, PLATFORM_H, d->z, view_w(), win_h, &sx, &sy, &depth)) continue;
+        float reach = (d->w > d->d ? d->w : d->d) / 2;
+        if (depth - reach > 320 || sx < -win_w || sx > 2 * win_w || sy < -win_h || sy > 2 * win_h) continue;
+        cand[n++] = (Cand){sx, sy, depth - reach, id};
     }
     qsort(cand, n, sizeof *cand, cmp_cand);
     int shown = 0;
@@ -482,12 +809,11 @@ static void draw_labels(Mat4 vp)
         Node *d = &tree.n[cand[k].id];
         label(vp, cand[k].id, d->x, PLATFORM_H, d->z + d->d / 2, cand[k].depth < 70 ? 14 : 12, 320);
         shown++;
-        /* close up: name the files on this platform too */
         if (cand[k].depth < 26)
             for (uint32_t c = d->first; c != NONE; c = tree.n[c].next) {
                 Node *f = &tree.n[c];
                 if (f->kind == K_DIR || (!show_hidden && f->hidden)) continue;
-                label(vp, c, f->x, PLATFORM_H + f->h, f->z, 11, 26);
+                label(vp, c, f->x, PLATFORM_H + f->h, f->z, 11, 30);
             }
     }
 }
@@ -502,28 +828,32 @@ static void draw_hud(void)
     else if (nresults || shown_query[0]) {
         char r[400], t1[32], t2[32];
         group(nresults, t1, sizeof t1); group(total_matches, t2, sizeof t2);
-        if (!total_matches) snprintf(r, sizeof r, "Nothing found for \u201c%s\u201d   Esc: clear", shown_query);
+        if (!total_matches) snprintf(r, sizeof r, "Nothing found for “%s”   Esc: clear", shown_query);
         else if (total_matches > nresults)
-            snprintf(r, sizeof r, "Biggest %s of %s results for \u201c%s\u201d   Esc: clear", t1, t2, shown_query);
-        else snprintf(r, sizeof r, "%s result%s for \u201c%s\u201d   Esc: clear", t1, nresults == 1 ? "" : "s", shown_query);
+            snprintf(r, sizeof r, "Biggest %s of %s results for “%s”   Esc: clear", t1, t2, shown_query);
+        else snprintf(r, sizeof r, "%s result%s for “%s”   Esc: clear", t1, nresults == 1 ? "" : "s", shown_query);
         text_draw(x + 16, 23, 14, r, PINK);
-    }
-    if (typing) {                       /* the search box */
-        float bw = 520, bx = (win_w - bw) / 2;
-        const uint8_t EDGE[4] = {255, 79, 216, 255}, BG[4] = {18, 14, 44, 240};
-        text_rect(bx - 1, 45, bw + 2, 46, EDGE);
-        text_rect(bx, 46, bw, 44, BG);
-        float qx = text_draw(bx + 14, 74, 16, "Search ", PINK);
-        qx = text_draw(qx + 4, 74, 16, query, WHITE);
-        if ((SDL_GetTicks() / 500) % 2 == 0) text_rect(qx + 2, 58, 2, 22, WHITE);
-        text_draw(bx + bw - text_width(11, "Enter: find   Esc: cancel") - 12, 74, 11, "Enter: find   Esc: cancel", DIM);
     }
     group(tree.files, b, sizeof b);
     group(tree.dirs, c, sizeof c);
     char sz[32];
     human(tree.bytes, sz, sizeof sz);
-    snprintf(line, sizeof line, "%s%s files · %s folders · %s", scan_busy(scanner) ? "Scanning… " : "", b, c, sz);
-    text_draw(win_w - text_width(13, line) - 14, 22, 13, line, scan_busy(scanner) ? PINK : DIM);
+    snprintf(line, sizeof line, "%s%s%s files · %s folders · %s", ops_copying() ? "Copying… " : "",
+             scan_busy(scanner) ? "Scanning… " : "", b, c, sz);
+    text_draw(win_w - text_width(13, line) - 14, 22, 13, line, scan_busy(scanner) || ops_copying() ? PINK : DIM);
+
+    if (editing) {                       /* the text box */
+        float bw = 560, bx = (win_w - (panel_on ? PANEL_W : 0) - bw) / 2;
+        const uint8_t EDGE[4] = {255, 79, 216, 255}, BG[4] = {18, 14, 44, 240};
+        const char *what = editing == E_SEARCH ? "Search " : "Name ";
+        const char *hint = editing == E_SEARCH ? "Enter: find   Esc: cancel" : "Enter: rename   Esc: cancel";
+        text_rect(bx - 1, 45, bw + 2, 46, EDGE);
+        text_rect(bx, 46, bw, 44, BG);
+        float qx = text_draw(bx + 14, 74, 16, what, PINK);
+        qx = text_draw(qx + 4, 74, 16, edit_buf, WHITE);
+        if ((SDL_GetTicks() / 500) % 2 == 0) text_rect(qx + 2, 58, 2, 22, WHITE);
+        text_draw(bx + bw - text_width(11, hint) - 12, 74, 11, hint, DIM);
+    }
 
     /* bottom: what's under the mouse, and the controls */
     text_rect(0, (float)win_h - 66, (float)win_w, 66, PANEL);
@@ -549,10 +879,13 @@ static void draw_hud(void)
         }
         float x2 = text_draw(14, (float)win_h - 42, 15, tree_name(&tree, hover), WHITE);
         text_draw(x2 + 14, (float)win_h - 42, 13, line, DIM);
+    } else if (nsel) {
+        snprintf(line, sizeof line, "%u selected   Ctrl+C copy · Ctrl+X cut · Delete: Trash · Esc: clear", nsel);
+        text_draw(14, (float)win_h - 42, 14, line, PINK);
     }
     text_draw(14, (float)win_h - 16, 12,
-              "Double-click: open / close   Drag a file or folder: move it   Drag ground: slide   Right-drag: turn   Wheel: zoom   Right-click: menu   "
-              "/: search   Ctrl+Z: undo move   Backspace: up   H: hidden   F: see all   Q: quit", DIM);
+              "Double-click: open / close   Ctrl+click: select   Drag: move it   Right-click: menu   /: search   "
+              "Ctrl+C/X/V: copy, cut, paste   F2: rename   Del: Trash   Ctrl+Z: undo   F9: list   Q: quit", DIM);
 }
 
 /* what's being carried, next to the pointer */
@@ -560,12 +893,15 @@ static void draw_carry(void)
 {
     if (carrying == NONE) return;
     uint32_t to = drop_target();
-    char line[PATH_MAX];
+    int n;
+    targets_for(carrying, &n);
+    char what[PATH_MAX], line[PATH_MAX + 64];
+    if (n > 1) snprintf(what, sizeof what, "%d items", n); else snprintf(what, sizeof what, "%s", tree_name(&tree, carrying));
     const uint8_t *col = PINK;
-    if (to == NONE) snprintf(line, sizeof line, "%s   (drop on a folder; Esc: cancel)", tree_name(&tree, carrying));
-    else if (to == tree.n[carrying].parent) { snprintf(line, sizeof line, "%s   (already here)", tree_name(&tree, carrying)); col = DIM; }
-    else if (tree_within(&tree, to, carrying)) { snprintf(line, sizeof line, "%s   (can't go inside itself)", tree_name(&tree, carrying)); col = DIM; }
-    else snprintf(line, sizeof line, "Move %s into %s", tree_name(&tree, carrying), short_name(to));
+    if (to == NONE) snprintf(line, sizeof line, "%s   (drop on a folder; Esc: cancel)", what);
+    else if (n == 1 && to == tree.n[carrying].parent) { snprintf(line, sizeof line, "%s   (already here)", what); col = DIM; }
+    else if (tree_within(&tree, to, carrying)) { snprintf(line, sizeof line, "%s   (can't go inside itself)", what); col = DIM; }
+    else snprintf(line, sizeof line, "Move %s into %s", what, short_name(to));
     float w = text_width(14, line), x = mouse_x + 18, y = mouse_y + 10;
     if (x + w + 16 > win_w) x = win_w - w - 16;
     text_rect(x - 8, y, w + 16, 26, PANEL);
@@ -575,7 +911,7 @@ static void draw_carry(void)
 static void draw_notice(void)
 {
     if (!notice[0]) return;
-    float w = text_width(14, notice), x = (win_w - w) / 2, y = win_h - 108;
+    float w = text_width(14, notice), x = (win_w - (panel_on ? PANEL_W : 0) - w) / 2, y = win_h - 108;
     const uint8_t EDGE[4] = {255, 79, 216, 255}, BG[4] = {18, 14, 44, 235};
     text_rect(x - 15, y - 1, w + 30, 34, EDGE);
     text_rect(x - 14, y, w + 28, 32, BG);
@@ -591,6 +927,7 @@ int main(int argc, char **argv)
     const char *home = getenv("HOME");
     if (!home || !*home) home = "/";
     const char *start = argc > 1 && argv[1][0] ? argv[1] : home;
+    if (!strncmp(start, "file://", 7)) start += 7;
     if (!realpath(start, root)) {
         fprintf(stderr, "filescape: can't open %s, showing your home folder\n", start);
         if (!realpath(home, root)) snprintf(root, sizeof root, "/");
@@ -615,25 +952,28 @@ int main(int argc, char **argv)
     SDL_GLContext gl = SDL_GL_CreateContext(win);
     if (!gl) { fprintf(stderr, "OpenGL 3.3: %s\n", SDL_GetError()); return 1; }
     SDL_GL_SetSwapInterval(1);
-    SDL_StopTextInput();                    /* typed text only while searching */
+    SDL_StopTextInput();                    /* typed text only in the text box */
     glEnable(GL_MULTISAMPLE);
     render_init();
     if (text_init()) return 1;
 
-    unsigned wake = SDL_RegisterEvents(1);
+    unsigned wake = SDL_RegisterEvents(2), wake_watch = wake + 1;
     tree_init(&tree);
     scanner = scan_start(&tree, root, wake);
+    ops_init(&tree, scanner, say);
+    if (watch_init(wake_watch)) fprintf(stderr, "filescape: can't watch for changes on disk\n");
 
-    int running = 1, dirty = 1, dragging = 0, button = 0, down_x = 0, down_y = 0, mouse_in = 0;
+    int running = 1, dirty = 1, dragging = 0, button = 0, down_x = 0, down_y = 0;
     double prev = now();
     int first_fit = 1;
     while (running) {
         SDL_Event ev;
         int animating = anim_t < 1;
+        int busy = tree_changed || editing || ops_copying() || nchanged;
         int have = animating || dirty ? SDL_PollEvent(&ev)
-                 : SDL_WaitEventTimeout(&ev, tree_changed || typing ? 100 : notice[0] ? 250 : 1000);
+                 : SDL_WaitEventTimeout(&ev, busy ? 100 : notice[0] ? 250 : 1000);
         if (notice[0] && now() - notice_at > 6) { notice[0] = 0; dirty = 1; }
-        if (typing) dirty = 1;
+        if (editing) dirty = 1;
         for (; have; have = SDL_PollEvent(&ev)) {
             switch (ev.type) {
             case SDL_QUIT: running = 0; break;
@@ -646,49 +986,65 @@ int main(int argc, char **argv)
             case SDL_MOUSEBUTTONDOWN:
                 if (menu_open) {            /* a click on the menu picks; anywhere else closes it */
                     int k = menu_item_at(ev.button.x, ev.button.y);
+                    menu_open = 0;
                     if (k >= 0 && ev.button.button == SDL_BUTTON_LEFT) menu_do(k);
-                    menu_open = 0; dirty = 1; button = 0;
+                    dirty = 1; button = 0;
                     break;
                 }
+                if (editing && editing != E_SEARCH) end_edit(1);   /* clicking away keeps the new name */
                 button = ev.button.button; dragging = 0;
                 down_x = ev.button.x; down_y = ev.button.y;
                 pressed_on = button == SDL_BUTTON_LEFT && hover != NONE && hover != 0 ? hover : NONE;
                 break;
-            case SDL_MOUSEBUTTONUP:
+            case SDL_MOUSEBUTTONUP: {
                 if (!button) break;     /* the press closed the menu */
-                if (carrying != NONE) {             /* dropped: move it there */
-                    move_node(carrying, drop_target(), 0);
+                int ctrl = (SDL_GetModState() & KMOD_CTRL) != 0;
+                int in_list = over_panel(ev.button.x, ev.button.y);
+                uint32_t row = in_list ? row_at(ev.button.x, ev.button.y) : NONE;
+                if (carrying != NONE) {             /* dropped: move it (or the selection) there */
+                    int n;
+                    uint32_t *t = targets_for(carrying, &n);
+                    uint32_t to = drop_target();
+                    if (to != NONE && n) {
+                        uint32_t tmp[n];
+                        memcpy(tmp, t, (size_t)n * sizeof *tmp);
+                        if (ops_move(tmp, n, to)) relayout_soon();
+                    }
                     carrying = NONE;
-                } else if (!dragging && ev.button.button == SDL_BUTTON_LEFT && hover != NONE
-                           && ev.button.clicks == 2) {
-                    /* double-click: a file opens in its app; a folder opens or closes */
-                    Node *hn = &tree.n[hover];
-                    if (hn->kind != K_DIR) open_node(hover);
-                    else if (hn->collapsed) fly_to_node(hover);
-                    else if (hover != 0) { close_dir(hover); tree_changed = 1; last_layout = 0; focus = hover; }
+                } else if (!dragging && ev.button.button == SDL_BUTTON_LEFT) {
+                    if (row == UP_ROW) {
+                        if (focus != NONE && tree.n[focus].parent != NONE) fly_to_node(tree.n[focus].parent);
+                    } else if (ev.button.clicks == 2 && hover != NONE && !ctrl) {
+                        /* double-click: a file opens in its app; a folder opens (or closes) */
+                        Node *hn = &tree.n[hover];
+                        if (hn->kind != K_DIR) open_node(hover);
+                        else if (in_list) { sel_clear(); fly_to_node(hover); }
+                        else if (hn->collapsed) fly_to_node(hover);
+                        else if (hover != 0) { close_dir(hover); relayout_soon(); focus = hover; }
+                    } else if (ctrl && hover != NONE) sel_toggle(hover);
+                    else if (in_list && row != NONE) { sel_clear(); sel_add(row); }
+                    else if (!in_list && hover == NONE) sel_clear();   /* a click on empty ground */
                 }
+                if (!dragging && ev.button.button == SDL_BUTTON_RIGHT &&
+                    (!in_list || row != UP_ROW)) open_menu(hover, ev.button.x, ev.button.y);
                 pressed_on = NONE;
                 dirty = 1; need_pick = 1;
-                if (!dragging && ev.button.button == SDL_BUTTON_RIGHT && hover != NONE) {
-                    menu_open = 1; menu_target = hover; menu_sel = -1;
-                    menu_x = ev.button.x + 2; menu_y = ev.button.y + 2;
-                    dirty = 1;
-                }
                 button = 0; dragging = 0;
                 break;
+            }
             case SDL_MOUSEMOTION: {
                 mouse_x = ev.motion.x; mouse_y = ev.motion.y; mouse_in = 1;
                 if (menu_open) { menu_sel = menu_item_at(mouse_x, mouse_y); dirty = 1; break; }
                 if (button && (abs(mouse_x - down_x) > 3 || abs(mouse_y - down_y) > 3)) dragging = 1;
-                if (dragging && button == SDL_BUTTON_RIGHT) {      /* right-drag turns, left-drag moves */
+                if (dragging && button == SDL_BUTTON_RIGHT && !over_panel(down_x, down_y)) {
                     cam.yaw -= ev.motion.xrel * 0.006f;
                     cam.pitch += ev.motion.yrel * 0.005f;
                     if (cam.pitch < 0.08f) cam.pitch = 0.08f;
                     if (cam.pitch > 1.5f) cam.pitch = 1.5f;
                     anim_t = 1;
-                } else if (dragging && pressed_on != NONE) {
+                } else if (dragging && button == SDL_BUTTON_LEFT && pressed_on != NONE) {
                     carrying = pressed_on;          /* carrying it to a new folder */
-                } else if (dragging) {
+                } else if (dragging && button == SDL_BUTTON_LEFT && !over_panel(down_x, down_y)) {
                     float k = cam.dist * 0.0016f;
                     float rx = cosf(cam.yaw), rz = -sinf(cam.yaw), fx = -sinf(cam.yaw), fz = -cosf(cam.yaw);
                     cam.tx -= (rx * ev.motion.xrel - fx * ev.motion.yrel) * k;
@@ -699,63 +1055,82 @@ int main(int argc, char **argv)
                 break;
             }
             case SDL_MOUSEWHEEL:
-                cam.dist *= powf(0.87f, (float)ev.wheel.y);
-                if (cam.dist < 2) cam.dist = 2;
-                if (cam.dist > 6000) cam.dist = 6000;
-                anim_t = 1; need_pick = 1; dirty = 1;
+                if (over_panel(mouse_x, mouse_y)) {
+                    panel_scroll -= ev.wheel.y * 3;
+                    build_rows();
+                } else {
+                    cam.dist *= powf(0.87f, (float)ev.wheel.y);
+                    if (cam.dist < 2) cam.dist = 2;
+                    if (cam.dist > 6000) cam.dist = 6000;
+                    anim_t = 1;
+                }
+                need_pick = 1; dirty = 1;
                 break;
             case SDL_TEXTINPUT:
-                if (typing) {
-                    if (swallow_slash && !strcmp(ev.text.text, "/")) { swallow_slash = 0; break; }
-                    swallow_slash = 0;
-                    size_t l = strlen(query);
-                    if (l + strlen(ev.text.text) < sizeof query - 1) strcat(query, ev.text.text);
+                if (editing) {
+                    if (swallow_key && !strcmp(ev.text.text, "/")) { swallow_key = 0; break; }
+                    swallow_key = 0;
+                    size_t l = strlen(edit_buf);
+                    if (l + strlen(ev.text.text) < sizeof edit_buf - 1) strcat(edit_buf, ev.text.text);
                     dirty = 1;
                 }
                 break;
             case SDL_KEYDOWN: {
                 SDL_Keycode k = ev.key.keysym.sym;
+                int ctrl = (ev.key.keysym.mod & KMOD_CTRL) != 0, shift = (ev.key.keysym.mod & KMOD_SHIFT) != 0;
                 dirty = 1;
                 if (menu_open) {
                     if (k == SDLK_ESCAPE) menu_open = 0;
-                    else if (k == SDLK_DOWN) menu_sel = (menu_sel + 1) % M_COUNT;
-                    else if (k == SDLK_UP) menu_sel = (menu_sel + M_COUNT - 1) % M_COUNT;
-                    else if (k == SDLK_RETURN && menu_sel >= 0) menu_do(menu_sel);
+                    else if (k == SDLK_DOWN) menu_sel = (menu_sel + 1) % nmenu;
+                    else if (k == SDLK_UP) menu_sel = (menu_sel + nmenu - 1) % nmenu;
+                    else if ((k == SDLK_RETURN || k == SDLK_KP_ENTER) && menu_sel >= 0) menu_do(menu_sel);
                     break;
                 }
-                if (typing) {
-                    if (k == SDLK_ESCAPE) { typing = 0; SDL_StopTextInput(); }
-                    else if (k == SDLK_RETURN || k == SDLK_KP_ENTER) { typing = 0; SDL_StopTextInput(); run_search(); }
-                    else if (k == SDLK_BACKSPACE && query[0]) {
-                        size_t l = strlen(query);
-                        do l--; while (l > 0 && ((unsigned char)query[l] & 0xC0) == 0x80);   /* whole UTF-8 letter */
-                        query[l] = 0;
-                    }
+                if (editing) {
+                    if (k == SDLK_ESCAPE) end_edit(0);
+                    else if (k == SDLK_RETURN || k == SDLK_KP_ENTER) end_edit(1);
+                    else if (k == SDLK_BACKSPACE && edit_buf[0]) {
+                        size_t l = strlen(edit_buf);
+                        do l--; while (l > 0 && ((unsigned char)edit_buf[l] & 0xC0) == 0x80);   /* whole UTF-8 letter */
+                        edit_buf[l] = 0;
+                    } else if (k == SDLK_u && ctrl) edit_buf[0] = 0;
                     break;
                 }
-                if (k == SDLK_z && (ev.key.keysym.mod & KMOD_CTRL)) {
-                    if (undo_node != NONE) move_node(undo_node, undo_from, 1);
-                    else say("Nothing to undo");
+                uint32_t at = hover != NONE ? hover : NONE;   /* what the keys act on */
+                if (ctrl && k == SDLK_z) { if (ops_undo()) { sel_prune(); prune_results(); relayout_soon(); } break; }
+                if (ctrl && k == SDLK_c) { do_copy(at, 0); break; }
+                if (ctrl && k == SDLK_x) { do_copy(at, 1); break; }
+                if (ctrl && k == SDLK_v) { do_paste(at != NONE ? folder_of(at) : here()); break; }
+                if (ctrl && k == SDLK_a) { select_all_here(); break; }
+                if (ctrl && shift && k == SDLK_n) { do_new_folder(at != NONE ? folder_of(at) : here()); break; }
+                if (k == SDLK_DELETE) { do_trash(at); break; }
+                if (k == SDLK_F2) { do_rename(at); break; }
+                if (k == SDLK_F9) { panel_on = !panel_on; need_pick = 1; break; }
+                if (k == SDLK_F5) {                    /* re-read the folders on screen */
+                    int ch = 0;
+                    for (uint32_t d = 0; d < scene.ndirs; d++) ch |= ops_resync(scene.dirs[d]);
+                    if (ch) { sel_prune(); relayout_soon(); }
+                    say("Refreshed");
                     break;
                 }
                 if (k == SDLK_ESCAPE && carrying != NONE) { carrying = NONE; pressed_on = NONE; dragging = 0; break; }
-                if (k == SDLK_SLASH || (k == SDLK_f && (ev.key.keysym.mod & KMOD_CTRL))) {
-                    typing = 1; swallow_slash = k == SDLK_SLASH; query[0] = 0;
-                    SDL_StartTextInput();
-                    break;
-                }
+                if (k == SDLK_SLASH || (k == SDLK_f && ctrl)) { start_edit(E_SEARCH, NONE, "", k == SDLK_SLASH); break; }
+                if (ctrl) break;
                 float step = cam.dist * 0.08f;
                 float fx = -sinf(cam.yaw), fz = -cosf(cam.yaw), rx = cosf(cam.yaw), rz = -sinf(cam.yaw);
                 if (k == SDLK_q) running = 0;
-                else if (k == SDLK_ESCAPE) { clear_search(); marked = NONE; }
+                else if (k == SDLK_ESCAPE) {
+                    if (nsel) sel_clear();
+                    else { clear_search(); marked = NONE; }
+                }
                 else if (k == SDLK_TAB) fly_to_results();
                 else if (k == SDLK_BACKSPACE && focus != NONE && tree.n[focus].parent != NONE) fly_to_node(tree.n[focus].parent);
                 else if (k == SDLK_HOME) fly_to_node(0);
                 else if (k == SDLK_f) fit_all();
-                else if (k == SDLK_h) { show_hidden = !show_hidden; tree_changed = 1; last_layout = 0; }
+                else if (k == SDLK_h) { show_hidden = !show_hidden; relayout_soon(); }
                 else if (k == SDLK_c) {
                     uint32_t t = hover != NONE && tree.n[hover].kind == K_DIR ? hover : focus;
-                    if (t != NONE) { if (tree.n[t].collapsed) open_dir(t); else if (t != 0) close_dir(t); tree_changed = 1; last_layout = 0; }
+                    if (t != NONE) { if (tree.n[t].collapsed) open_dir(t); else if (t != 0) close_dir(t); relayout_soon(); }
                 }
                 else if (k == SDLK_e && focus != NONE) {
                     /* open every folder inside the focused one */
@@ -767,25 +1142,47 @@ int main(int argc, char **argv)
                         for (uint32_t c = tree.n[d].first; c != NONE; c = tree.n[c].next)
                             if (tree.n[c].kind == K_DIR && sp < 4096) stack[sp++] = c;
                     }
-                    tree_changed = 1; last_layout = 0; pending_fly = focus;
+                    relayout_soon(); pending_fly = focus;
                 }
-                else if (k == SDLK_RETURN) open_node(hover != NONE ? hover : focus);
+                else if (k == SDLK_RETURN) {
+                    if (hover != NONE) open_node(hover);
+                    else if (nsel == 1) open_node(sel[0]);
+                }
                 else if (k == SDLK_UP || k == SDLK_w) { cam.tx += fx * step; cam.tz += fz * step; }
                 else if (k == SDLK_DOWN || k == SDLK_s) { cam.tx -= fx * step; cam.tz -= fz * step; }
                 else if (k == SDLK_LEFT || k == SDLK_a) { cam.tx -= rx * step; cam.tz -= rz * step; }
                 else if (k == SDLK_RIGHT || k == SDLK_d) { cam.tx += rx * step; cam.tz += rz * step; }
                 else if (k == SDLK_EQUALS || k == SDLK_PLUS || k == SDLK_KP_PLUS) cam.dist *= 0.8f;
                 else if (k == SDLK_MINUS || k == SDLK_KP_MINUS) cam.dist *= 1.25f;
-                need_pick = 1; dirty = 1;
+                need_pick = 1;
                 break;
             }
             default:
                 if (ev.type == wake) { if (scan_merge(scanner, &tree)) tree_changed = 1; }
+                else if (ev.type == wake_watch) {
+                    uint32_t got[256];
+                    int n = watch_take(got, 256);
+                    for (int g = 0; g < n; g++) {
+                        int dup = 0;
+                        for (int c = 0; c < nchanged; c++) if (changed_dirs[c] == got[g]) dup = 1;
+                        if (!dup && nchanged < 256) changed_dirs[nchanged++] = got[g];
+                    }
+                    if (n) changed_at = now();
+                }
                 break;
             }
         }
-        /* new folders found: lay out again, at most a few times a second while scanning */
         double t = now();
+        /* copies finishing */
+        if (ops_copying() && ops_poll()) relayout_soon();
+        /* things changed on disk: re-read those folders once it settles a moment */
+        if (nchanged && t - changed_at > 0.3) {
+            int ch = 0;
+            for (int c = 0; c < nchanged; c++) ch |= ops_resync(changed_dirs[c]);
+            nchanged = 0;
+            if (ch) { sel_prune(); prune_results(); relayout_soon(); }
+        }
+        /* new folders found: lay out again, at most a few times a second while scanning */
         if (scan_busy(scanner) && scan_merge(scanner, &tree)) tree_changed = 1;
         if (tree_changed && (t - last_layout > 0.4 || !scan_busy(scanner))) {
             relayout();
@@ -797,6 +1194,7 @@ int main(int argc, char **argv)
             else if (first_fit) fly_to_node(0);
             if (first_fit && !scan_busy(scanner)) first_fit = 0;
         }
+        if (marks_changed) { apply_marks(); render_upload(&scene); marks_changed = 0; dirty = 1; }
         if (anim_t < 1) {
             anim_t += (t - prev) / 0.7;
             if (anim_t > 1) anim_t = 1;
@@ -811,15 +1209,23 @@ int main(int argc, char **argv)
 
         float eye[3];
         Mat4 vp = view_proj(eye);
-        if (need_pick) {          /* not over the bars, and only once the mouse has been in */
+        build_rows();
+        if (need_pick) {          /* the list, or the landscape (not over the bars) */
             int over_bar = mouse_y < 34 || mouse_y > win_h - 66;
-            hover = mouse_in && !over_bar && !menu_open ? render_pick(vp, win_w, win_h, mouse_x, mouse_y) : NONE;
-            if (hover == SEARCH_BASE) hover = NONE;
+            panel_hover = NONE;
+            if (mouse_in && !menu_open && over_panel(mouse_x, mouse_y)) {
+                panel_hover = row_at(mouse_x, mouse_y);
+                hover = panel_hover == UP_ROW ? NONE : panel_hover;
+            } else
+                hover = mouse_in && !over_bar && !menu_open ? render_pick(vp, view_w(), win_h, mouse_x, mouse_y) : NONE;
+            if (hover == SEARCH_BASE || (hover != NONE && hover >= tree.count)) hover = NONE;
             need_pick = 0;
         }
         uint32_t lit = carrying != NONE ? drop_target() : hover != NONE ? hover : marked;
-        render_scene(vp, eye, cam.dist, lit, focus, win_w, win_h);
+        render_scene(vp, eye, cam.dist, lit, focus, view_w(), win_h);
+        glViewport(0, 0, win_w, win_h);
         draw_labels(vp);
+        draw_panel();
         draw_hud();
         draw_menu();
         draw_carry();

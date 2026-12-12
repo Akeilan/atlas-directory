@@ -14,5 +14,6 @@ Scanner *scan_start(Tree *t, const char *root, unsigned wake_event);
 uint32_t scan_merge(Scanner *s, Tree *t);
 int      scan_busy(Scanner *s);
 void     scan_stop(Scanner *s);
+void     scan_folder(Scanner *s, uint32_t dir, const char *path);
 
 #endif
