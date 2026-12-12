@@ -445,7 +445,7 @@ static void draw_hud(void)
         text_draw(x2 + 14, (float)win_h - 42, 13, line, DIM);
     }
     text_draw(14, (float)win_h - 16, 12,
-              "Drag: turn   Right-drag: move   Wheel: zoom   Click: fly to   Double-click: open   Right-click: menu   "
+              "Drag: move   Right-drag: turn   Wheel: zoom   Click: fly to   Double-click: open   Right-click: menu   "
               "/: search   Tab: results   Backspace: up   C: fold   E: open all   H: hidden   F: see all   Q: quit", DIM);
 }
 
@@ -536,7 +536,7 @@ int main(int argc, char **argv)
                 mouse_x = ev.motion.x; mouse_y = ev.motion.y; mouse_in = 1;
                 if (menu_open) { menu_sel = menu_item_at(mouse_x, mouse_y); dirty = 1; break; }
                 if (button && (abs(mouse_x - down_x) > 3 || abs(mouse_y - down_y) > 3)) dragging = 1;
-                if (dragging && button == SDL_BUTTON_LEFT) {
+                if (dragging && button == SDL_BUTTON_RIGHT) {      /* right-drag turns, left-drag moves */
                     cam.yaw -= ev.motion.xrel * 0.006f;
                     cam.pitch += ev.motion.yrel * 0.005f;
                     if (cam.pitch < 0.08f) cam.pitch = 0.08f;
