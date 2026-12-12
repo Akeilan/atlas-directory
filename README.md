@@ -22,6 +22,7 @@ filescape [FOLDER]          # default: your home folder
 | Double-click a folder | open it (its row appears at the back) or close it again |
 | Double-click a file | open it in its usual app |
 | Ctrl+click | select / unselect, as many as you like (they glow pink); a block you just clicked plainly comes along. A click on empty ground clears |
+| Ctrl+Shift+click a file | select every file of the same type in that folder (not in its subfolders) |
 | Ctrl+drag, Ctrl+right-click | add this one too, then move them all / open the menu for them all |
 | Hold and drag a file or folder | move it (or everything selected) into the folder you drop it on |
 | Ctrl+C / Ctrl+X, then Ctrl+V | copy / cut, then paste into the folder under the pointer (or the one you're at) |

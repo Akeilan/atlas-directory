@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <pwd.h>
 #include <fcntl.h>
@@ -91,7 +92,7 @@ static uint32_t menu_target = NONE;          /* NONE: the ground (the folder you
 
 /* moving things: hold the left button on a file or folder and drag it */
 static uint32_t pressed_on = NONE, carrying = NONE;
-static int press_ctrl = 0;                   /* Ctrl was down at the press */
+static int press_ctrl = 0, press_shift = 0;  /* held down at the press */
 static uint32_t last_plain = NONE;           /* the last plain click: Ctrl+click adds to it */
 static char notice[PATH_MAX * 2];
 static double notice_at = 0;
@@ -318,6 +319,32 @@ static void select_also(uint32_t i)
         !tree_within(&tree, i, last_plain) && !tree_within(&tree, last_plain, i)) sel_add(last_plain);
     last_plain = NONE;
     sel_add(i);
+}
+
+static const char *type_of(uint32_t i)       /* its extension; "" if it has none */
+{
+    const char *nm = tree_name(&tree, i), *dot = strrchr(nm, '.');
+    if (!dot || dot == nm) return "";
+    return !strcasecmp(dot, ".jpeg") ? ".jpg" : dot;
+}
+
+/* add every file of the same type in the same folder (not in its subfolders) */
+static void select_type(uint32_t i)
+{
+    const char *type = type_of(i);
+    int count = 0;
+    last_plain = NONE;
+    for (uint32_t c = tree.n[tree.n[i].parent].first; c != NONE; c = tree.n[c].next) {
+        const Node *n = &tree.n[c];
+        if (n->kind != tree.n[i].kind || (n->hidden && !show_hidden && c != i) || strcasecmp(type_of(c), type)) continue;
+        if (!*type && n->cat != tree.n[i].cat) continue;      /* no extension: programs apart from the rest */
+        sel_add(c);
+        count++;
+    }
+    char msg[PATH_MAX];
+    snprintf(msg, sizeof msg, "%d %s%s%s in %s", count, *type ? type : "", *type ? " file" : "file", count == 1 ? "" : "s",
+             short_name(tree.n[i].parent));
+    say(msg);
 }
 
 static void sel_prune(void)                  /* drop what's no longer there */
@@ -1186,6 +1213,7 @@ int main(int argc, char **argv)
                 button = ev.button.button; dragging = 0;
                 down_x = ev.button.x; down_y = ev.button.y;
                 press_ctrl = (SDL_GetModState() & KMOD_CTRL) != 0;
+                press_shift = (SDL_GetModState() & KMOD_SHIFT) != 0;
                 pressed_on = button == SDL_BUTTON_LEFT && hover != NONE && hover != 0 ? hover : NONE;
                 break;
             case SDL_MOUSEBUTTONUP: {
@@ -1222,7 +1250,8 @@ int main(int argc, char **argv)
                         else if (in_list) { sel_clear(); fly_to_node(hover); }
                         else if (hn->collapsed) fly_to_node(hover);
                         else if (hover != 0) { close_dir(hover); relayout_soon(); focus = hover; }
-                    } else if (ctrl && hover != NONE) {
+                    } else if (ctrl && press_shift && hover != NONE && tree.n[hover].kind != K_DIR) select_type(hover);
+                    else if (ctrl && hover != NONE) {
                         if (is_sel(hover)) sel_toggle(hover); else select_also(hover);
                     } else if (hover != NONE) { last_plain = hover; inspect(hover); }   /* its details, on the right */
                     else if (!in_list && hover == NONE) { sel_clear(); last_plain = NONE; inspect(NONE); }   /* empty ground */
