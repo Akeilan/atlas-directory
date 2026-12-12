@@ -11,7 +11,7 @@ uint32_t render_pick(Mat4 vp, int w, int h, int mx, int my);   /* node under the
 
 /* previews on the roofs, and one flat picture for the pane */
 void     render_layers(const int16_t *layer, uint32_t n);      /* per box: which tile, or -1 */
-void     render_tile(int layer, int nlayers, const uint16_t *levels);
+void     render_tile(int layer, const uint16_t *levels);       /* previews first, then symbols */
 void     render_set_picture(const uint8_t *rgb, int w, int h);
 void     render_picture(float x, float y, int win_w, int win_h);
 

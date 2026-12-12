@@ -1,6 +1,8 @@
 /* Filescape: drawing the landscape. Every block is one instance of a single cube,
  * so the whole scene is uploaded once and drawn in one call. */
 #include "render.h"
+#include "preview.h"
+#include "symbol.h"
 #include "thumb.h"
 #include <epoxy/gl.h>
 #include <stdio.h>
@@ -52,6 +54,9 @@ static const char *BOX_VS =
     "void main(){ vec3 w = ipos + vec3(p.x*isize.x, p.y*isize.y, p.z*isize.z);\n"
     "  wpos=w; lpos=p+vec3(0.5,0.0,0.5); vn=nrm; col=icol; id=iid; layer=ilayer; sz=isize; gl_Position = vp*vec4(w,1); }\n";
 
+#define STR_(x) #x
+#define STR(x) STR_(x)
+
 static const char *BOX_FS =
     "#version 330 core\n"
     "in vec3 wpos; in vec3 lpos; in vec3 vn; in vec4 col; flat in uint id; in vec3 sz; flat in int layer;\n"
@@ -69,11 +74,13 @@ static const char *BOX_FS =
     "  vec3 body = platform ? vec3(0.16,0.12,0.38)*light : col.rgb*0.42*light;\n"
     "  vec3 c = body + col.rgb*(line*1.1 + glow);\n"
     "  vec3 pic = texture(tiles, vec3(lpos.xz, float(max(layer, 0)))).rgb;\n"
-    "  if (layer >= 0 && vn.y > 0.5) c = mix(pic, min(col.rgb*1.1, vec3(1.0)), line);\n"
+    "  bool symbol = layer >= " STR(PREVIEWS) ";\n"
+    "  if (symbol && vn.y > 0.5) c = mix(c*0.75, mix(col.rgb, vec3(1.0), 0.45), pic.g);\n"
+    "  else if (layer >= 0 && vn.y > 0.5) c = mix(pic, min(col.rgb*1.1, vec3(1.0)), line);\n"
     "  float a255 = col.a*255.0;\n"
     "  if (abs(a255-254.0) < 0.5 || abs(a255-127.0) < 0.5)\n"
     "    c = mix(c, vec3(1.0,0.31,0.85), 0.45) + vec3(1.0,0.31,0.85)*(line*1.4 + glow);\n"
-    "  if (id == hover && layer >= 0 && vn.y > 0.5) c = mix(c*1.1, vec3(1.0), smoothstep(0.35, 1.0, max(line, glow*2.5)));\n"
+    "  if (id == hover && layer >= 0 && !symbol && vn.y > 0.5) c = mix(c*1.1, vec3(1.0), smoothstep(0.35, 1.0, max(line, glow*2.5)));\n"
     "  else if (id == hover) c = mix(c, vec3(1.0), 0.35) + col.rgb*0.3;\n"
     "  if (id == focus && platform) c += vec3(0.08,0.06,0.18);\n"
     "  o = vec4(mix(c, " BG ", fog(wpos)), 1.0); }\n";
@@ -263,14 +270,14 @@ void render_layers(const int16_t *layer, uint32_t n)
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(n * sizeof *layer), layer, GL_STATIC_DRAW);
 }
 
-void render_tile(int layer, int nlayers, const uint16_t *levels)
+void render_tile(int layer, const uint16_t *levels)
 {
     static int ready = 0;
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D_ARRAY, tiles);
-    if (!ready) {                            /* the memory is only taken once there is a preview */
+    if (!ready) {                            /* the memory is only taken once something needs it */
         for (int l = 0; l < TILE_LEVELS; l++)
-            glTexImage3D(GL_TEXTURE_2D_ARRAY, l, GL_RGB565, TILE >> l, TILE >> l, nlayers, 0,
+            glTexImage3D(GL_TEXTURE_2D_ARRAY, l, GL_RGB565, TILE >> l, TILE >> l, PREVIEWS + SYMBOLS, 0,
                          GL_RGB, GL_UNSIGNED_SHORT_5_6_5, NULL);
         glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, TILE_LEVELS - 1);
         glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);

@@ -32,5 +32,6 @@ void thumb_pane(ThumbJob job);                   /* goes first; replaces a waiti
 int  thumb_busy(uint32_t id);                    /* being made right now (roof) */
 int  thumb_take(ThumbDone *out);                 /* 1 while there are finished ones */
 void thumb_done_free(ThumbDone *d);
+uint16_t *thumb_tile_levels(uint8_t *rgb);        /* TILE x TILE picture (used up) -> what render_tile takes */
 
 #endif

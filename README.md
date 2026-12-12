@@ -51,11 +51,11 @@ filescape [FOLDER]          # default: your home folder
 names, sizes, item counts. Click a row for its details, double-click to open it,
 drag a row onto a folder to move it.
 
-**Previews:** blocks that are on screen and big enough to see wear a preview on
-their roof: pictures, video, PDFs, fonts, office files and album art through the
-system's own thumbnailers (sharing Nemo's cache in `~/.cache/thumbnails`), and the
-first lines of text files. Up to 320 at once, nearest first, made in the background
-at low priority. Clicking a file shows its whole preview in the pane.
+**Roofs:** pictures, video and music with album art wear a preview, made by the
+system's own thumbnailers (sharing Nemo's cache in `~/.cache/thumbnails`) in the
+background at low priority, up to 320 at once, nearest first. Every other file
+wears a symbol for its type, with its extension. Clicking a file shows its preview
+in the pane, including PDFs and the first lines of text files.
 
 **Live updates:** the folders on screen are watched, so files that appear, change
 or disappear (a download finishing, another program saving) show up by themselves.

@@ -287,7 +287,7 @@ static uint8_t *flatten(GdkPixbuf *p, double sx, double sy, double sw, double sh
     return rgb;
 }
 
-static uint16_t *tile_levels(uint8_t *rgb)       /* RGB565 with smaller and smaller copies */
+uint16_t *thumb_tile_levels(uint8_t *rgb)       /* RGB565 with smaller and smaller copies */
 {
     static const int bayer[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
     uint16_t *out = malloc(TILE_TEXELS * sizeof *out), *o = out;
@@ -323,9 +323,7 @@ static void work(FT_Face face, ThumbJob *j, ThumbDone *r)
     char *uri = g_filename_to_uri(j->path, NULL, NULL);
     const char *cmd = mime ? maker_for(mime) : NULL;
     GdkPixbuf *p = NULL;
-    int top = 1;                                 /* which part a square roof shows: the top of a page */
     if (cmd && uri) {
-        top = !g_str_has_prefix(mime, "image/") && !g_str_has_prefix(mime, "video/");
         if (j->maxw) p = cached(uri, "x-large", st.st_mtime);
         if (!p && !j->maxw && !(p = cached(uri, "large", st.st_mtime))) p = cached(uri, "x-large", st.st_mtime);
         GdkPixbuf *failed = p ? NULL : cached(uri, "fail/filescape", st.st_mtime);
@@ -344,18 +342,17 @@ static void work(FT_Face face, ThumbJob *j, ThumbDone *r)
             }
         }
     }
-    if (!p && !cmd && face && mime && is_text(mime))
-        p = text_page(face, j->path, j->maxw ? j->maxw : TILE, j->maxw ? j->maxh : TILE, j->maxw ? 11 : 15);
+    if (!p && !cmd && j->maxw && face && mime && is_text(mime)) p = text_page(face, j->path, j->maxw, j->maxh, 11);
     if (p) {
         double w = gdk_pixbuf_get_width(p), h = gdk_pixbuf_get_height(p);
         if (j->maxw) {                           /* the whole picture */
             double k = fmin(fmin(j->maxw / w, j->maxh / h), 3.0);
             r->w = (int)fmax(1, w * k + 0.5); r->h = (int)fmax(1, h * k + 0.5);
             r->rgb = flatten(p, 0, 0, w, h, r->w, r->h);
-        } else {                                 /* a square out of it, to fill the roof */
+        } else {                                 /* a square out of the middle, to fill the roof */
             double s = fmin(w, h);
-            uint8_t *rgb = flatten(p, (w - s) / 2, top ? 0 : (h - s) / 2, s, s, TILE, TILE);
-            if (rgb) { r->tile = tile_levels(rgb); free(rgb); }
+            uint8_t *rgb = flatten(p, (w - s) / 2, (h - s) / 2, s, s, TILE, TILE);
+            if (rgb) { r->tile = thumb_tile_levels(rgb); free(rgb); }
         }
         r->ok = r->rgb || r->tile;
         g_object_unref(p);
