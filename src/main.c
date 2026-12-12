@@ -18,6 +18,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <pwd.h>
+#include <fcntl.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -605,7 +607,138 @@ static void draw_menu(void)
 
 static int panel_x(void) { return win_w - PANEL_W; }
 static int over_panel(int x, int y) { return panel_on && x >= panel_x() && y >= 34 && y < win_h - 66; }
-static int list_top(void) { return 34 + 52; }
+
+/* ---- the card about what you clicked --------------------------------------------- */
+
+#define CARD_H 226
+static uint32_t inspected = NONE;
+
+static int card_h(void)
+{
+    if (inspected != NONE && !tree_alive(&tree, inspected)) inspected = NONE;
+    return inspected != NONE ? CARD_H : 0;
+}
+
+static void inspect(uint32_t i)               /* NONE clears it */
+{
+    if (marked == inspected) marked = NONE;
+    inspected = i;
+    if (i != NONE) marked = i;                /* it glows in the landscape */
+}
+
+static const char *kind_word(const Node *n)
+{
+    if (n->kind == K_DIR) return "Folder";
+    if (n->kind == K_LINK) return "Link";
+    if (n->kind == K_OTHER) return "Special file";
+    switch (n->cat) {
+    case C_IMAGE:   return "Picture";
+    case C_VIDEO:   return "Video";
+    case C_AUDIO:   return "Music or sound";
+    case C_DOC:     return "Document";
+    case C_CODE:    return "Code or text";
+    case C_ARCHIVE: return "Archive or disk image";
+    case C_EXEC:    return "Program";
+    default:        return "File";
+    }
+}
+
+static void fit_name(const char *name, int px, float w, char *out, size_t len);
+
+/* long paths keep their end: "…/Documents/taxes" */
+static void fit_path(const char *path, int px, float w, char *out, size_t len)
+{
+    snprintf(out, len, "%s", path);
+    if (text_width(px, out) <= w) return;
+    for (const char *c = path + 1; *c; c++) {
+        if (((unsigned char)*c & 0xC0) == 0x80) continue;
+        snprintf(out, len, "…%s", c);
+        if (text_width(px, out) <= w) return;
+    }
+}
+
+static void date_text(int64_t t, char *out, size_t len)
+{
+    time_t tt = (time_t)t;
+    struct tm *tm = localtime(&tt);
+    if (!t || !tm || !strftime(out, len, "%-d %b %Y, %H:%M", tm)) snprintf(out, len, "unknown");
+}
+
+/* everything about the clicked thing, read fresh from disk */
+static void draw_card(float x0, float top)
+{
+    if (!card_h()) return;
+    uint32_t i = inspected;
+    Node *n = &tree.n[i];
+    const uint8_t BG[4] = {24, 18, 58, 255};
+    uint8_t rgb[3];
+    layout_colour(n, rgb);
+    uint8_t chip[4] = {rgb[0], rgb[1], rgb[2], 255};
+    text_rect(x0 + 1, top, PANEL_W - 1, CARD_H, BG);
+    text_rect(x0 + 1, top, 4, CARD_H, chip);
+
+    char path[PATH_MAX], parent[PATH_MAX], buf[PATH_MAX], fitted[PATH_MAX], a[40], b[40], sz[32];
+    if (tree_path(&tree, i, path, sizeof path)) return;
+    fit_name(short_name(i), 17, PANEL_W - 34, fitted, sizeof fitted);
+    text_draw(x0 + 18, top + 28, 17, fitted, WHITE);
+
+    const char *dot = n->kind == K_FILE ? strrchr(tree_name(&tree, i), '.') : NULL;
+    if (dot && dot != tree_name(&tree, i) && strlen(dot) < 12) {
+        snprintf(buf, sizeof buf, "%s · %s", kind_word(n), dot + 1);
+        for (char *c = strstr(buf, " · ") + 4; *c; c++) *c = (char)toupper((unsigned char)*c);
+    } else snprintf(buf, sizeof buf, "%s", kind_word(n));
+    text_draw(x0 + 18, top + 48, 13, buf, chip);
+
+    struct statx sx;
+    int ok = statx(AT_FDCWD, path, AT_SYMLINK_NOFOLLOW, STATX_BASIC_STATS | STATX_BTIME, &sx) == 0;
+    float y = top + 72;
+    const float vx = x0 + 96, vw = PANEL_W - 96 - 14;
+    #define ROW(name, text) do { text_draw(x0 + 18, y, 12, name, DIM);         fit_name(text, 12, vw, fitted, sizeof fitted); text_draw(vx, y, 12, fitted, WHITE); y += 20; } while (0)
+
+    if (n->kind == K_DIR) {
+        human(n->size, sz, sizeof sz);
+        snprintf(buf, sizeof buf, "%s inside", sz);
+        ROW("Size", buf);
+        group(n->nfiles, a, sizeof a); group(n->ndirs, b, sizeof b);
+        snprintf(buf, sizeof buf, "%s file%s, %s folder%s%s", a, n->nfiles == 1 ? "" : "s", b, n->ndirs == 1 ? "" : "s",
+                 n->other_fs ? " (other drive)" : "");
+        ROW("Contents", buf);
+    } else {
+        uint64_t bytes = ok ? sx.stx_size : n->size;
+        human(bytes, sz, sizeof sz);
+        group(bytes, a, sizeof a);
+        if (bytes >= 1000) snprintf(buf, sizeof buf, "%s (%s bytes)", sz, a); else snprintf(buf, sizeof buf, "%s", sz);
+        ROW("Size", buf);
+        if (n->kind == K_LINK) {
+            char target[PATH_MAX];
+            ssize_t l = readlink(path, target, sizeof target - 1);
+            target[l > 0 ? l : 0] = 0;
+            ROW("Points to", l > 0 ? target : "unknown");
+        }
+    }
+    if (ok) {
+        date_text(sx.stx_mtime.tv_sec, buf, sizeof buf);
+        ROW("Modified", buf);
+        if (sx.stx_mask & STATX_BTIME) { date_text(sx.stx_btime.tv_sec, buf, sizeof buf); ROW("Created", buf); }
+        struct passwd *pw = getpwuid(sx.stx_uid);
+        char perm[10];
+        for (int k = 0; k < 9; k++) perm[k] = (sx.stx_mode & (0400 >> k)) ? "rwxrwxrwx"[k] : '-';
+        perm[9] = 0;
+        if (pw) snprintf(buf, sizeof buf, "%s", pw->pw_name); else snprintf(buf, sizeof buf, "user %u", sx.stx_uid);
+        ROW("Owner", buf);
+        if (n->kind == K_LINK) snprintf(buf, sizeof buf, "decided by what it points to");
+        else snprintf(buf, sizeof buf, "%s · you %s change it", perm, access(path, W_OK) == 0 ? "can" : "can't");
+        ROW("Access", buf);
+    } else ROW("Details", strerror(errno));
+    if (n->parent != NONE && !tree_path(&tree, n->parent, parent, sizeof parent)) {
+        text_draw(x0 + 18, y, 12, "In", DIM);
+        fit_path(parent, 12, vw, fitted, sizeof fitted);
+        text_draw(vx, y, 12, fitted, WHITE);
+    }
+    #undef ROW
+}
+
+static int list_top(void) { return 34 + card_h() + 52; }
 static int list_rows_fit(void) { return (win_h - 66 - list_top()) / ROW_H; }
 
 static void build_rows(void)
@@ -658,11 +791,13 @@ static void fit_name(const char *name, int px, float w, char *out, size_t len)
 static void draw_panel(void)
 {
     if (!panel_on) return;
-    float x0 = (float)panel_x(), top = 34, bottom = (float)win_h - 66;
+    float x0 = (float)panel_x(), bottom = (float)win_h - 66;
+    draw_card(x0, 34);
+    float top = 34 + (float)card_h();
     const uint8_t BG[4] = {11, 8, 32, 232}, EDGE[4] = {79, 227, 255, 120}, HOV[4] = {79, 227, 255, 45},
                   SELB[4] = {255, 79, 216, 90}, HEAD[4] = {18, 14, 44, 255};
     text_rect(x0, top, PANEL_W, bottom - top, BG);
-    text_rect(x0, top, 1, bottom - top, EDGE);
+    text_rect(x0, 34, 1, bottom - 34, EDGE);
     text_rect(x0 + 1, top, PANEL_W - 1, 52, HEAD);
     char title[PATH_MAX], sub[128], a[32], b[32], fitted[PATH_MAX];
     if (focus == NONE) {
@@ -692,7 +827,7 @@ static void draw_panel(void)
         }
         Node *n = &tree.n[id];
         if (is_sel(id)) text_rect(x0 + 2, y, PANEL_W - 4, ROW_H, SELB);
-        else if (panel_hover == id || hover == id) text_rect(x0 + 2, y, PANEL_W - 4, ROW_H, HOV);
+        else if (panel_hover == id || hover == id || inspected == id) text_rect(x0 + 2, y, PANEL_W - 4, ROW_H, HOV);
         uint8_t rgb[3];
         layout_colour(n, rgb);
         uint8_t chip[4] = {rgb[0], rgb[1], rgb[2], 255};
@@ -884,7 +1019,7 @@ static void draw_hud(void)
         text_draw(14, (float)win_h - 42, 14, line, PINK);
     }
     text_draw(14, (float)win_h - 16, 12,
-              "Double-click: open / close   Ctrl+click: select   Drag: move it   Right-click: menu   /: search   "
+              "Click: details   Double-click: open / close   Ctrl+click: select   Drag: move it   Right-click: menu   /: search   "
               "Ctrl+C/X/V: copy, cut, paste   F2: rename   Del: Trash   Ctrl+Z: undo   F9: list   Q: quit", DIM);
 }
 
@@ -1022,8 +1157,8 @@ int main(int argc, char **argv)
                         else if (hn->collapsed) fly_to_node(hover);
                         else if (hover != 0) { close_dir(hover); relayout_soon(); focus = hover; }
                     } else if (ctrl && hover != NONE) sel_toggle(hover);
-                    else if (in_list && row != NONE) { sel_clear(); sel_add(row); }
-                    else if (!in_list && hover == NONE) sel_clear();   /* a click on empty ground */
+                    else if (hover != NONE && ev.button.clicks == 1) inspect(hover);   /* its details, on the right */
+                    else if (!in_list && hover == NONE) { sel_clear(); inspect(NONE); }   /* empty ground */
                 }
                 if (!dragging && ev.button.button == SDL_BUTTON_RIGHT &&
                     (!in_list || row != UP_ROW)) open_menu(hover, ev.button.x, ev.button.y);
@@ -1121,6 +1256,7 @@ int main(int argc, char **argv)
                 if (k == SDLK_q) running = 0;
                 else if (k == SDLK_ESCAPE) {
                     if (nsel) sel_clear();
+                    else if (inspected != NONE) inspect(NONE);
                     else { clear_search(); marked = NONE; }
                 }
                 else if (k == SDLK_TAB) fly_to_results();

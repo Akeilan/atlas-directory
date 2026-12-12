@@ -18,6 +18,7 @@ filescape [FOLDER]          # default: your home folder
 
 | Mouse / key | Does |
 | --- | --- |
+| Click | show its details in the pane on the right (size, dates, owner, access, where a link points); empty ground clears them |
 | Double-click a folder | open it (its row appears at the back) or close it again |
 | Double-click a file | open it in its usual app |
 | Ctrl+click | select / unselect (selected things glow pink); a click on empty ground clears |
@@ -47,7 +48,7 @@ filescape [FOLDER]          # default: your home folder
 | Q | quit |
 
 **The list** on the right shows the folder you're at (or the search results):
-names, sizes, item counts. Click a row to select it, double-click to open it,
+names, sizes, item counts. Click a row for its details, double-click to open it,
 drag a row onto a folder to move it.
 
 **Live updates:** the folders on screen are watched, so files that appear, change
