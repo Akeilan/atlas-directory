@@ -19,8 +19,10 @@ filescape [FOLDER]          # default: your home folder
 | Mouse / key | Does |
 | --- | --- |
 | Click a folder | open it and fly there |
+| Double-click an open folder | close it; rows behind it move up to fill the gap |
 | Click a file | fly to it |
-| Double-click / Enter | open the file or folder in its usual app |
+| Double-click a file | open it in its usual app |
+| Enter | open the file or folder in its usual app |
 | Right-click | menu: Go to its location, Open, Show in file manager, Copy path |
 | / or Ctrl+F | search names; every match gathers on one pink base in front of the tree |
 | Tab | back to the search results |
@@ -30,7 +32,7 @@ filescape [FOLDER]          # default: your home folder
 | Wheel, + / − | zoom |
 | Arrows / WASD | move |
 | Backspace | up one folder |
-| C | fold / unfold a folder |
+| C | close / open a folder |
 | E | open every folder inside this one |
 | H | show hidden files (dimmed) |
 | F | see everything |
