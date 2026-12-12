@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -452,9 +453,20 @@ static void draw_hud(void)
 
 int main(int argc, char **argv)
 {
+    /* start at home unless given a folder that exists; given a file, its folder */
     char root[PATH_MAX];
-    const char *start = argc > 1 ? argv[1] : getenv("HOME");
-    if (!start || !realpath(start, root)) { fprintf(stderr, "filescape: can't open %s\n", start ? start : "?"); return 1; }
+    const char *home = getenv("HOME");
+    if (!home || !*home) home = "/";
+    const char *start = argc > 1 && argv[1][0] ? argv[1] : home;
+    if (!realpath(start, root)) {
+        fprintf(stderr, "filescape: can't open %s, showing your home folder\n", start);
+        if (!realpath(home, root)) snprintf(root, sizeof root, "/");
+    }
+    struct stat st;
+    if (stat(root, &st) == 0 && !S_ISDIR(st.st_mode)) {
+        char *slash = strrchr(root, '/');
+        if (slash && slash != root) *slash = 0; else snprintf(root, sizeof root, "/");
+    }
 
     if (SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
