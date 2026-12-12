@@ -1,0 +1,38 @@
+/* Filescape: the folder tree, as one flat array of nodes. */
+#ifndef FS_TREE_H
+#define FS_TREE_H
+#include <stdint.h>
+#include <stddef.h>
+
+#define NONE 0xffffffffu
+
+enum { K_DIR, K_FILE, K_LINK, K_OTHER };
+enum { C_DIR, C_IMAGE, C_VIDEO, C_AUDIO, C_DOC, C_CODE, C_ARCHIVE, C_EXEC, C_OTHER, C_COUNT };
+
+typedef struct {
+    uint32_t parent, first, last, next;   /* tree links */
+    uint32_t name;                        /* offset into the name arena */
+    uint32_t nfiles, ndirs;               /* direct children */
+    uint64_t size;                        /* files: size; folders: everything inside */
+    int64_t  mtime;
+    uint8_t  kind, cat, scanned, collapsed, hidden, other_fs, pad[2];
+    /* layout (folders: platform; files: box) */
+    float x, z, w, d, h, span;
+} Node;
+
+typedef struct {
+    Node    *n;
+    uint32_t count;
+    char    *names;
+    size_t   names_len, names_cap;
+    uint64_t files, dirs, bytes;          /* totals so far */
+} Tree;
+
+void        tree_init(Tree *t);
+uint32_t    tree_add(Tree *t, uint32_t parent, const char *name, int kind, uint64_t size,
+                     int64_t mtime, int exec);
+const char *tree_name(const Tree *t, uint32_t i);
+int         tree_path(const Tree *t, uint32_t i, char *buf, size_t len);
+int         tree_visible(const Tree *t, uint32_t i, int show_hidden);
+
+#endif

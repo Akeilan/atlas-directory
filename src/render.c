@@ -1,0 +1,271 @@
+/* Filescape: drawing the landscape. Every block is one instance of a single cube,
+ * so the whole scene is uploaded once and drawn in one call. */
+#include "render.h"
+#include <epoxy/gl.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+static GLuint box_prog, pick_prog, line_prog, grid_prog;
+static GLuint cube_vbo, inst_vbo, box_vao, pick_vao, line_vao, line_vbo, grid_vao;
+static GLuint pick_fbo, pick_col, pick_depth;
+static int pick_w, pick_h;
+static uint32_t nboxes, nlines;
+static GLint bu_vp, bu_eye, bu_hover, bu_focus, pu_vp, lu_vp, lu_eye, gu_vp, gu_eye, bu_fog, lu_fog, gu_fog;
+
+GLuint gl_program(const char *vs, const char *fs)
+{
+    const char *src[2] = {vs, fs};
+    GLenum type[2] = {GL_VERTEX_SHADER, GL_FRAGMENT_SHADER};
+    GLuint p = glCreateProgram();
+    for (int i = 0; i < 2; i++) {
+        GLuint s = glCreateShader(type[i]);
+        glShaderSource(s, 1, &src[i], NULL);
+        glCompileShader(s);
+        GLint ok;
+        glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+        if (!ok) {
+            char log[2048];
+            glGetShaderInfoLog(s, sizeof log, NULL, log);
+            fprintf(stderr, "filescape: shader error:\n%s\n", log);
+            exit(1);
+        }
+        glAttachShader(p, s);
+        glDeleteShader(s);
+    }
+    glLinkProgram(p);
+    return p;
+}
+
+#define FOG "uniform vec3 eye; uniform vec2 fogd; float fog(vec3 w){ return clamp((length(w-eye)-fogd.x)/fogd.y, 0.0, 1.0); }\n"
+#define BG "vec3(0.043, 0.031, 0.125)"
+
+static const char *BOX_VS =
+    "#version 330 core\n"
+    "layout(location=0) in vec3 p; layout(location=1) in vec3 nrm;\n"
+    "layout(location=2) in vec3 ipos; layout(location=3) in vec3 isize; layout(location=4) in vec4 icol;\n"
+    "layout(location=5) in uint iid;\n"
+    "uniform mat4 vp; out vec3 wpos; out vec3 lpos; out vec3 vn; out vec4 col; flat out uint id; out vec3 sz;\n"
+    "void main(){ vec3 w = ipos + vec3(p.x*isize.x, p.y*isize.y, p.z*isize.z);\n"
+    "  wpos=w; lpos=p+vec3(0.5,0.0,0.5); vn=nrm; col=icol; id=iid; sz=isize; gl_Position = vp*vec4(w,1); }\n";
+
+static const char *BOX_FS =
+    "#version 330 core\n"
+    "in vec3 wpos; in vec3 lpos; in vec3 vn; in vec4 col; flat in uint id; in vec3 sz;\n"
+    "uniform uint hover; uniform uint focus; out vec4 o;\n" FOG
+    "void main(){\n"
+    "  bool platform = col.a < 0.75;\n"
+    "  vec3 a = abs(vn);\n"
+    "  vec2 uv = a.x > 0.5 ? lpos.zy*sz.zy : a.y > 0.5 ? lpos.xz*sz.xz : lpos.xy*sz.xy;\n"
+    "  vec2 ext = a.x > 0.5 ? sz.zy : a.y > 0.5 ? sz.xz : sz.xy;\n"
+    "  vec2 e2 = min(uv, ext-uv); float edge = min(e2.x, e2.y);\n"
+    "  float px = fwidth(edge);\n"
+    "  float line = 1.0 - smoothstep(0.02, 0.02 + 1.5*px, edge);\n"
+    "  float glow = exp(-edge*6.0)*0.35;\n"
+    "  float light = 0.45 + 0.55*max(dot(vn, normalize(vec3(0.4,1.0,0.6))), 0.0);\n"
+    "  vec3 body = platform ? vec3(0.16,0.12,0.38)*light : col.rgb*0.42*light;\n"
+    "  vec3 c = body + col.rgb*(line*1.1 + glow);\n"
+    "  if (id == hover) c = mix(c, vec3(1.0), 0.35) + col.rgb*0.3;\n"
+    "  if (id == focus && platform) c += vec3(0.08,0.06,0.18);\n"
+    "  o = vec4(mix(c, " BG ", fog(wpos)), 1.0); }\n";
+
+static const char *PICK_VS =
+    "#version 330 core\n"
+    "layout(location=0) in vec3 p; layout(location=2) in vec3 ipos; layout(location=3) in vec3 isize;\n"
+    "layout(location=5) in uint iid; uniform mat4 vp; flat out uint id;\n"
+    "void main(){ id=iid; gl_Position = vp*vec4(ipos + p*isize, 1); }\n";
+static const char *PICK_FS =
+    "#version 330 core\n"
+    "flat in uint id; out uint o; void main(){ o = id + 1u; }\n";
+
+static const char *LINE_VS =
+    "#version 330 core\n"
+    "layout(location=0) in vec3 p; uniform mat4 vp; out vec3 wpos;\n"
+    "void main(){ wpos=p; gl_Position = vp*vec4(p,1); }\n";
+static const char *LINE_FS =
+    "#version 330 core\n"
+    "in vec3 wpos; out vec4 o;\n" FOG
+    "void main(){ o = vec4(mix(vec3(1.0,0.31,0.85), " BG ", fog(wpos)), 1.0); }\n";
+
+static const char *GRID_VS =
+    "#version 330 core\n"
+    "layout(location=0) in vec2 p; uniform mat4 vp; uniform vec3 eye; out vec3 wpos;\n"
+    "void main(){ wpos = vec3(p.x*2000.0 + eye.x, -0.02, p.y*2000.0 + eye.z); gl_Position = vp*vec4(wpos,1); }\n";
+static const char *GRID_FS =
+    "#version 330 core\n"
+    "in vec3 wpos; out vec4 o;\n" FOG
+    "void main(){ vec2 g = wpos.xz/4.0; vec2 d = abs(fract(g-0.5)-0.5)/fwidth(g);\n"
+    "  float l = 1.0 - min(min(d.x,d.y), 1.0);\n"
+    "  vec3 c = " BG " + vec3(0.12,0.10,0.35)*l;\n"
+    "  o = vec4(mix(c, " BG ", fog(wpos)), 1.0); }\n";
+
+static void cube(float *v)
+{
+    /* 36 vertices: position (x,z in -0.5..0.5, y in 0..1) and normal */
+    static const float f[6][4][3] = {
+        {{-.5f,0,.5f},{.5f,0,.5f},{.5f,1,.5f},{-.5f,1,.5f}},      /* front  +z */
+        {{.5f,0,-.5f},{-.5f,0,-.5f},{-.5f,1,-.5f},{.5f,1,-.5f}},  /* back   -z */
+        {{-.5f,0,-.5f},{-.5f,0,.5f},{-.5f,1,.5f},{-.5f,1,-.5f}},  /* left   -x */
+        {{.5f,0,.5f},{.5f,0,-.5f},{.5f,1,-.5f},{.5f,1,.5f}},      /* right  +x */
+        {{-.5f,1,.5f},{.5f,1,.5f},{.5f,1,-.5f},{-.5f,1,-.5f}},    /* top    +y */
+        {{-.5f,0,-.5f},{.5f,0,-.5f},{.5f,0,.5f},{-.5f,0,.5f}},    /* bottom -y */
+    };
+    static const float n[6][3] = {{0,0,1},{0,0,-1},{-1,0,0},{1,0,0},{0,1,0},{0,-1,0}};
+    static const int idx[6] = {0, 1, 2, 0, 2, 3};
+    for (int s = 0; s < 6; s++)
+        for (int k = 0; k < 6; k++) {
+            const float *p = f[s][idx[k]];
+            *v++ = p[0]; *v++ = p[1]; *v++ = p[2];
+            *v++ = n[s][0]; *v++ = n[s][1]; *v++ = n[s][2];
+        }
+}
+
+static void instance_attribs(void)
+{
+    glBindBuffer(GL_ARRAY_BUFFER, inst_vbo);
+    glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, sizeof(Box), (void *)0);
+    glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, sizeof(Box), (void *)12);
+    glVertexAttribPointer(4, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(Box), (void *)24);
+    glVertexAttribIPointer(5, 1, GL_UNSIGNED_INT, sizeof(Box), (void *)28);
+    for (int i = 2; i <= 5; i++) { glEnableVertexAttribArray(i); glVertexAttribDivisor(i, 1); }
+}
+
+void render_init(void)
+{
+    box_prog = gl_program(BOX_VS, BOX_FS);
+    pick_prog = gl_program(PICK_VS, PICK_FS);
+    line_prog = gl_program(LINE_VS, LINE_FS);
+    grid_prog = gl_program(GRID_VS, GRID_FS);
+    bu_vp = glGetUniformLocation(box_prog, "vp");
+    bu_eye = glGetUniformLocation(box_prog, "eye");
+    bu_hover = glGetUniformLocation(box_prog, "hover");
+    bu_focus = glGetUniformLocation(box_prog, "focus");
+    pu_vp = glGetUniformLocation(pick_prog, "vp");
+    lu_vp = glGetUniformLocation(line_prog, "vp");
+    lu_eye = glGetUniformLocation(line_prog, "eye");
+    gu_vp = glGetUniformLocation(grid_prog, "vp");
+    gu_eye = glGetUniformLocation(grid_prog, "eye");
+    bu_fog = glGetUniformLocation(box_prog, "fogd");
+    lu_fog = glGetUniformLocation(line_prog, "fogd");
+    gu_fog = glGetUniformLocation(grid_prog, "fogd");
+
+    float v[36 * 6];
+    cube(v);
+    glGenBuffers(1, &cube_vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, cube_vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof v, v, GL_STATIC_DRAW);
+    glGenBuffers(1, &inst_vbo);
+
+    GLuint vaos[2];
+    glGenVertexArrays(2, vaos);
+    box_vao = vaos[0]; pick_vao = vaos[1];
+    for (int i = 0; i < 2; i++) {
+        glBindVertexArray(vaos[i]);
+        glBindBuffer(GL_ARRAY_BUFFER, cube_vbo);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 24, (void *)0);
+        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 24, (void *)12);
+        glEnableVertexAttribArray(0);
+        glEnableVertexAttribArray(1);
+        instance_attribs();
+    }
+
+    glGenVertexArrays(1, &line_vao);
+    glGenBuffers(1, &line_vbo);
+    glBindVertexArray(line_vao);
+    glBindBuffer(GL_ARRAY_BUFFER, line_vbo);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(Vec3), (void *)0);
+    glEnableVertexAttribArray(0);
+
+    static const float quad[] = {-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1};
+    GLuint gvbo;
+    glGenVertexArrays(1, &grid_vao);
+    glGenBuffers(1, &gvbo);
+    glBindVertexArray(grid_vao);
+    glBindBuffer(GL_ARRAY_BUFFER, gvbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof quad, quad, GL_STATIC_DRAW);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 8, (void *)0);
+    glEnableVertexAttribArray(0);
+}
+
+void render_upload(const Scene *s)
+{
+    glBindBuffer(GL_ARRAY_BUFFER, inst_vbo);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)s->nboxes * (GLsizeiptr)sizeof(Box), s->boxes, GL_STATIC_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER, line_vbo);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)s->nlines * (GLsizeiptr)sizeof(Vec3), s->lines, GL_STATIC_DRAW);
+    nboxes = s->nboxes;
+    nlines = s->nlines;
+}
+
+void render_scene(Mat4 vp, const float eye[3], float dist, uint32_t hover, uint32_t focus, int w, int h)
+{
+    float fs = dist * 1.6f + 30, fr = dist * 5.0f + 150;
+    glViewport(0, 0, w, h);
+    glClearColor(0.043f, 0.031f, 0.125f, 1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+
+    glUseProgram(grid_prog);
+    glUniformMatrix4fv(gu_vp, 1, GL_FALSE, vp.m);
+    glUniform3fv(gu_eye, 1, eye);
+    glUniform2f(gu_fog, fs, fr);
+    glBindVertexArray(grid_vao);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+
+    glUseProgram(line_prog);
+    glUniformMatrix4fv(lu_vp, 1, GL_FALSE, vp.m);
+    glUniform3fv(lu_eye, 1, eye);
+    glUniform2f(lu_fog, fs, fr);
+    glBindVertexArray(line_vao);
+    glLineWidth(1.5f);
+    glDrawArrays(GL_LINES, 0, (GLsizei)nlines);
+
+    glUseProgram(box_prog);
+    glUniformMatrix4fv(bu_vp, 1, GL_FALSE, vp.m);
+    glUniform3fv(bu_eye, 1, eye);
+    glUniform2f(bu_fog, fs, fr);
+    glUniform1ui(bu_hover, hover);
+    glUniform1ui(bu_focus, focus);
+    glBindVertexArray(box_vao);
+    glDrawArraysInstanced(GL_TRIANGLES, 0, 36, (GLsizei)nboxes);
+}
+
+uint32_t render_pick(Mat4 vp, int w, int h, int mx, int my)
+{
+    if (w != pick_w || h != pick_h) {
+        if (pick_fbo) {
+            glDeleteFramebuffers(1, &pick_fbo);
+            glDeleteTextures(1, &pick_col);
+            glDeleteRenderbuffers(1, &pick_depth);
+        }
+        glGenFramebuffers(1, &pick_fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, pick_fbo);
+        glGenTextures(1, &pick_col);
+        glBindTexture(GL_TEXTURE_2D, pick_col);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_R32UI, w, h, 0, GL_RED_INTEGER, GL_UNSIGNED_INT, NULL);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, pick_col, 0);
+        glGenRenderbuffers(1, &pick_depth);
+        glBindRenderbuffer(GL_RENDERBUFFER, pick_depth);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, pick_depth);
+        pick_w = w; pick_h = h;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, pick_fbo);
+    glViewport(0, 0, w, h);
+    /* only the pixel under the mouse matters */
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(mx, h - 1 - my, 1, 1);
+    GLuint zero[4] = {0, 0, 0, 0};
+    glClearBufferuiv(GL_COLOR, 0, zero);
+    glClear(GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_DEPTH_TEST);
+    glUseProgram(pick_prog);
+    glUniformMatrix4fv(pu_vp, 1, GL_FALSE, vp.m);
+    glBindVertexArray(pick_vao);
+    glDrawArraysInstanced(GL_TRIANGLES, 0, 36, (GLsizei)nboxes);
+    GLuint id = 0;
+    glReadPixels(mx, h - 1 - my, 1, 1, GL_RED_INTEGER, GL_UNSIGNED_INT, &id);
+    glDisable(GL_SCISSOR_TEST);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    return id ? id - 1 : NONE;
+}
