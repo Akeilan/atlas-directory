@@ -15,7 +15,8 @@ typedef struct {
     uint32_t nfiles, ndirs;               /* direct children */
     uint64_t size;                        /* files: size; folders: everything inside */
     int64_t  mtime;
-    uint8_t  kind, cat, scanned, collapsed, hidden, other_fs, pad[2];
+    uint8_t  kind, cat, scanned, collapsed, hidden, other_fs;
+    uint16_t opened;                      /* order folders were opened in: later = further back */
     /* layout (folders: platform; files: box) */
     float x, z, w, d, h, span;
 } Node;

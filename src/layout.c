@@ -1,6 +1,7 @@
 #include "layout.h"
 #include <math.h>
 #include <stdlib.h>
+#include <stdio.h>
 
 #define GAP       0.3f    /* space between file blocks */
 #define MARGIN    0.55f   /* platform border around its files */
@@ -71,7 +72,7 @@ static void pack_files(Tree *t, Node *n, int show_hidden, int place)
     }
 }
 
-/* pass 1: platform sizes and how wide each subtree is */
+/* pass 1: platform sizes, and how wide each folder's row of subfolders is */
 static void measure(Tree *t, uint32_t i, int show_hidden)
 {
     Node *n = &t->n[i];
@@ -83,7 +84,7 @@ static void measure(Tree *t, uint32_t i, int show_hidden)
             Node *k = &t->n[c];
             if (k->kind != K_DIR || !shown(k, show_hidden)) continue;
             measure(t, c, show_hidden);
-            sum += k->span;
+            sum += k->w;
             kids++;
         }
     if (kids) sum += SIB_GAP * (kids - 1);
@@ -111,8 +112,13 @@ static void add_line(Scene *s, float x0, float z0, float x1, float z1)
     s->lines[s->nlines++] = (Vec3){x1, LINE_Y, z1};
 }
 
-/* pass 2: positions, boxes and connecting lines */
-static void place(Tree *t, Scene *s, uint32_t i, float x, float z, int show_hidden)
+/* pass 2: positions, boxes and connecting lines.
+ *
+ * A folder's subfolders stand in one row behind it, each taking only its own
+ * platform's width, so opening a folder never pushes its neighbours apart.
+ * An open subfolder's own row goes behind everything laid out so far, at the
+ * end of a road running straight back from it. */
+static void place_self(Tree *t, Scene *s, uint32_t i, float x, float z, int show_hidden)
 {
     Node *n = &t->n[i];
     n->x = x; n->z = z; n->h = PLATFORM_H;
@@ -121,44 +127,77 @@ static void place(Tree *t, Scene *s, uint32_t i, float x, float z, int show_hidd
     add_box(s, x, 0, z, n->w, PLATFORM_H, n->d, rgb, 128, i);
     grow((void **)&s->dirs, &s->cap_dirs, s->ndirs + 1, sizeof(uint32_t));
     s->dirs[s->ndirs++] = i;
-    if (x - n->span / 2 < s->minx) s->minx = x - n->span / 2;
-    if (x + n->span / 2 > s->maxx) s->maxx = x + n->span / 2;
+    if (x - n->w / 2 < s->minx) s->minx = x - n->w / 2;
+    if (x + n->w / 2 > s->maxx) s->maxx = x + n->w / 2;
     if (z + n->d / 2 > s->maxz) s->maxz = z + n->d / 2;
     if (z - n->d / 2 < s->minz) s->minz = z - n->d / 2;
 
-    /* files: packed in rows on the platform */
-    pack_files(t, n, show_hidden, 1);
+    pack_files(t, n, show_hidden, 1);            /* files: packed in rows on the platform */
     for (uint32_t c = n->first; c != NONE; c = t->n[c].next) {
         Node *fn = &t->n[c];
         if (fn->kind == K_DIR || !shown(fn, show_hidden)) continue;
         layout_colour(fn, rgb);
         add_box(s, fn->x, PLATFORM_H, fn->z, fn->w, fn->h, fn->d, rgb, 255, c);
     }
+}
 
-    if (n->collapsed) return;
-    float total = 0;
+/* Lay out folder i's subfolders with the crossbar of its road at depth mid.
+ * Returns the deepest z used, so the next road can start behind it. */
+static float place_children(Tree *t, Scene *s, uint32_t i, float mid, int show_hidden)
+{
+    Node *n = &t->n[i];
+    float deepest = n->z - n->d / 2;
+    if (n->collapsed) return deepest;
+    float total = 0, first = 0, last = 0;
     int kids = 0;
     for (uint32_t c = n->first; c != NONE; c = t->n[c].next) {
         Node *kn = &t->n[c];
         if (kn->kind != K_DIR || !shown(kn, show_hidden)) continue;
-        total += kn->span;
+        total += kn->w;
         kids++;
     }
-    if (!kids) return;
+    if (!kids) return deepest;
     total += SIB_GAP * (kids - 1);
-    float cx = x - total / 2;
-    float back = z - n->d / 2, mid = back - LEVEL_GAP / 2;
-    add_line(s, x, back, x, mid);
+
+    /* the road: straight back from the folder to the crossbar */
+    add_line(s, n->x, n->z - n->d / 2, n->x, mid);
+    float cx = n->x - total / 2, front = mid - LEVEL_GAP / 2;
     for (uint32_t c = n->first; c != NONE; c = t->n[c].next) {
         Node *kn = &t->n[c];
         if (kn->kind != K_DIR || !shown(kn, show_hidden)) continue;
-        float kx = cx + kn->span / 2;
-        float kz = back - LEVEL_GAP - kn->d / 2;
-        add_line(s, x, mid, kx, mid);
-        add_line(s, kx, mid, kx, kz + kn->d / 2);
-        place(t, s, c, kx, kz, show_hidden);
-        cx += kn->span + SIB_GAP;
+        float kx = cx + kn->w / 2, kz = front - kn->d / 2;
+        if (cx == n->x - total / 2) first = kx;
+        last = kx;
+        add_line(s, kx, mid, kx, front);
+        place_self(t, s, c, kx, kz, show_hidden);
+        if (kz - kn->d / 2 < deepest) deepest = kz - kn->d / 2;
+        cx += kn->w + SIB_GAP;
     }
+    float lo = first < n->x ? first : n->x, hi = last > n->x ? last : n->x;
+    add_line(s, lo, mid, hi, mid);
+
+    /* open subfolders: each one's row goes further back, down its own road,
+     * in the order they were opened, so opening one never moves the others */
+    uint32_t open[256], nopen = 0;
+    for (uint32_t c = n->first; c != NONE; c = t->n[c].next) {
+        Node *kn = &t->n[c];
+        if (kn->kind != K_DIR || !shown(kn, show_hidden) || kn->collapsed) continue;
+        if (nopen == 256) {                       /* lots open at once: flush in turn */
+            for (uint32_t k = 0; k < nopen; k++) {
+                float d = place_children(t, s, open[k], deepest - LEVEL_GAP / 2, show_hidden);
+                if (d < deepest) deepest = d;
+            }
+            nopen = 0;
+        }
+        uint32_t k = nopen++;                     /* insertion sort by opening order */
+        while (k > 0 && t->n[open[k - 1]].opened > kn->opened) { open[k] = open[k - 1]; k--; }
+        open[k] = c;
+    }
+    for (uint32_t k = 0; k < nopen; k++) {
+        float d = place_children(t, s, open[k], deepest - LEVEL_GAP / 2, show_hidden);
+        if (d < deepest) deepest = d;
+    }
+    return deepest;
 }
 
 void layout_build(Tree *t, Scene *s, int show_hidden)
@@ -168,7 +207,9 @@ void layout_build(Tree *t, Scene *s, int show_hidden)
     s->maxx = s->maxz = -1e30f;
     if (!t->count) return;
     measure(t, 0, show_hidden);
-    place(t, s, 0, 0, 0, show_hidden);
+    Node *root = &t->n[0];
+    place_self(t, s, 0, 0, 0, show_hidden);
+    place_children(t, s, 0, -root->d / 2 - LEVEL_GAP / 2, show_hidden);
 }
 
 /* The search neighbourhood: every result on one base in front of the tree, in
