@@ -21,8 +21,8 @@ filescape [FOLDER]          # default: your home folder
 | / or Ctrl+F | search names; every match gathers on one pink base in front of the tree |
 | Tab | back to the search results |
 | Esc | close the search box or menu, then clear the search |
-| Drag | turn around |
-| Right-drag | move |
+| Drag | move |
+| Right-drag | turn around |
 | Wheel, + / − | zoom |
 | Arrows / WASD | move |
 | Backspace | up one folder |
