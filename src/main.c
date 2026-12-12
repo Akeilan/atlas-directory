@@ -27,6 +27,7 @@
 #include "layout.h"
 #include "math3d.h"
 #include "ops.h"
+#include "orders.h"
 #include "preview.h"
 #include "render.h"
 #include "scan.h"
@@ -350,20 +351,23 @@ static float still_x, still_z;
 static void next_order(void)
 {
     static const char *what[O_COUNT] = {"by name", "newest first", "grouped by type"};
-    uint32_t first = NONE;
+    uint32_t first = NONE, *dirs = malloc((nsel + 1) * sizeof *dirs);
     int n = 0;
     for (uint32_t k = 0; k < nsel; k++) {
         Node *d = &tree.n[sel[k]];
         if (d->kind != K_DIR) continue;
         if (first == NONE) { first = sel[k]; d->order = (uint8_t)((d->order + 1) % O_COUNT); }
         else d->order = tree.n[first].order;
-        n++;
+        dirs[n++] = sel[k];
     }
     if (first == NONE) {
         first = inspected != NONE && tree_alive(&tree, inspected) ? folder_of(inspected) : here();
         tree.n[first].order = (uint8_t)((tree.n[first].order + 1) % O_COUNT);
+        dirs[0] = first;
         n = 1;
     }
+    orders_set(&tree, dirs, (uint32_t)n);
+    free(dirs);
     keep_still = first; still_x = tree.n[first].x; still_z = tree.n[first].z;
     char msg[PATH_MAX];
     if (n > 1) snprintf(msg, sizeof msg, "%d folders: %s", n, what[tree.n[first].order]);
@@ -408,6 +412,7 @@ static uint32_t layout_gen = 0;              /* counts layouts */
 static void relayout(void)
 {
     layout_gen++;
+    orders_apply(&tree);
     layout_build(&tree, &scene, show_hidden);
     if (nresults) layout_search(&tree, &scene, results, nresults, spots, &sbase);
     apply_marks();
@@ -1231,6 +1236,7 @@ int main(int argc, char **argv)
 
     unsigned wake = SDL_RegisterEvents(3), wake_watch = wake + 1, wake_thumb = wake + 2;
     tree_init(&tree);
+    orders_load();
     scanner = scan_start(&tree, root, wake);
     ops_init(&tree, scanner, say);
     preview_init(&tree, wake_thumb);
