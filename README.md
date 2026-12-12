@@ -1,8 +1,10 @@
 # Filescape
 
 Fly over your folders in 3D. Folders are platforms, files are blocks standing on
-them (taller = bigger, colour = kind of file), and the folder tree runs away from
-you across a neon grid. Inspired by the 3D file browsers of the 1990s (SGI's FSN,
+them (wider = bigger, colour = kind of file), and the folder tree runs away from
+you across a neon grid. Blocks stay low so their names stay readable, and size is
+shown on a curve, not to scale: every 1000× more data adds about one block width,
+so a huge file doesn't swallow its neighbours. Inspired by the 3D file browsers of the 1990s (SGI's FSN,
 fsv); new code, original look.
 
 ```bash
@@ -15,6 +17,10 @@ filescape [FOLDER]          # default: your home folder
 | Click a folder | open it and fly there |
 | Click a file | fly to it |
 | Double-click / Enter | open the file or folder in its usual app |
+| Right-click | menu: Go to its location, Open, Show in file manager, Copy path |
+| / or Ctrl+F | search names; every match gathers on one pink base in front of the tree |
+| Tab | back to the search results |
+| Esc | close the search box or menu, then clear the search |
 | Drag | turn around |
 | Right-drag | move |
 | Wheel, + / − | zoom |
@@ -25,6 +31,7 @@ filescape [FOLDER]          # default: your home folder
 | H | show hidden files (dimmed) |
 | F | see everything |
 | Home | back to the top folder |
+| Q | quit |
 
 Colours: pink pictures, amber video, green audio, cyan documents, mint code,
 lilac archives, orange programs, white everything else.

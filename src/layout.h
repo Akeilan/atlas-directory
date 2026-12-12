@@ -13,6 +13,9 @@ typedef struct {            /* one box, as the graphics card reads it */
 } Box;
 
 typedef struct { float x, y, z; } Vec3;
+typedef struct { float x, z, w, d, h; } Spot;     /* where a search result stands */
+
+#define SEARCH_BASE 0xfffffffeu                    /* id of the search neighbourhood's base */
 
 typedef struct {
     Box      *boxes;  uint32_t nboxes, cap_boxes;
@@ -24,5 +27,7 @@ typedef struct {
 void layout_build(Tree *t, Scene *s, int show_hidden);
 void layout_colour(const Node *n, uint8_t rgb[3]);
 float file_height(uint64_t size);
+float file_foot(uint64_t size);
+void  layout_search(Tree *t, Scene *s, const uint32_t *ids, uint32_t n, Spot *spots, Spot *base);
 
 #endif

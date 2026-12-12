@@ -2,8 +2,7 @@
 #include <math.h>
 #include <stdlib.h>
 
-#define CELL      1.0f    /* grid step of files on a platform */
-#define FOOT      0.72f   /* file block footprint */
+#define GAP       0.3f    /* space between file blocks */
 #define MARGIN    0.55f   /* platform border around its files */
 #define LEVEL_GAP 5.0f    /* distance between a platform and its subfolders */
 #define SIB_GAP   2.5f    /* space between neighbouring subtrees */
@@ -30,26 +29,53 @@ void layout_colour(const Node *n, uint8_t rgb[3])
 
 static int shown(const Node *n, int show_hidden) { return show_hidden || !n->hidden; }
 
-static uint32_t files_shown(const Tree *t, const Node *dir, int show_hidden)
+/* Size is shown on a curve, not to scale: every 1000x more data adds about one
+ * block width. Blocks stay low so their labels can be read from above. */
+float file_foot(uint64_t size) { return 0.45f + 0.32f * log10f(1.0f + (float)size / 1000.0f); }
+float file_height(uint64_t size) { return 0.25f + 0.06f * log10f(1.0f + (float)size); }
+
+/* Pack a folder's files in rows on its platform (front-left first), blocks of
+ * different widths side by side. Without place: only the platform size. */
+static void pack_files(Tree *t, Node *n, int show_hidden, int place)
 {
-    if (show_hidden) return dir->nfiles;
-    uint32_t k = 0;
-    for (uint32_t c = dir->first; c != NONE; c = t->n[c].next)
-        if (t->n[c].kind != K_DIR && !t->n[c].hidden) k++;
-    return k;
+    float area = 0;
+    for (uint32_t c = n->first; c != NONE; c = t->n[c].next) {
+        Node *f = &t->n[c];
+        if (f->kind == K_DIR || !shown(f, show_hidden)) continue;
+        float cell = file_foot(f->size) + GAP;
+        area += cell * cell;
+    }
+    float roww = sqrtf(area) * 1.15f;
+    float left = n->x - n->w / 2 + MARGIN, front = n->z + n->d / 2 - MARGIN;
+    float x = 0, z = 0, rowd = 0, maxw = 0;
+    for (uint32_t c = n->first; c != NONE; c = t->n[c].next) {
+        Node *f = &t->n[c];
+        if (f->kind == K_DIR || !shown(f, show_hidden)) continue;
+        float s = file_foot(f->size), cell = s + GAP;
+        if (x > 0 && x + cell > roww) { z += rowd; x = 0; rowd = 0; }
+        if (place) {
+            f->x = left + x + cell / 2;
+            f->z = front - z - cell / 2;
+            f->w = f->d = s;
+            f->h = file_height(f->size);
+        }
+        x += cell;
+        if (cell > rowd) rowd = cell;
+        if (x > maxw) maxw = x;
+    }
+    if (!place) {
+        n->w = maxw + 2 * MARGIN;
+        n->d = z + rowd + 2 * MARGIN;
+        if (n->w < 2.2f) n->w = 2.2f;
+        if (n->d < 2.2f) n->d = 2.2f;
+    }
 }
 
 /* pass 1: platform sizes and how wide each subtree is */
 static void measure(Tree *t, uint32_t i, int show_hidden)
 {
     Node *n = &t->n[i];
-    uint32_t f = files_shown(t, n, show_hidden);
-    uint32_t cols = f ? (uint32_t)ceilf(sqrtf((float)f)) : 1;
-    uint32_t rows = f ? (f + cols - 1) / cols : 1;
-    n->w = cols * CELL + 2 * MARGIN;
-    n->d = rows * CELL + 2 * MARGIN;
-    if (n->w < 2.2f) n->w = 2.2f;
-    if (n->d < 2.2f) n->d = 2.2f;
+    pack_files(t, n, show_hidden, 0);
     float sum = 0;
     int kids = 0;
     if (!n->collapsed)
@@ -85,8 +111,6 @@ static void add_line(Scene *s, float x0, float z0, float x1, float z1)
     s->lines[s->nlines++] = (Vec3){x1, LINE_Y, z1};
 }
 
-float file_height(uint64_t size) { return 0.15f + 0.42f * log10f(1.0f + (float)size); }
-
 /* pass 2: positions, boxes and connecting lines */
 static void place(Tree *t, Scene *s, uint32_t i, float x, float z, int show_hidden)
 {
@@ -102,21 +126,13 @@ static void place(Tree *t, Scene *s, uint32_t i, float x, float z, int show_hidd
     if (z + n->d / 2 > s->maxz) s->maxz = z + n->d / 2;
     if (z - n->d / 2 < s->minz) s->minz = z - n->d / 2;
 
-    /* files: a grid on the platform, front-left first */
-    uint32_t f = files_shown(t, n, show_hidden);
-    uint32_t cols = f ? (uint32_t)ceilf(sqrtf((float)f)) : 1, k = 0;
-    float x0 = x - (cols * CELL) / 2 + CELL / 2;
-    float z0 = z + n->d / 2 - MARGIN - CELL / 2;
+    /* files: packed in rows on the platform */
+    pack_files(t, n, show_hidden, 1);
     for (uint32_t c = n->first; c != NONE; c = t->n[c].next) {
         Node *fn = &t->n[c];
         if (fn->kind == K_DIR || !shown(fn, show_hidden)) continue;
-        fn->x = x0 + (k % cols) * CELL;
-        fn->z = z0 - (k / cols) * CELL;
-        fn->w = fn->d = FOOT;
-        fn->h = file_height(fn->size);
         layout_colour(fn, rgb);
-        add_box(s, fn->x, PLATFORM_H, fn->z, FOOT, fn->h, FOOT, rgb, 255, c);
-        k++;
+        add_box(s, fn->x, PLATFORM_H, fn->z, fn->w, fn->h, fn->d, rgb, 255, c);
     }
 
     if (n->collapsed) return;
@@ -153,4 +169,52 @@ void layout_build(Tree *t, Scene *s, int show_hidden)
     if (!t->count) return;
     measure(t, 0, show_hidden);
     place(t, s, 0, 0, 0, show_hidden);
+}
+
+/* The search neighbourhood: every result on one base in front of the tree, in
+ * rows like files on a platform. Copies share their node's id, so hovering and
+ * the right-click menu work on the real file or folder. */
+void layout_search(Tree *t, Scene *s, const uint32_t *ids, uint32_t n, Spot *spots, Spot *base)
+{
+    if (!n || !t->count) return;
+    float area = 0;
+    for (uint32_t k = 0; k < n; k++) {
+        Node *r = &t->n[ids[k]];
+        float cell = (r->kind == K_DIR ? 1.6f : file_foot(r->size)) + 0.6f;
+        area += cell * cell;
+    }
+    float roww = sqrtf(area) * 1.3f, x = 0, z = 0, rowd = 0, maxw = 0;
+    for (uint32_t k = 0; k < n; k++) {                    /* size the base */
+        Node *r = &t->n[ids[k]];
+        float cell = (r->kind == K_DIR ? 1.6f : file_foot(r->size)) + 0.6f;
+        if (x > 0 && x + cell > roww) { z += rowd; x = 0; rowd = 0; }
+        x += cell; if (cell > rowd) rowd = cell; if (x > maxw) maxw = x;
+    }
+    Node *root = &t->n[0];
+    base->w = maxw + 3; base->d = z + rowd + 3; base->h = PLATFORM_H;
+    base->x = root->x;
+    base->z = root->z + root->d / 2 + 14 + base->d / 2;
+    const uint8_t pink[3] = {255, 79, 216};
+    add_box(s, base->x, 0, base->z, base->w, PLATFORM_H, base->d, pink, 128, SEARCH_BASE);
+
+    float left = base->x - base->w / 2 + 1.5f, front = base->z + base->d / 2 - 1.5f;
+    x = z = rowd = 0;
+    for (uint32_t k = 0; k < n; k++) {
+        Node *r = &t->n[ids[k]];
+        int dir = r->kind == K_DIR;
+        float sz = dir ? 1.6f : file_foot(r->size), cell = sz + 0.6f;
+        if (x > 0 && x + cell > roww) { z += rowd; x = 0; rowd = 0; }
+        Spot *sp = &spots[k];
+        sp->x = left + x + cell / 2;
+        sp->z = front - z - cell / 2;
+        sp->w = sp->d = sz;
+        sp->h = dir ? PLATFORM_H : file_height(r->size);
+        uint8_t rgb[3];
+        layout_colour(r, rgb);
+        add_box(s, sp->x, PLATFORM_H, sp->z, sz, sp->h, sz, rgb, dir ? 128 : 255, ids[k]);
+        x += cell; if (cell > rowd) rowd = cell; if (x > maxw) maxw = x;
+    }
+    if (base->x - base->w / 2 < s->minx) s->minx = base->x - base->w / 2;
+    if (base->x + base->w / 2 > s->maxx) s->maxx = base->x + base->w / 2;
+    if (base->z + base->d / 2 > s->maxz) s->maxz = base->z + base->d / 2;
 }
