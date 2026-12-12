@@ -20,16 +20,23 @@ filescape [FOLDER]          # default: your home folder
 | --- | --- |
 | Double-click a folder | open it (its row appears at the back) or close it again |
 | Double-click a file | open it in its usual app |
-| Hold and drag a file or folder | move it into the folder you drop it on (dropping on a file means that file's folder) |
-| Ctrl+Z | undo the last move |
+| Ctrl+click | select / unselect (selected things glow pink); a click on empty ground clears |
+| Hold and drag a file or folder | move it (or everything selected) into the folder you drop it on |
+| Ctrl+C / Ctrl+X, then Ctrl+V | copy / cut, then paste into the folder under the pointer (or the one you're at) |
+| Delete | move to the Trash (the same Trash Nemo uses) |
+| F2 | rename |
+| Ctrl+Shift+N | new folder |
+| Ctrl+A | select everything in the folder you're at |
+| Ctrl+Z | undo: moves, Trash, renames, new folders, copies (the copies go to the Trash) |
+| Right-click | menu with all of the above, plus Copy its path and Open in Nemo |
 | Drag empty ground | slide around |
 | Right-drag | turn around |
-| Wheel, + / − | zoom |
-| Right-click | menu: Go to its location, Open, Show in file manager, Copy path |
+| Wheel, + / − | zoom (over the list: scroll it) |
 | / or Ctrl+F | search names; every match gathers on one pink base in front of the tree |
 | Tab | back to the search results |
-| Esc | cancel a move, close the search box or menu, then clear the search |
-| Enter | open what's under the pointer in its usual app |
+| Esc | cancel, clear the selection, then clear the search |
+| F9 | show / hide the list |
+| F5 | re-read the folders on screen |
 | Arrows / WASD | move |
 | Backspace | up one folder |
 | C | close / open a folder |
@@ -39,9 +46,21 @@ filescape [FOLDER]          # default: your home folder
 | Home | back to the top folder |
 | Q | quit |
 
-Moving is a real move on disk. It won't overwrite anything with the same name,
-won't put a folder inside itself, won't move between drives (that would be a
-copy and a delete), and waits until the scan has finished.
+**The list** on the right shows the folder you're at (or the search results):
+names, sizes, item counts. Click a row to select it, double-click to open it,
+drag a row onto a folder to move it.
+
+**Live updates:** the folders on screen are watched, so files that appear, change
+or disappear (a download finishing, another program saving) show up by themselves.
+
+Moving won't overwrite anything with the same name, won't put a folder inside
+itself, won't move between drives, and waits until the scan has finished.
+Pasting a copy next to its original names it "name (copy)".
+
+**As your file manager:** `make install` also registers Filescape for folders.
+To make it what opens folders: `xdg-mime default filescape.desktop inode/directory`;
+to go back to Nemo: `xdg-mime default nemo.desktop inode/directory`. Nemo still
+draws the desktop icons, and while it does, Firefox's "Show in folder" goes to Nemo.
 
 Colours: pink pictures, amber video, green audio, cyan documents, mint code,
 lilac archives, orange programs, white everything else.

@@ -64,6 +64,9 @@ static const char *BOX_FS =
     "  float light = 0.45 + 0.55*max(dot(vn, normalize(vec3(0.4,1.0,0.6))), 0.0);\n"
     "  vec3 body = platform ? vec3(0.16,0.12,0.38)*light : col.rgb*0.42*light;\n"
     "  vec3 c = body + col.rgb*(line*1.1 + glow);\n"
+    "  float a255 = col.a*255.0;\n"
+    "  if (abs(a255-254.0) < 0.5 || abs(a255-127.0) < 0.5)\n"
+    "    c = mix(c, vec3(1.0,0.31,0.85), 0.45) + vec3(1.0,0.31,0.85)*(line*1.4 + glow);\n"
     "  if (id == hover) c = mix(c, vec3(1.0), 0.35) + col.rgb*0.3;\n"
     "  if (id == focus && platform) c += vec3(0.08,0.06,0.18);\n"
     "  o = vec4(mix(c, " BG ", fog(wpos)), 1.0); }\n";

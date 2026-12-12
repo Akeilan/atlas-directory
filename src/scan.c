@@ -193,3 +193,12 @@ void scan_stop(Scanner *s)
     pthread_mutex_unlock(&s->lock);
     pthread_join(s->thread, NULL);
 }
+
+/* read one more folder later on (made, copied or moved in after the scan) */
+void scan_folder(Scanner *s, uint32_t dir, const char *path)
+{
+    pthread_mutex_lock(&s->lock);
+    push_work(s, dir, path);
+    pthread_cond_signal(&s->cond);
+    pthread_mutex_unlock(&s->lock);
+}

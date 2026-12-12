@@ -36,6 +36,13 @@ const char *tree_name(const Tree *t, uint32_t i);
 int         tree_path(const Tree *t, uint32_t i, char *buf, size_t len);
 int         tree_visible(const Tree *t, uint32_t i, int show_hidden);
 void        tree_move(Tree *t, uint32_t i, uint32_t to);
+void        tree_remove(Tree *t, uint32_t i);
+void        tree_restore(Tree *t, uint32_t i, uint32_t to);
+uint32_t    tree_add_sorted(Tree *t, uint32_t parent, const char *name, int kind, uint64_t size,
+                            int64_t mtime, int exec);
+void        tree_rename(Tree *t, uint32_t i, const char *name);
+void        tree_set_file(Tree *t, uint32_t i, uint64_t size, int64_t mtime);
+int         tree_alive(const Tree *t, uint32_t i);
 int         tree_within(const Tree *t, uint32_t a, uint32_t b);
 
 #endif

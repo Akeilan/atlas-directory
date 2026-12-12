@@ -117,25 +117,24 @@ int tree_visible(const Tree *t, uint32_t i, int show_hidden)
     return 1;
 }
 
-/* Move node i under a new parent folder (after the file itself was moved on
- * disk): unlink, fix sizes and counts on both sides, insert in name order. */
-void tree_move(Tree *t, uint32_t i, uint32_t to)
-{
-    Node *n = &t->n[i];
-    uint32_t from = n->parent;
-    if (from == NONE || to == NONE || from == to) return;
+/* ---- changing the tree after the scan (moves, renames, Trash, live updates) ---- */
 
-    Node *p = &t->n[from];                       /* unlink from the old parent */
+static void unlink_node(Tree *t, uint32_t i)       /* out of its parent's list */
+{
+    Node *n = &t->n[i], *p = &t->n[n->parent];
     uint32_t prev = NONE;
     for (uint32_t c = p->first; c != NONE && c != i; c = t->n[c].next) prev = c;
     if (prev == NONE) p->first = n->next; else t->n[prev].next = n->next;
     if (p->last == i) p->last = prev;
     if (n->kind == K_DIR) p->ndirs--; else p->nfiles--;
-    for (uint32_t a = from; a != NONE; a = t->n[a].parent) t->n[a].size -= n->size;
+    n->next = NONE;
+}
 
-    Node *q = &t->n[to];                         /* files first, then folders, by name */
+static void link_sorted(Tree *t, uint32_t i, uint32_t to)   /* files first, then folders, by name */
+{
+    Node *n = &t->n[i], *q = &t->n[to];
     const char *nm = tree_name(t, i);
-    prev = NONE;
+    uint32_t prev = NONE;
     for (uint32_t c = q->first; c != NONE; c = t->n[c].next) {
         Node *k = &t->n[c];
         int before = (n->kind == K_DIR) != (k->kind == K_DIR) ? n->kind != K_DIR
@@ -148,7 +147,95 @@ void tree_move(Tree *t, uint32_t i, uint32_t to)
     if (n->next == NONE) q->last = i;
     n->parent = to;
     if (n->kind == K_DIR) q->ndirs++; else q->nfiles++;
-    for (uint32_t a = to; a != NONE; a = t->n[a].parent) t->n[a].size += n->size;
+}
+
+static void add_size(Tree *t, uint32_t from, int64_t delta)
+{
+    for (uint32_t a = from; a != NONE; a = t->n[a].parent) t->n[a].size += (uint64_t)delta;
+}
+
+static void count_subtree(const Tree *t, uint32_t i, uint64_t *files, uint64_t *dirs)
+{
+    if (t->n[i].kind == K_DIR) (*dirs)++; else (*files)++;
+    for (uint32_t c = t->n[i].first; c != NONE; c = t->n[c].next) count_subtree(t, c, files, dirs);
+}
+
+/* Move node i under a new parent folder (after it was moved on disk). */
+void tree_move(Tree *t, uint32_t i, uint32_t to)
+{
+    uint32_t from = t->n[i].parent;
+    if (from == NONE || to == NONE || from == to) return;
+    unlink_node(t, i);
+    add_size(t, from, -(int64_t)t->n[i].size);
+    link_sorted(t, i, to);
+    add_size(t, to, (int64_t)t->n[i].size);
+}
+
+/* Take node i (and all inside it) out of the picture; it keeps its data, so
+ * tree_restore can put it back. Removed nodes have parent NONE. */
+void tree_remove(Tree *t, uint32_t i)
+{
+    uint32_t from = t->n[i].parent;
+    if (from == NONE) return;
+    uint64_t f = 0, d = 0;
+    count_subtree(t, i, &f, &d);
+    unlink_node(t, i);
+    add_size(t, from, -(int64_t)t->n[i].size);
+    t->n[i].parent = NONE;
+    t->files -= f; t->dirs -= d; t->bytes -= t->n[i].size;
+}
+
+void tree_restore(Tree *t, uint32_t i, uint32_t to)
+{
+    if (t->n[i].parent != NONE || to == NONE) return;
+    uint64_t f = 0, d = 0;
+    count_subtree(t, i, &f, &d);
+    link_sorted(t, i, to);
+    add_size(t, to, (int64_t)t->n[i].size);
+    t->files += f; t->dirs += d; t->bytes += t->n[i].size;
+}
+
+/* a new entry found after the scan, put in its sorted place */
+uint32_t tree_add_sorted(Tree *t, uint32_t parent, const char *name, int kind, uint64_t size,
+                         int64_t mtime, int exec)
+{
+    uint32_t i = tree_add(t, parent, name, kind, size, mtime, exec);
+    if (i == NONE) return NONE;
+    unlink_node(t, i);
+    link_sorted(t, i, parent);
+    return i;
+}
+
+void tree_rename(Tree *t, uint32_t i, const char *name)
+{
+    size_t len = strlen(name) + 1;
+    if (t->names_len + len > t->names_cap) {
+        while (t->names_len + len > t->names_cap) t->names_cap *= 2;
+        t->names = realloc(t->names, t->names_cap);
+    }
+    memcpy(t->names + t->names_len, name, len);
+    Node *n = &t->n[i];
+    n->name = (uint32_t)t->names_len;
+    t->names_len += len;
+    n->hidden = name[0] == '.';
+    if (n->kind != K_DIR) n->cat = (uint8_t)category(name, n->cat == C_EXEC);
+    if (n->parent != NONE) { uint32_t p = n->parent; unlink_node(t, i); link_sorted(t, i, p); }
+}
+
+void tree_set_file(Tree *t, uint32_t i, uint64_t size, int64_t mtime)
+{
+    Node *n = &t->n[i];
+    int64_t delta = (int64_t)size - (int64_t)n->size;
+    n->size = size; n->mtime = mtime;
+    if (n->parent != NONE) add_size(t, n->parent, delta);
+    t->bytes += (uint64_t)delta;
+}
+
+/* is i still in the picture (connected to the top folder)? */
+int tree_alive(const Tree *t, uint32_t i)
+{
+    while (i != 0) { if (i == NONE) return 0; i = t->n[i].parent; }
+    return 1;
 }
 
 /* is a inside b (or b itself)? */

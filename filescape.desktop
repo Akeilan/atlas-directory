@@ -7,4 +7,5 @@ Exec=filescape %f
 Icon=filescape
 Terminal=false
 StartupWMClass=filescape
-Categories=Utility;FileTools;
+Categories=Utility;FileTools;FileManager;
+MimeType=inode/directory;
