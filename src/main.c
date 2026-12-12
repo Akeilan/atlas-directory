@@ -114,6 +114,31 @@ static void open_dir(uint32_t i)            /* unfold a folder; its row goes to 
     n->opened = open_count;
 }
 
+/* fold a folder and everything opened inside it; rows behind move up */
+static void close_dir(uint32_t i)
+{
+    static uint32_t *stack;
+    static uint32_t cap;
+    uint32_t sp = 0;
+    if (!cap) { cap = 4096; stack = malloc(cap * sizeof *stack); }
+    stack[sp++] = i;
+    while (sp) {
+        uint32_t d = stack[--sp];
+        tree.n[d].collapsed = 1;
+        for (uint32_t c = tree.n[d].first; c != NONE; c = tree.n[c].next) {
+            if (tree.n[c].kind != K_DIR || tree.n[c].collapsed) continue;
+            if (sp == cap) { cap *= 2; stack = realloc(stack, cap * sizeof *stack); }
+            stack[sp++] = c;
+        }
+    }
+    if (marked != NONE)                     /* the glow can't stay on something folded away */
+        for (uint32_t p = tree.n[marked].parent; p != NONE; p = tree.n[p].parent)
+            if (p == i) { marked = NONE; break; }
+}
+
+static uint32_t just_opened = NONE;         /* opened by the first click of a double-click */
+static double just_opened_at = 0;
+
 static uint32_t pending_fly = NONE;     /* a folder just opened: fly once it is laid out */
 static int tree_changed = 0;
 static double last_layout = 0;
@@ -463,7 +488,7 @@ static void draw_hud(void)
         text_draw(x2 + 14, (float)win_h - 42, 13, line, DIM);
     }
     text_draw(14, (float)win_h - 16, 12,
-              "Drag: move   Right-drag: turn   Wheel: zoom   Click: fly to   Double-click: open   Right-click: menu   "
+              "Drag: move   Right-drag: turn   Wheel: zoom   Click: open / fly to   Double-click: close folder, open file   Right-click: menu   "
               "/: search   Tab: results   Backspace: up   C: fold   E: open all   H: hidden   F: see all   Q: quit", DIM);
 }
 
@@ -540,8 +565,20 @@ int main(int argc, char **argv)
             case SDL_MOUSEBUTTONUP:
                 if (!button) break;     /* the press closed the menu */
                 if (!dragging && ev.button.button == SDL_BUTTON_LEFT && hover != NONE) {
-                    if (ev.button.clicks >= 2) open_node(hover);
-                    else fly_to_node(hover);
+                    Node *hn = &tree.n[hover];
+                    if (ev.button.clicks >= 2 && hn->kind != K_DIR) open_node(hover);
+                    else if (ev.button.clicks >= 2) {
+                        /* double-click an open folder: close it (unless this click just opened it) */
+                        if (!(just_opened == hover && now() - just_opened_at < 0.8) && !hn->collapsed && hover != 0) {
+                            close_dir(hover);
+                            tree_changed = 1; last_layout = 0;
+                            focus = hover;
+                        }
+                    } else {
+                        int was_closed = hn->kind == K_DIR && hn->collapsed;
+                        fly_to_node(hover);
+                        if (was_closed && !hn->collapsed) { just_opened = hover; just_opened_at = now(); }
+                    }
                 }
                 if (!dragging && ev.button.button == SDL_BUTTON_RIGHT && hover != NONE) {
                     menu_open = 1; menu_target = hover; menu_sel = -1;
@@ -621,7 +658,7 @@ int main(int argc, char **argv)
                 else if (k == SDLK_h) { show_hidden = !show_hidden; tree_changed = 1; last_layout = 0; }
                 else if (k == SDLK_c) {
                     uint32_t t = hover != NONE && tree.n[hover].kind == K_DIR ? hover : focus;
-                    if (t != NONE) { if (tree.n[t].collapsed) open_dir(t); else tree.n[t].collapsed = 1; tree_changed = 1; last_layout = 0; }
+                    if (t != NONE) { if (tree.n[t].collapsed) open_dir(t); else if (t != 0) close_dir(t); tree_changed = 1; last_layout = 0; }
                 }
                 else if (k == SDLK_e && focus != NONE) {
                     /* open every folder inside the focused one */
