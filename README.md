@@ -4,7 +4,11 @@ Fly over your folders in 3D. Folders are platforms, files are blocks standing on
 them (wider = bigger, colour = kind of file), and the folder tree runs away from
 you across a neon grid. Blocks stay low so their names stay readable, and size is
 shown on a curve, not to scale: every 1000× more data adds about one block width,
-so a huge file doesn't swallow its neighbours. Inspired by the 3D file browsers of the 1990s (SGI's FSN,
+so a huge file doesn't swallow its neighbours.
+
+Opening a folder never pushes the others aside: its subfolders appear in a row
+behind everything already laid out, at the end of a road running straight back
+from it. The last folder you opened is always the furthest back. Inspired by the 3D file browsers of the 1990s (SGI's FSN,
 fsv); new code, original look.
 
 ```bash

@@ -103,6 +103,17 @@ static void fly_to(float tx, float tz, float dist)
     anim_t = 0;
 }
 
+static uint16_t open_count = 0;
+
+static void open_dir(uint32_t i)            /* unfold a folder; its row goes to the back */
+{
+    Node *n = &tree.n[i];
+    if (!n->collapsed) return;
+    n->collapsed = 0;
+    if (open_count < 65535) open_count++;
+    n->opened = open_count;
+}
+
 static uint32_t pending_fly = NONE;     /* a folder just opened: fly once it is laid out */
 static int tree_changed = 0;
 static double last_layout = 0;
@@ -112,23 +123,26 @@ static void fly_to_node(uint32_t i)
     if (i == NONE || i >= tree.count) return;
     Node *n = &tree.n[i];
     if (n->kind == K_DIR && n->collapsed) {
-        n->collapsed = 0;
+        open_dir(i);
         tree_changed = 1; last_layout = 0;
         pending_fly = i;
         return;
     }
     if (n->kind == K_DIR) {
-        /* frame the platform together with the row of subfolders behind it */
+        /* frame the platform together with its row of subfolders, wherever that is */
         focus = i;
-        float width = n->collapsed ? n->w : n->span, depth = n->d, back = 0;
+        float width = n->collapsed ? n->w : n->span;
+        float nearz = n->z + n->d / 2, farz = n->z - n->d / 2;
         if (!n->collapsed)
-            for (uint32_t c = n->first; c != NONE; c = tree.n[c].next)
-                if (tree.n[c].kind == K_DIR && tree.n[c].d > back && (show_hidden || !tree.n[c].hidden))
-                    back = tree.n[c].d;
-        if (back > 0) depth += 5.0f + back;
+            for (uint32_t c = n->first; c != NONE; c = tree.n[c].next) {
+                Node *k = &tree.n[c];
+                if (k->kind == K_DIR && (show_hidden || !k->hidden) && k->z - k->d / 2 < farz)
+                    farz = k->z - k->d / 2;
+            }
+        float depth = nearz - farz;
         float size = width * 0.62f > depth * 1.1f ? width * 0.62f : depth * 1.1f;
         if (size > 3000) size = 3000;
-        fly_to(n->x, n->z + n->d / 2 - depth / 2, size + 8);
+        fly_to(n->x, (nearz + farz) / 2, size + 8);
     } else {
         focus = n->parent;
         fly_to(n->x, n->z, 7 + n->h);
@@ -206,7 +220,11 @@ static void clear_search(void)
 static void go_to_location(uint32_t i)
 {
     if (i == NONE || i >= tree.count) return;
-    for (uint32_t p = tree.n[i].parent; p != NONE; p = tree.n[p].parent) tree.n[p].collapsed = 0;
+    {   /* top down, so each level's road ends behind the one before */
+        uint32_t chain[512]; int nc = 0;
+        for (uint32_t p = tree.n[i].parent; p != NONE && nc < 512; p = tree.n[p].parent) chain[nc++] = p;
+        while (nc) open_dir(chain[--nc]);
+    }
     if (show_hidden == 0)
         for (uint32_t p = i; p != NONE; p = tree.n[p].parent)
             if (tree.n[p].hidden) { show_hidden = 1; break; }
@@ -603,7 +621,7 @@ int main(int argc, char **argv)
                 else if (k == SDLK_h) { show_hidden = !show_hidden; tree_changed = 1; last_layout = 0; }
                 else if (k == SDLK_c) {
                     uint32_t t = hover != NONE && tree.n[hover].kind == K_DIR ? hover : focus;
-                    if (t != NONE) { tree.n[t].collapsed = !tree.n[t].collapsed; tree_changed = 1; last_layout = 0; }
+                    if (t != NONE) { if (tree.n[t].collapsed) open_dir(t); else tree.n[t].collapsed = 1; tree_changed = 1; last_layout = 0; }
                 }
                 else if (k == SDLK_e && focus != NONE) {
                     /* open every folder inside the focused one */
@@ -611,7 +629,7 @@ int main(int argc, char **argv)
                     stack[sp++] = focus;
                     while (sp) {
                         uint32_t d = stack[--sp];
-                        tree.n[d].collapsed = 0;
+                        open_dir(d);
                         for (uint32_t c = tree.n[d].first; c != NONE; c = tree.n[c].next)
                             if (tree.n[c].kind == K_DIR && sp < 4096) stack[sp++] = c;
                     }
