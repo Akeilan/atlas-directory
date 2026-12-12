@@ -18,18 +18,18 @@ filescape [FOLDER]          # default: your home folder
 
 | Mouse / key | Does |
 | --- | --- |
-| Click a folder | open it and fly there |
-| Double-click an open folder | close it; rows behind it move up to fill the gap |
-| Click a file | fly to it |
+| Double-click a folder | open it (its row appears at the back) or close it again |
 | Double-click a file | open it in its usual app |
-| Enter | open the file or folder in its usual app |
+| Hold and drag a file or folder | move it into the folder you drop it on (dropping on a file means that file's folder) |
+| Ctrl+Z | undo the last move |
+| Drag empty ground | slide around |
+| Right-drag | turn around |
+| Wheel, + / − | zoom |
 | Right-click | menu: Go to its location, Open, Show in file manager, Copy path |
 | / or Ctrl+F | search names; every match gathers on one pink base in front of the tree |
 | Tab | back to the search results |
-| Esc | close the search box or menu, then clear the search |
-| Drag | move |
-| Right-drag | turn around |
-| Wheel, + / − | zoom |
+| Esc | cancel a move, close the search box or menu, then clear the search |
+| Enter | open what's under the pointer in its usual app |
 | Arrows / WASD | move |
 | Backspace | up one folder |
 | C | close / open a folder |
@@ -38,6 +38,10 @@ filescape [FOLDER]          # default: your home folder
 | F | see everything |
 | Home | back to the top folder |
 | Q | quit |
+
+Moving is a real move on disk. It won't overwrite anything with the same name,
+won't put a folder inside itself, won't move between drives (that would be a
+copy and a delete), and waits until the scan has finished.
 
 Colours: pink pictures, amber video, green audio, cyan documents, mint code,
 lilac archives, orange programs, white everything else.
