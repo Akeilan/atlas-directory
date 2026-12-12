@@ -9,13 +9,16 @@
 enum { K_DIR, K_FILE, K_LINK, K_OTHER };
 enum { C_DIR, C_IMAGE, C_VIDEO, C_AUDIO, C_DOC, C_CODE, C_ARCHIVE, C_EXEC, C_OTHER, C_COUNT };
 
+enum { O_NAME, O_NEWEST, O_TYPE, O_COUNT };
+
 typedef struct {
     uint32_t parent, first, last, next;   /* tree links */
     uint32_t name;                        /* offset into the name arena */
     uint32_t nfiles, ndirs;               /* direct children */
     uint64_t size;                        /* files: size; folders: everything inside */
     int64_t  mtime;
-    uint8_t  kind, cat, scanned, collapsed, hidden, other_fs;
+    uint8_t  kind, cat, scanned, collapsed, hidden;
+    uint8_t  other_fs : 1, order : 2;     /* order: how the files on a folder's platform are arranged */
     uint16_t opened;                      /* order folders were opened in: later = further back */
     /* layout (folders: platform; files: box) */
     float x, z, w, d, h, span;
@@ -43,6 +46,8 @@ uint32_t    tree_add_sorted(Tree *t, uint32_t parent, const char *name, int kind
 void        tree_rename(Tree *t, uint32_t i, const char *name);
 void        tree_set_file(Tree *t, uint32_t i, uint64_t size, int64_t mtime);
 int         tree_alive(const Tree *t, uint32_t i);
+const char *tree_type(const Tree *t, uint32_t i);               /* ".jpg", or "" without an extension */
+int         tree_same_type(const Tree *t, uint32_t a, uint32_t b);
 int         tree_within(const Tree *t, uint32_t a, uint32_t b);
 
 #endif

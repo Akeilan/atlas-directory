@@ -244,3 +244,17 @@ int tree_within(const Tree *t, uint32_t a, uint32_t b)
     for (; a != NONE; a = t->n[a].parent) if (a == b) return 1;
     return 0;
 }
+
+const char *tree_type(const Tree *t, uint32_t i)
+{
+    const char *nm = tree_name(t, i), *dot = strrchr(nm, '.');
+    if (!dot || dot == nm) return "";
+    return !strcasecmp(dot, ".jpeg") ? ".jpg" : dot;
+}
+
+/* no extension: programs apart from the rest; links are never the same type as files */
+int tree_same_type(const Tree *t, uint32_t a, uint32_t b)
+{
+    const char *x = tree_type(t, a);
+    return t->n[a].kind == t->n[b].kind && !strcasecmp(x, tree_type(t, b)) && (*x || t->n[a].cat == t->n[b].cat);
+}

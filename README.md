@@ -37,6 +37,7 @@ filescape [FOLDER]          # default: your home folder
 | Wheel, + / − | zoom (over the list: scroll it) |
 | / or Ctrl+F | search names; every match gathers on one pink base in front of the tree |
 | Tab | back to the search results |
+| Shift+Tab | arrange the folder you clicked (or selected, or are at): by name, newest first, or grouped by type |
 | Esc | cancel, clear the selection, then clear the search |
 | F9 | show / hide the list |
 | F5 | re-read the folders on screen |

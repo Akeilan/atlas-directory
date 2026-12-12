@@ -2,9 +2,13 @@
 #include <math.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <string.h>
+#include <strings.h>
 
 #define GAP       0.3f    /* space between file blocks */
 #define MARGIN    0.55f   /* platform border around its files */
+#define AISLE     0.9f    /* between the patches of different types */
+#define PATCH_H   0.05f
 #define LEVEL_GAP 5.0f    /* distance between a platform and its subfolders */
 #define SIB_GAP   2.5f    /* space between neighbouring subtrees */
 #define LINE_Y    0.12f
@@ -35,23 +39,91 @@ static int shown(const Node *n, int show_hidden) { return show_hidden || !n->hid
 float file_foot(uint64_t size) { return 0.45f + 0.32f * log10f(1.0f + (float)size / 1000.0f); }
 float file_height(uint64_t size) { return 0.25f + 0.06f * log10f(1.0f + (float)size); }
 
-/* Pack a folder's files in rows on its platform (front-left first), blocks of
- * different widths side by side. Without place: only the platform size. */
-static void pack_files(Tree *t, Node *n, int show_hidden, int place)
+/* ---- arranging a platform: by name, newest first, or in groups by type ---------- */
+
+static const Tree *ST;                       /* for the sorts below */
+
+static int by_place(uint32_t a, uint32_t b) { return a < b ? -1 : a > b; }
+
+static int cmp_newest(const void *pa, const void *pb)
+{
+    uint32_t a = *(const uint32_t *)pa, b = *(const uint32_t *)pb;
+    int64_t x = ST->n[a].mtime, y = ST->n[b].mtime;
+    return x < y ? 1 : x > y ? -1 : by_place(a, b);
+}
+
+static int cmp_type(const void *pa, const void *pb)
+{
+    uint32_t a = *(const uint32_t *)pa, b = *(const uint32_t *)pb;
+    const Node *x = &ST->n[a], *y = &ST->n[b];
+    if (x->kind != y->kind) return x->kind < y->kind ? -1 : 1;
+    const char *tx = tree_type(ST, a), *ty = tree_type(ST, b);
+    int d = strcasecmp(tx, ty);
+    if (d) return d;
+    if (!*tx && x->cat != y->cat) return x->cat < y->cat ? -1 : 1;
+    d = strcasecmp(tree_name(ST, a), tree_name(ST, b));
+    return d ? d : by_place(a, b);
+}
+
+typedef struct { uint32_t at, n, id; } Run;  /* a type's files, in the sorted list */
+
+static int cmp_run(const void *pa, const void *pb)       /* kinds together, biggest group first */
+{
+    const Run *a = pa, *b = pb;
+    const Node *x = &ST->n[a->id], *y = &ST->n[b->id];
+    if (x->cat != y->cat) return x->cat < y->cat ? -1 : 1;
+    if (a->n != b->n) return a->n > b->n ? -1 : 1;
+    return a->at < b->at ? -1 : 1;
+}
+
+static Run *runs;
+static uint32_t nruns, cap_runs;
+
+static void grow(void **p, uint32_t *cap, uint32_t need, size_t sz);
+
+uint32_t *layout_files(const Tree *t, uint32_t dir, int show_hidden, uint32_t *count)
+{
+    static uint32_t *ids, *tmp, cap, captmp;
+    uint32_t n = 0;
+    nruns = 0;
+    for (uint32_t c = t->n[dir].first; c != NONE; c = t->n[c].next) {       /* kept in name order */
+        if (t->n[c].kind == K_DIR || !shown(&t->n[c], show_hidden)) continue;
+        grow((void **)&ids, &cap, n + 1, sizeof *ids);
+        ids[n++] = c;
+    }
+    *count = n;
+    ST = t;
+    if (!n) return ids;
+    if (t->n[dir].order == O_NEWEST) qsort(ids, n, sizeof *ids, cmp_newest);
+    if (t->n[dir].order != O_TYPE) return ids;
+
+    qsort(ids, n, sizeof *ids, cmp_type);
+    for (uint32_t k = 0; k < n; k++) {
+        if (nruns && tree_same_type(t, ids[k], runs[nruns - 1].id)) { runs[nruns - 1].n++; continue; }
+        grow((void **)&runs, &cap_runs, nruns + 1, sizeof *runs);
+        runs[nruns++] = (Run){k, 1, ids[k]};
+    }
+    qsort(runs, nruns, sizeof *runs, cmp_run);
+    grow((void **)&tmp, &captmp, n, sizeof *tmp);
+    uint32_t o = 0;
+    for (uint32_t r = 0; r < nruns; r++) {
+        memcpy(tmp + o, ids + runs[r].at, runs[r].n * sizeof *ids);
+        runs[r].at = o;
+        o += runs[r].n;
+    }
+    memcpy(ids, tmp, n * sizeof *ids);
+    return ids;
+}
+
+/* Pack some files in rows (front-left first), blocks of different widths side by
+ * side. Without place: only how much room they take. */
+static void pack_rows(Tree *t, const uint32_t *ids, uint32_t n, float left, float front, int place, float *w, float *d)
 {
     float area = 0;
-    for (uint32_t c = n->first; c != NONE; c = t->n[c].next) {
-        Node *f = &t->n[c];
-        if (f->kind == K_DIR || !shown(f, show_hidden)) continue;
-        float cell = file_foot(f->size) + GAP;
-        area += cell * cell;
-    }
-    float roww = sqrtf(area) * 1.15f;
-    float left = n->x - n->w / 2 + MARGIN, front = n->z + n->d / 2 - MARGIN;
-    float x = 0, z = 0, rowd = 0, maxw = 0;
-    for (uint32_t c = n->first; c != NONE; c = t->n[c].next) {
-        Node *f = &t->n[c];
-        if (f->kind == K_DIR || !shown(f, show_hidden)) continue;
+    for (uint32_t k = 0; k < n; k++) { float cell = file_foot(t->n[ids[k]].size) + GAP; area += cell * cell; }
+    float roww = sqrtf(area) * 1.15f, x = 0, z = 0, rowd = 0, maxw = 0;
+    for (uint32_t k = 0; k < n; k++) {
+        Node *f = &t->n[ids[k]];
         float s = file_foot(f->size), cell = s + GAP;
         if (x > 0 && x + cell > roww) { z += rowd; x = 0; rowd = 0; }
         if (place) {
@@ -64,9 +136,49 @@ static void pack_files(Tree *t, Node *n, int show_hidden, int place)
         if (cell > rowd) rowd = cell;
         if (x > maxw) maxw = x;
     }
-    if (!place) {
-        n->w = maxw + 2 * MARGIN;
-        n->d = z + rowd + 2 * MARGIN;
+    *w = maxw; *d = z + rowd;
+}
+
+static void add_box(Scene *s, float x, float y, float z, float w, float h, float d,
+                    const uint8_t rgb[3], uint8_t a, uint32_t id);
+
+/* A folder's files on its platform. With a scene: put them there. Without: only
+ * work out the platform's size. */
+static void pack_files(Tree *t, Scene *s, uint32_t i, int show_hidden)
+{
+    Node *n = &t->n[i];
+    uint32_t count;
+    uint32_t *ids = layout_files(t, i, show_hidden, &count);
+    float left = n->x - n->w / 2 + MARGIN, front = n->z + n->d / 2 - MARGIN, w = 0, d = 0;
+    if (n->order != O_TYPE) pack_rows(t, ids, count, left, front, s != NULL, &w, &d);
+    else {
+        /* every type on a patch of its own, patches in rows with aisles between */
+        float area = 0, gw, gd, x = 0, z = 0, rowd = 0;
+        for (uint32_t r = 0; r < nruns; r++) {
+            pack_rows(t, ids + runs[r].at, runs[r].n, 0, 0, 0, &gw, &gd);
+            area += (gw + AISLE) * (gd + AISLE);
+        }
+        float roww = sqrtf(area) * 1.25f;
+        for (uint32_t r = 0; r < nruns; r++) {
+            pack_rows(t, ids + runs[r].at, runs[r].n, 0, 0, 0, &gw, &gd);
+            if (x > 0 && x + gw > roww) { z += rowd + AISLE; x = 0; rowd = 0; }
+            if (s) {
+                uint8_t rgb[3];
+                layout_colour(&t->n[runs[r].id], rgb);
+                pack_rows(t, ids + runs[r].at, runs[r].n, left + x, front - z, 1, &gw, &gd);
+                add_box(s, left + x + gw / 2, PLATFORM_H, front - z - gd / 2, gw + 0.1f, PATCH_H, gd + 0.1f, rgb, 128, i);
+                grow((void **)&s->groups, &s->cap_groups, s->ngroups + 1, sizeof *s->groups);
+                s->groups[s->ngroups++] = (Group){left + x + gw / 2, front - z + 0.05f, gw, runs[r].id, runs[r].n};
+            }
+            if (x + gw > w) w = x + gw;
+            x += gw + AISLE;
+            if (gd > rowd) rowd = gd;
+        }
+        d = z + rowd;
+    }
+    if (!s) {
+        n->w = w + 2 * MARGIN;
+        n->d = d + 2 * MARGIN;
         if (n->w < 2.2f) n->w = 2.2f;
         if (n->d < 2.2f) n->d = 2.2f;
     }
@@ -76,7 +188,7 @@ static void pack_files(Tree *t, Node *n, int show_hidden, int place)
 static void measure(Tree *t, uint32_t i, int show_hidden)
 {
     Node *n = &t->n[i];
-    pack_files(t, n, show_hidden, 0);
+    pack_files(t, NULL, i, show_hidden);
     float sum = 0;
     int kids = 0;
     if (!n->collapsed)
@@ -132,7 +244,7 @@ static void place_self(Tree *t, Scene *s, uint32_t i, float x, float z, int show
     if (z + n->d / 2 > s->maxz) s->maxz = z + n->d / 2;
     if (z - n->d / 2 < s->minz) s->minz = z - n->d / 2;
 
-    pack_files(t, n, show_hidden, 1);            /* files: packed in rows on the platform */
+    pack_files(t, s, i, show_hidden);
     for (uint32_t c = n->first; c != NONE; c = t->n[c].next) {
         Node *fn = &t->n[c];
         if (fn->kind == K_DIR || !shown(fn, show_hidden)) continue;
@@ -202,7 +314,7 @@ static float place_children(Tree *t, Scene *s, uint32_t i, float mid, int show_h
 
 void layout_build(Tree *t, Scene *s, int show_hidden)
 {
-    s->nboxes = s->nlines = s->ndirs = 0;
+    s->nboxes = s->nlines = s->ndirs = s->ngroups = 0;
     s->minx = s->minz = 1e30f;
     s->maxx = s->maxz = -1e30f;
     if (!t->count) return;

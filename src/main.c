@@ -92,6 +92,9 @@ static uint32_t menu_target = NONE;          /* NONE: the ground (the folder you
 
 /* moving things: hold the left button on a file or folder and drag it */
 static uint32_t pressed_on = NONE, carrying = NONE;
+static uint32_t folder_of(uint32_t i);
+static uint32_t here(void);
+static uint32_t inspected = NONE;            /* what the card on the right is about */
 static int press_ctrl = 0, press_shift = 0;  /* held down at the press */
 static uint32_t last_plain = NONE;           /* the last plain click: Ctrl+click adds to it */
 static char notice[PATH_MAX * 2];
@@ -321,23 +324,15 @@ static void select_also(uint32_t i)
     sel_add(i);
 }
 
-static const char *type_of(uint32_t i)       /* its extension; "" if it has none */
-{
-    const char *nm = tree_name(&tree, i), *dot = strrchr(nm, '.');
-    if (!dot || dot == nm) return "";
-    return !strcasecmp(dot, ".jpeg") ? ".jpg" : dot;
-}
-
 /* add every file of the same type in the same folder (not in its subfolders) */
 static void select_type(uint32_t i)
 {
-    const char *type = type_of(i);
+    const char *type = tree_type(&tree, i);
     int count = 0;
     last_plain = NONE;
     for (uint32_t c = tree.n[tree.n[i].parent].first; c != NONE; c = tree.n[c].next) {
         const Node *n = &tree.n[c];
-        if (n->kind != tree.n[i].kind || (n->hidden && !show_hidden && c != i) || strcasecmp(type_of(c), type)) continue;
-        if (!*type && n->cat != tree.n[i].cat) continue;      /* no extension: programs apart from the rest */
+        if (n->kind == K_DIR || (n->hidden && !show_hidden && c != i) || !tree_same_type(&tree, c, i)) continue;
         sel_add(c);
         count++;
     }
@@ -345,6 +340,36 @@ static void select_type(uint32_t i)
     snprintf(msg, sizeof msg, "%d %s%s%s in %s", count, *type ? type : "", *type ? " file" : "file", count == 1 ? "" : "s",
              short_name(tree.n[i].parent));
     say(msg);
+}
+
+/* Shift+Tab: the next way of arranging a folder: by name, newest first, by type.
+ * Acts on the folders selected, or the one clicked, or else the one you're at. */
+static uint32_t keep_still = NONE;           /* stays where it is on screen when its size changes */
+static float still_x, still_z;
+
+static void next_order(void)
+{
+    static const char *what[O_COUNT] = {"by name", "newest first", "grouped by type"};
+    uint32_t first = NONE;
+    int n = 0;
+    for (uint32_t k = 0; k < nsel; k++) {
+        Node *d = &tree.n[sel[k]];
+        if (d->kind != K_DIR) continue;
+        if (first == NONE) { first = sel[k]; d->order = (uint8_t)((d->order + 1) % O_COUNT); }
+        else d->order = tree.n[first].order;
+        n++;
+    }
+    if (first == NONE) {
+        first = inspected != NONE && tree_alive(&tree, inspected) ? folder_of(inspected) : here();
+        tree.n[first].order = (uint8_t)((tree.n[first].order + 1) % O_COUNT);
+        n = 1;
+    }
+    keep_still = first; still_x = tree.n[first].x; still_z = tree.n[first].z;
+    char msg[PATH_MAX];
+    if (n > 1) snprintf(msg, sizeof msg, "%d folders: %s", n, what[tree.n[first].order]);
+    else snprintf(msg, sizeof msg, "%s: %s", short_name(first), what[tree.n[first].order]);
+    say(msg);
+    relayout_soon();
 }
 
 static void sel_prune(void)                  /* drop what's no longer there */
@@ -378,8 +403,11 @@ static void apply_marks(void)                /* selected boxes glow pink */
 
 /* ---- search -------------------------------------------------------------------- */
 
+static uint32_t layout_gen = 0;              /* counts layouts */
+
 static void relayout(void)
 {
+    layout_gen++;
     layout_build(&tree, &scene, show_hidden);
     if (nresults) layout_search(&tree, &scene, results, nresults, spots, &sbase);
     apply_marks();
@@ -653,7 +681,6 @@ static int over_panel(int x, int y) { return panel_on && x >= panel_x() && y >= 
 /* ---- the card about what you clicked --------------------------------------------- */
 
 #define CARD_H 226
-static uint32_t inspected = NONE;
 static int pic_state = PV_NONE, pic_w, pic_h;       /* the preview on the card */
 
 static int pic_space(void)                    /* room kept for it, so nothing jumps when it arrives */
@@ -815,8 +842,16 @@ static void build_rows(void)
         if (tree.n[focus].parent != NONE) rows[nrows++] = UP_ROW;
         for (uint32_t c = tree.n[focus].first; c != NONE; c = tree.n[c].next)   /* folders first here */
             if (tree.n[c].kind == K_DIR && (show_hidden || !tree.n[c].hidden)) rows[nrows++] = c;
-        for (uint32_t c = tree.n[focus].first; c != NONE; c = tree.n[c].next)
-            if (tree.n[c].kind != K_DIR && (show_hidden || !tree.n[c].hidden)) rows[nrows++] = c;
+        /* files in the platform's order; sorted again only after something changed */
+        static uint32_t *files, nfiles, capfiles, files_of = NONE, files_gen;
+        if (files_of != focus || files_gen != layout_gen) {
+            uint32_t *f = layout_files(&tree, focus, show_hidden, &nfiles);
+            if (nfiles > capfiles) { capfiles = nfiles + 64; files = realloc(files, capfiles * sizeof *files); }
+            if (nfiles) memcpy(files, f, nfiles * sizeof *files);
+            files_of = focus; files_gen = layout_gen;
+        }
+        for (uint32_t k = 0; k < nfiles && nrows < caprows; k++)
+            if (tree.n[files[k]].parent == focus) rows[nrows++] = files[k];
     }
     static int last_card = 0;
     int grew = (card_h() - last_card) / ROW_H;
@@ -890,7 +925,8 @@ static void draw_panel(void)
         group(f->ndirs, a, sizeof a); group(f->nfiles, b, sizeof b);
         char sz[32];
         human(f->size, sz, sizeof sz);
-        snprintf(sub, sizeof sub, "%s folder%s · %s file%s · %s", a, f->ndirs == 1 ? "" : "s", b, f->nfiles == 1 ? "" : "s", sz);
+        snprintf(sub, sizeof sub, "%s folder%s · %s file%s · %s%s", a, f->ndirs == 1 ? "" : "s", b, f->nfiles == 1 ? "" : "s", sz,
+                 f->order == O_NEWEST ? " · newest first" : f->order == O_TYPE ? " · by type" : "");
     }
     fit_name(title, 15, PANEL_W - 28, fitted, sizeof fitted);
     text_draw(x0 + 14, top + 22, 15, fitted, focus == NONE ? PINK : WHITE);
@@ -1019,6 +1055,25 @@ static void draw_labels(Mat4 vp)
         cand[n++] = (Cand){sx, sy, depth - reach, id};
     }
     qsort(cand, n, sizeof *cand, cmp_cand);
+    for (uint32_t k = 0; k < scene.ngroups; k++) {        /* headings of the type groups */
+        const Group *g = &scene.groups[k];
+        float sx, sy, depth;
+        if (g->count < 2 || g->first >= tree.count ||
+            !project(vp, g->x, PLATFORM_H, g->z, view_w(), win_h, &sx, &sy, &depth) || depth > 45 + g->w * 5) continue;
+        const char *type = tree_type(&tree, g->first);
+        const Node *f = &tree.n[g->first];
+        char h[64];
+        snprintf(h, sizeof h, "%s", f->kind == K_LINK ? "links" : *type ? type + 1 : f->cat == C_EXEC ? "programs" : "no extension");
+        if (f->kind != K_LINK && *type) for (char *c = h; *c; c++) *c = (char)toupper((unsigned char)*c);
+        size_t l = strlen(h);
+        snprintf(h + l, sizeof h - l, " · %u", g->count);
+        float w = text_width(13, h);
+        if (!occupy(sx - w / 2 - 5, sy + 3, sx + w / 2 + 5, sy + 21)) continue;
+        uint8_t rgb[3];
+        layout_colour(f, rgb);
+        text_rect(sx - w / 2 - 5, sy + 3, w + 10, 18, LABEL_BG);
+        text_draw(sx - w / 2, sy + 17, 13, h, (const uint8_t[4]){rgb[0], rgb[1], rgb[2], 255});
+    }
     int shown = 0;
     for (uint32_t k = 0; k < n && shown < 400; k++) {
         Node *d = &tree.n[cand[k].id];
@@ -1362,6 +1417,7 @@ int main(int argc, char **argv)
                     else if (inspected != NONE) inspect(NONE);
                     else { clear_search(); marked = NONE; }
                 }
+                else if (k == SDLK_TAB && shift) next_order();
                 else if (k == SDLK_TAB) fly_to_results();
                 else if (k == SDLK_BACKSPACE && focus != NONE && tree.n[focus].parent != NONE) fly_to_node(tree.n[focus].parent);
                 else if (k == SDLK_HOME) fly_to_node(0);
@@ -1427,6 +1483,11 @@ int main(int argc, char **argv)
         if (tree_changed && (t - last_layout > 0.4 || !scan_busy(scanner))) {
             relayout();
             last_layout = t;
+            if (keep_still != NONE) {
+                float dx = tree.n[keep_still].x - still_x, dz = tree.n[keep_still].z - still_z;
+                cam.tx += dx; cam.tz += dz;
+                keep_still = NONE;
+            }
             tree_changed = 0;
             dirty = 1; need_pick = 1;
             if (pending_fly == SEARCH_BASE) { pending_fly = NONE; fly_to_results(); }
