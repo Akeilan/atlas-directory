@@ -13,6 +13,8 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include <pthread.h>
+#include <SDL2/SDL.h>
 
 static Tree *T;
 static Scanner *S;
@@ -125,7 +127,8 @@ static int resync_trash(void)
     return resync_path(f);
 }
 
-void ops_init(Tree *t, Scanner *s, SayFn fn, unsigned wake) { T = t; S = s; say = fn; xfer_init(wake); }
+static unsigned ops_wake;
+void ops_init(Tree *t, Scanner *s, SayFn fn, unsigned wake) { T = t; S = s; say = fn; ops_wake = wake; xfer_init(wake); }
 
 /* ---- move -------------------------------------------------------------------- */
 
@@ -639,15 +642,14 @@ typedef struct { char *name; struct stat st; int seen; } Disk;
 
 static int cmp_disk(const void *a, const void *b) { return strcmp(((const Disk *)a)->name, ((const Disk *)b)->name); }
 
-int ops_resync(uint32_t dir)
+/* what's in a folder on disk, sorted by name; -1 if it can't be read */
+static int read_disk(const char *path, Disk **out, size_t *nout)
 {
-    if (dir == NONE || !tree_alive(T, dir) || T->n[dir].kind != K_DIR || !T->n[dir].scanned) return 0;
-    char path[PATH_MAX];
-    if (tree_path(T, dir, path, sizeof path)) return 0;
+    *out = NULL; *nout = 0;
     int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (fd < 0) return 0;
+    if (fd < 0) return -1;
     DIR *d = fdopendir(fd);
-    if (!d) { close(fd); return 0; }
+    if (!d) { close(fd); return -1; }
     Disk *e = NULL;
     size_t n = 0, cap = 0;
     struct dirent *de;
@@ -660,8 +662,104 @@ int ops_resync(uint32_t dir)
         e[n].name = strdup(s); e[n].st = st; e[n].seen = 0; n++;
     }
     closedir(d);
-    qsort(e, n, sizeof *e, cmp_disk);
+    if (n) qsort(e, n, sizeof *e, cmp_disk);
+    *out = e; *nout = n;
+    return 0;
+}
 
+static int apply_disk(uint32_t dir, const char *path, Disk *e, size_t n);
+
+/* A folder on the network is read by a thread of its own: over a slow link, or
+ * one busy with a copy, reading it can take seconds, and the window mustn't
+ * wait for that. What it finds is fitted in by ops_resync_poll. */
+typedef struct RJob { uint32_t dir; char *path; Disk *e; size_t n; int ok; struct RJob *next; } RJob;
+static pthread_mutex_t rmu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t rcv = PTHREAD_COND_INITIALIZER;
+static RJob *rwant, *rgot, *rnow;              /* to read; read; being read */
+static int rstarted;
+
+static void *reader(void *arg)
+{
+    (void)arg;
+    pthread_mutex_lock(&rmu);
+    for (;;) {
+        while (!rwant) pthread_cond_wait(&rcv, &rmu);
+        RJob *j = rwant;
+        rwant = j->next;
+        rnow = j;
+        pthread_mutex_unlock(&rmu);
+        j->ok = read_disk(j->path, &j->e, &j->n) == 0;
+        pthread_mutex_lock(&rmu);
+        rnow = NULL;
+        j->next = rgot; rgot = j;
+        SDL_Event ev = {0};
+        ev.type = ops_wake;
+        SDL_PushEvent(&ev);
+    }
+    return NULL;
+}
+
+static void read_later(uint32_t dir, const char *path)
+{
+    pthread_mutex_lock(&rmu);
+    for (RJob *j = rwant; j; j = j->next)        /* already waiting its turn */
+        if (j->dir == dir && !strcmp(j->path, path)) { pthread_mutex_unlock(&rmu); return; }
+    RJob *j = calloc(1, sizeof *j), **end = &rwant;
+    j->dir = dir; j->path = strdup(path);
+    while (*end) end = &(*end)->next;
+    *end = j;
+    if (!rstarted) {
+        pthread_t th;
+        rstarted = pthread_create(&th, NULL, reader, NULL) == 0;
+        if (rstarted) pthread_detach(th);
+    }
+    pthread_cond_signal(&rcv);
+    pthread_mutex_unlock(&rmu);
+}
+
+int ops_resync_poll(void)
+{
+    pthread_mutex_lock(&rmu);
+    RJob *got = rgot;
+    rgot = NULL;
+    pthread_mutex_unlock(&rmu);
+    int changed = 0;
+    char path[PATH_MAX];
+    while (got) {
+        RJob *j = got;
+        got = j->next;
+        if (j->ok && tree_alive(T, j->dir) && T->n[j->dir].kind == K_DIR && T->n[j->dir].scanned &&
+            !tree_path(T, j->dir, path, sizeof path) && !strcmp(path, j->path))   /* still that folder, still there */
+            changed |= apply_disk(j->dir, path, j->e, j->n);
+        else { for (size_t k = 0; k < j->n; k++) free(j->e[k].name); free(j->e); }
+        free(j->path); free(j);
+    }
+    return changed;
+}
+
+int ops_resyncing(void)
+{
+    pthread_mutex_lock(&rmu);
+    int b = rwant || rgot || rnow;
+    pthread_mutex_unlock(&rmu);
+    return b;
+}
+
+int ops_resync(uint32_t dir)
+{
+    if (dir == NONE || !tree_alive(T, dir) || T->n[dir].kind != K_DIR || !T->n[dir].scanned) return 0;
+    char path[PATH_MAX];
+    if (tree_path(T, dir, path, sizeof path)) return 0;
+    if (T->n[dir].net) { read_later(dir, path); return 0; }
+    Disk *e;
+    size_t n;
+    if (read_disk(path, &e, &n)) return 0;
+    return apply_disk(dir, path, e, n);
+}
+
+/* fit what's on disk into the tree; frees e */
+static int apply_disk(uint32_t dir, const char *path, Disk *e, size_t n)
+{
     int changed = 0;
     for (uint32_t c = T->n[dir].first, next; c != NONE; c = next) {
         next = T->n[c].next;

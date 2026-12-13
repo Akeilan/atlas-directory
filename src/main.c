@@ -4329,6 +4329,7 @@ int main(int argc, char **argv)
         double t = now();
         /* copies finishing */
         if (ops_copying() && ops_poll()) relayout_soon();
+        if (ops_resyncing() && ops_resync_poll()) { sel_prune(); prune_results(); relayout_soon(); }
         /* things changed on disk: re-read those folders once it settles a moment */
         if (nchanged && t - changed_at > 0.3) {
             int ch = 0;
