@@ -924,6 +924,24 @@ static void reveal_place(void)
     relayout_soon();
 }
 
+/* selected files light up the same way as the square of a file being saved */
+static int sel_rays_shown;
+
+static void draw_sel_rays(Mat4 vp)
+{
+    int shown = 0;
+    for (uint32_t k = 0; k < nsel && shown < 400; k++) {
+        uint32_t i = sel[k];
+        if (!tree_alive(&tree, i) || i == ghost) continue;
+        const Node *n = &tree.n[i];
+        if (n->kind == K_DIR || n->parent == NONE || !tree_visible(&tree, n->parent, show_hidden)) continue;
+        if (n->hidden && !show_hidden) continue;
+        render_rays(vp, n->x, PLATFORM_H + n->h, n->z, n->w, n->d);
+        shown++;
+    }
+    sel_rays_shown = shown;
+}
+
 /* the asked-for folder has been read: put the square there and go to it */
 static void save_place(void)
 {
@@ -3166,7 +3184,7 @@ int main(int argc, char **argv)
             static double dl_look;
             if (!save_mode && t - dl_look > 0.5) { dl_look = t; if (dl_live || dl_scan(dls, 16)) dirty = 1; }
         }
-        if (arc_live || dl_live) dirty = 1;                  /* the transfer's blocks are flying */
+        if (arc_live || dl_live || sel_rays_shown) dirty = 1;   /* moving light */                  /* the transfer's blocks are flying */
         if (!dirty) continue;
 
         float eye[3];
@@ -3195,8 +3213,9 @@ int main(int argc, char **argv)
         if (!save_mode) draw_downloads(vp, view_w(), win_h);
         if (ghost_shown()) {
             const Node *g = &tree.n[ghost];
-            render_rays(vp, g->x, PLATFORM_H + g->h, g->z, g->w);
+            render_rays(vp, g->x, PLATFORM_H + g->h, g->z, g->w, g->d);
         }
+        draw_sel_rays(vp);
         glViewport(0, 0, win_w, win_h);
         draw_labels(vp);
         draw_transfer_pct(vp);

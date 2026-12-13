@@ -106,15 +106,16 @@ static const char *BOX_FS =
  * about to be saved: four sheets, made from the vertex number alone. */
 static const char *RAY_VS =
     "#version 330 core\n"
-    "uniform mat4 vp; uniform vec3 c; uniform float hs; out vec2 uv;\n"
+    "uniform mat4 vp; uniform vec3 c; uniform vec2 hs; out vec2 uv;\n"
     "void main(){\n"
     "  int e = gl_VertexID / 6, k = gl_VertexID % 6;\n"
     "  int ks[6] = int[6](0,1,2,0,2,3); int q = ks[k];\n"
     "  float u = (q == 1 || q == 2) ? 1.0 : 0.0, v = (q >= 2) ? 1.0 : 0.0;\n"
     "  vec2 dirs[4] = vec2[4](vec2(0,1), vec2(1,0), vec2(0,-1), vec2(-1,0));\n"
     "  vec2 out_ = dirs[e], along = vec2(-out_.y, out_.x);\n"
-    "  float H = 0.55 + hs*0.9, spread = H*0.55;\n"
-    "  vec2 xz = c.xz + out_*hs + along*hs*(u*2.0-1.0)*(1.0 + v*0.35) + out_*spread*v;\n"
+    "  float ho = dot(abs(out_), hs), ha = dot(abs(along), hs);   /* half its depth or width */\n"
+    "  float H = 0.55 + max(hs.x, hs.y)*0.9, spread = H*0.55;\n"
+    "  vec2 xz = c.xz + out_*ho + along*ha*(u*2.0-1.0)*(1.0 + v*0.35) + out_*spread*v;\n"
     "  uv = vec2(u + float(e), v);\n"
     "  gl_Position = vp*vec4(xz.x, c.y + H*v, xz.y, 1.0); }\n";
 
@@ -508,13 +509,13 @@ uint32_t render_pick(Mat4 vp, int w, int h, int mx, int my)
     return id ? id - 1 : NONE;
 }
 
-/* rays from the edges of the square at (x, y, z), size wide: drawn after the scene */
-void render_rays(Mat4 vp, float x, float y, float z, float size)
+/* rays from the edges of the w by d top at (x, y, z): drawn after the scene */
+void render_rays(Mat4 vp, float x, float y, float z, float w, float d)
 {
     glUseProgram(ray_prog);
     glUniformMatrix4fv(ru_vp, 1, GL_FALSE, vp.m);
     glUniform3f(ru_c, x, y, z);
-    glUniform1f(ru_hs, size / 2);
+    glUniform2f(ru_hs, w / 2, d / 2);
     glUniform1f(ru_t, (float)(SDL_GetTicks() % 1000000) / 1000.0f);
     glEnable(GL_DEPTH_TEST);
     glDepthMask(GL_FALSE);                       /* light: adds up, hides nothing */
