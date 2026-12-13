@@ -9,7 +9,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-typedef struct Work { struct Work *next; uint32_t dir; char path[]; } Work;
+typedef struct Work { struct Work *next; uint32_t dir; dev_t dev; char path[]; } Work;
 
 typedef struct { char *name; uint64_t size; int64_t mtime; uint8_t kind, exec; } Entry;
 
@@ -18,6 +18,7 @@ typedef struct Result {
     uint32_t dir;
     char *path;
     uint8_t other_fs;
+    dev_t dev;
     size_t n;
     Entry *e;
     char *pool;            /* all entry names, one allocation */
@@ -30,15 +31,14 @@ struct Scanner {
     Work *todo, *todo_tail;
     Result *done, *done_tail;
     int stop, working;
-    dev_t dev;
     unsigned wake;
 };
 
-static void push_work(Scanner *s, uint32_t dir, const char *path)
+static void push_work(Scanner *s, uint32_t dir, dev_t dev, const char *path)
 {
     size_t len = strlen(path) + 1;
     Work *w = malloc(sizeof *w + len);
-    w->next = NULL; w->dir = dir;
+    w->next = NULL; w->dir = dir; w->dev = dev;
     memcpy(w->path, path, len);
     if (s->todo_tail) s->todo_tail->next = w; else s->todo = w;
     s->todo_tail = w;
@@ -55,11 +55,12 @@ static Result *read_folder(Scanner *s, Work *w)
 {
     Result *r = calloc(1, sizeof *r);
     r->dir = w->dir;
+    r->dev = w->dev;
     r->path = strdup(w->path);
     int fd = open(w->path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) return r;
     struct stat st;
-    if (fstat(fd, &st) == 0 && st.st_dev != s->dev) {   /* another drive or /proc: leave it */
+    if (fstat(fd, &st) == 0 && st.st_dev != w->dev) {   /* another drive or /proc: leave it */
         r->other_fs = 1;
         close(fd);
         return r;
@@ -132,12 +133,23 @@ Scanner *scan_start(Tree *t, const char *root, unsigned wake_event)
     pthread_mutex_init(&s->lock, NULL);
     pthread_cond_init(&s->cond, NULL);
     s->wake = wake_event;
-    struct stat st;
-    if (stat(root, &st) == 0) s->dev = st.st_dev;
-    uint32_t r = tree_add(t, NONE, root, K_DIR, 0, st.st_mtime, 0);
-    push_work(s, r, root);
     pthread_create(&s->thread, NULL, thread_main, s);
+    scan_add_root(s, t, root);
     return s;
+}
+
+uint32_t scan_add_root(Scanner *s, Tree *t, const char *path)
+{
+    struct stat st;
+    if (stat(path, &st) != 0) memset(&st, 0, sizeof st);
+    uint32_t r = tree_add(t, NONE, path, K_DIR, 0, st.st_mtime, 0);
+    if (r == NONE) return NONE;
+    tree_add_root(t, r);
+    pthread_mutex_lock(&s->lock);
+    push_work(s, r, st.st_dev, path);
+    pthread_cond_signal(&s->cond);
+    pthread_mutex_unlock(&s->lock);
+    return r;
 }
 
 uint32_t scan_merge(Scanner *s, Tree *t)
@@ -167,7 +179,7 @@ uint32_t scan_merge(Scanner *s, Tree *t)
                 size_t p = base;
                 if (p == 0 || path[p - 1] != '/') path[p++] = '/';
                 strcpy(path + p, e->name);
-                push_work(s, id, path);
+                push_work(s, id, r->dev, path);
             }
         }
         pthread_cond_signal(&s->cond);
@@ -197,8 +209,10 @@ void scan_stop(Scanner *s)
 /* read one more folder later on (made, copied or moved in after the scan) */
 void scan_folder(Scanner *s, uint32_t dir, const char *path)
 {
+    struct stat st;
+    if (stat(path, &st) != 0) return;
     pthread_mutex_lock(&s->lock);
-    push_work(s, dir, path);
+    push_work(s, dir, st.st_dev, path);
     pthread_cond_signal(&s->cond);
     pthread_mutex_unlock(&s->lock);
 }

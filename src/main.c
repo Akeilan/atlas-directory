@@ -28,6 +28,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "drives.h"
 #include "layout.h"
 #include "math3d.h"
 #include "ops.h"
@@ -49,6 +50,16 @@ static Scanner *scanner;
 static Cam cam = {0, 0, 0, 0.873f, 30}, cam_from, cam_to;   /* starts looking down at 50 degrees */
 static double anim_t = 1;                 /* 0..1 while flying */
 static uint32_t hover = NONE, focus = 0;
+static uint32_t drv_hover = NONE;           /* a drive's island, base, gauge or mark under the pointer */
+
+/* the drives: island 0 holds the start folder; the others, one per drive */
+static Drive drv[MAX_DRIVES];
+static int ndrv;
+static Island isl[MAX_DRIVES + 1];
+static int nisl, isl_drive[MAX_DRIVES + 1], isl_home_part = -1;
+static char isl_key[MAX_DRIVES + 1][64];
+static int save_mode;
+static void inspect(uint32_t i);
 static int show_hidden = 0, win_w = 1280, win_h = 800;
 static int mouse_x, mouse_y, need_pick = 0, mouse_in = 0;
 
@@ -158,10 +169,12 @@ static void sayf(const char *fmt, ...)
     notice_at = now();
 }
 
-static const char *short_name(uint32_t i)       /* the top folder shows its last part */
+static int top(uint32_t i) { return i < tree.count && tree.n[i].parent == NONE; }   /* a top folder (start, or a drive) */
+
+static const char *short_name(uint32_t i)       /* a top folder shows its last part */
 {
     const char *nm = tree_name(&tree, i);
-    const char *sl = i == 0 ? strrchr(nm, '/') : NULL;
+    const char *sl = top(i) ? strrchr(nm, '/') : NULL;
     return sl && sl[1] ? sl + 1 : nm;
 }
 
@@ -262,9 +275,11 @@ static void fit_all(void)
 {
     if (scene.minx > scene.maxx) return;
     float wx = scene.maxx - scene.minx, wz = scene.maxz - scene.minz;
-    float size = wx > wz ? wx : wz;
+    float size = wx > wz ? wx : wz, dist = size * 0.75f + 10;
+    float aspect = (float)view_w() / (float)win_h, half = tanf(0.45f) * aspect;   /* wide: far enough to see both ends */
+    if (wx / 2 / half * 1.15f > dist) dist = wx / 2 / half * 1.15f;
     focus = 0;
-    fly_to((scene.minx + scene.maxx) / 2, (scene.minz + scene.maxz) / 2, size * 0.75f + 10);
+    fly_to((scene.minx + scene.maxx) / 2, (scene.minz + scene.maxz) / 2, dist);
 }
 
 static void spawn(char *const argv[])
@@ -317,7 +332,7 @@ static void sel_clear(void)
 
 static void sel_add(uint32_t i)
 {
-    if (i == NONE || i == 0 || i >= tree.count || is_sel(i)) return;
+    if (i == NONE || i >= tree.count || top(i) || is_sel(i)) return;
     if (nsel == capsel) { capsel = capsel ? capsel * 2 : 64; sel = realloc(sel, capsel * sizeof *sel); }
     sel[nsel++] = i;
     sel_mark(i, 1);
@@ -326,7 +341,7 @@ static void sel_add(uint32_t i)
 
 static void sel_toggle(uint32_t i)
 {
-    if (i == NONE || i == 0 || i >= tree.count) return;
+    if (i == NONE || i >= tree.count || top(i)) return;
     if (!is_sel(i)) { sel_add(i); return; }
     sel_mark(i, 0);
     for (uint32_t k = 0; k < nsel; k++) if (sel[k] == i) { sel[k] = sel[--nsel]; break; }
@@ -419,6 +434,7 @@ static void apply_marks(void)                /* selected boxes glow pink */
         Box *b = &scene.boxes[k];
         int file = b->a >= 200, on = b->id < tree.count && is_sel(b->id);
         if (b->a == 253) continue;               /* the file about to be saved keeps its glow */
+        if (b->id >= DRV_IDS && b->id < SEARCH_BASE) continue;   /* the drives' own things */
         b->a = file ? (on ? 254 : 255) : (on ? 127 : 128);
     }
 }
@@ -431,7 +447,7 @@ static void relayout(void)
 {
     layout_gen++;
     orders_apply(&tree);
-    layout_build(&tree, &scene, show_hidden);
+    layout_build(&tree, &scene, show_hidden, isl, nisl);
     if (nresults) layout_search(&tree, &scene, results, nresults, spots, &sbase);
     apply_marks();
     render_upload(&scene);
@@ -469,7 +485,7 @@ static void pick_scope(void)
 {
     nscope = 0;
     for (uint32_t k = 0; k < nsel && nscope < MAX_SCOPE; k++)
-        if (tree_alive(&tree, sel[k]) && tree.n[sel[k]].kind == K_DIR && sel[k] != 0) scope[nscope++] = sel[k];
+        if (tree_alive(&tree, sel[k]) && tree.n[sel[k]].kind == K_DIR && !top(sel[k])) scope[nscope++] = sel[k];
     if (!nsel && inspected != NONE && inspected != 0 && tree_alive(&tree, inspected) && tree.n[inspected].kind == K_DIR)
         scope[nscope++] = inspected;
     for (uint32_t a = 0; a < nscope;) {          /* a folder inside another one chosen adds nothing */
@@ -541,6 +557,191 @@ static void go_to_location(uint32_t i)
     marked = i;
     relayout_soon();
     pending_fly = i;
+}
+
+/* ---- the drives -------------------------------------------------------------------- */
+
+static const char *drive_name(const Drive *dv, char *out, size_t n)
+{
+    int named = -1, parts = 0;
+    for (int p = 0; p < dv->nparts; p++) { parts++; if (!strncmp(dv->parts[p].name, "partition ", 10)) continue; named = p; }
+    if (!strchr(dv->model, ' ') && parts == 1 && named == 0) snprintf(out, n, "%s drive", dv->parts[0].name);
+    else snprintf(out, n, "%s", dv->model);
+    return out;
+}
+
+static uint32_t root_for(const char *mount)     /* a mounted partition's top folder, read the first time */
+{
+    uint32_t r = tree_root_at(&tree, mount);
+    return r != NONE ? r : scan_add_root(scanner, &tree, mount);
+}
+
+static float fullness(const Part *q)
+{
+    return q->mounted && q->used + q->avail ? (float)((double)q->used / (double)(q->used + q->avail)) : -1;
+}
+
+/* the drive list changed (or arrived): islands to match; what was unmounted
+ * leaves the picture */
+static void refresh_islands(void)
+{
+    Island old[MAX_DRIVES + 1];
+    char oldkey[MAX_DRIVES + 1][64];
+    int nold = nisl;
+    memcpy(old, isl, sizeof isl);
+    memcpy(oldkey, isl_key, sizeof isl_key);
+    ndrv = drives_get(drv, MAX_DRIVES);
+
+    char start[PATH_MAX] = "";                  /* which drive the start folder is on */
+    tree_path(&tree, 0, start, sizeof start);
+    int home = -1;
+    size_t best = 0;
+    isl_home_part = -1;
+    for (int d = 0; d < ndrv; d++)
+        for (int p = 0; p < drv[d].nparts; p++) {
+            const Part *q = &drv[d].parts[p];
+            size_t l = strlen(q->mount);
+            if (!q->mounted || strncmp(start, q->mount, l) || (l > 1 && start[l] && start[l] != '/')) continue;
+            if (home < 0 || l > best) { home = d; best = l; isl_home_part = p; }
+        }
+    nisl = 0;
+    Island *h = &isl[nisl];
+    memset(h, 0, sizeof *h);
+    h->nparts = 1; h->root[0] = 0; h->eject = -1;
+    h->full[0] = home >= 0 ? fullness(&drv[home].parts[isl_home_part]) : -1;
+    isl_drive[nisl] = home;
+    snprintf(isl_key[nisl++], sizeof *isl_key, "start");
+    for (int pass = 0; pass < 2; pass++)        /* drives inside the computer first, then the ones that come out */
+        for (int d = 0; d < ndrv && nisl <= MAX_DRIVES; d++) {
+            Drive *dv = &drv[d];
+            if (d == home || !dv->nparts || (dv->removable || dv->rom) != pass) continue;
+            Island *is = &isl[nisl];
+            memset(is, 0, sizeof *is);
+            isl_drive[nisl] = d;
+            snprintf(isl_key[nisl], sizeof *isl_key, "%s", dv->dev);
+            is->nparts = dv->nparts < ISLAND_PARTS ? dv->nparts : ISLAND_PARTS;
+            int eject = -1, spare = -1;          /* the eject button: on a mounted base with no other mark, if any */
+            for (int p = 0; p < is->nparts; p++) {
+                const Part *q = &dv->parts[p];
+                is->root[p] = q->mounted ? root_for(q->mount) : NONE;
+                is->full[p] = fullness(q);
+                is->mark[p] = q->locked ? DW_LOCK : q->mounted && q->ro ? DW_RO : 0;
+                if (!is->mark[p] && q->mounted && eject < 0) eject = p;
+                if (!is->mark[p] && spare < 0) spare = p;
+            }
+            if (eject < 0) eject = spare >= 0 ? spare : 0;
+            is->eject = (dv->removable || dv->rom) ? eject : -1;
+            for (int o = 0; o < nold; o++)        /* things only ever move right: keep where they stood */
+                if (!strcmp(oldkey[o], isl_key[nisl]) && old[o].nparts == is->nparts)
+                    memcpy(is->part_x, old[o].part_x, sizeof is->part_x);
+            nisl++;
+        }
+    /* drives that went away: out of the picture */
+    uint32_t gone[64];
+    int ngone = 0;
+    for (uint32_t k = 0; k < tree.nroots; k++) {
+        uint32_t r = tree.roots[k];
+        int kept = r == 0;
+        for (int i = 1; i < nisl && !kept; i++)
+            for (int p = 0; p < isl[i].nparts; p++) if (isl[i].root[p] == r) kept = 1;
+        if (!kept && ngone < 64) gone[ngone++] = r;
+    }
+    for (int g = 0; g < ngone; g++) tree_drop_root(&tree, gone[g]);
+    if (ngone) { sel_prune(); prune_results(); }
+    relayout_soon();
+}
+
+static const Part *part_of(uint32_t id, const Drive **dv)   /* the partition a drive thing belongs to */
+{
+    uint32_t k = DRV_ISLAND(id), p = DRV_PART(id);
+    if (k >= (uint32_t)nisl || isl_drive[k] < 0) return NULL;
+    *dv = &drv[isl_drive[k]];
+    if (k == 0) return isl_home_part >= 0 ? &(*dv)->parts[isl_home_part] : NULL;
+    return p < (uint32_t)(*dv)->nparts ? &(*dv)->parts[p] : NULL;
+}
+
+static void drive_click(uint32_t id, int twice)
+{
+    const Drive *dv = NULL;
+    const Part *q = part_of(id, &dv);
+    uint32_t what = DRV_WHAT(id);
+    if (!dv) return;
+    char sz[32];
+    switch (what) {
+    case DW_EJECT:
+        if (save_mode) { say("Eject it after saving"); break; }
+        if (ops_copying()) { say("Wait for the copying to finish, then eject"); break; }
+        { char dn[128]; sayf("Ejecting %s…", drive_name(dv, dn, sizeof dn)); }
+        drives_eject(dv);
+        break;
+    case DW_LOCK:
+        if (q) { sayf("Unlocking %s: type its password in the box that opens", q->name); drives_unlock(q->dev, q->name); }
+        break;
+    case DW_RO:
+        if (q) sayf("%s is read-only: you can look and copy from it, not change it", q->name);
+        break;
+    case DW_BASE:
+        if (!q) break;
+        if (q->nodisc) say("Put a disc in to see it");
+        else if (!twice) sayf("%s isn't mounted: double-click to %s", q->name, q->locked ? "unlock it" : "mount it");
+        else if (q->locked) { sayf("Unlocking %s: type its password in the box that opens", q->name); drives_unlock(q->dev, q->name); }
+        else { sayf("Mounting %s…", q->name); drives_mount(q->dev); }
+        break;
+    case DW_GAUGE:
+        if (q) { human(q->avail, sz, sizeof sz); sayf("%s free on %s", sz, q->name); }
+        break;
+    default:
+        inspect(NONE);
+        break;
+    }
+}
+
+/* the bottom bar, for a drive thing under the pointer */
+static void drive_words(uint32_t id, char *name, size_t nl, char *line, size_t ll)
+{
+    const Drive *dv = NULL;
+    const Part *q = part_of(id, &dv);
+    char a[32], b[32], c[32];
+    name[0] = line[0] = 0;
+    if (!dv) return;
+    switch (DRV_WHAT(id)) {
+    case DW_SLAB: {
+        int on = 0, n = dv->nparts;
+        for (int p = 0; p < n; p++) on += dv->parts[p].mounted;
+        human(dv->size, a, sizeof a);
+        drive_name(dv, name, nl);
+        if (DRV_ISLAND(id) == 0) snprintf(line, ll, "drive · %s · where %s is", a, short_name(0));
+        else snprintf(line, ll, "%s · %s · %d of %d part%s mounted", dv->rom ? "disc drive" : dv->removable ? "removable drive" : "drive",
+                      a, on, n, n == 1 ? "" : "s");
+        break;
+    }
+    case DW_EJECT:
+        char dn[128];
+        snprintf(name, nl, "Eject %s", drive_name(dv, dn, sizeof dn));
+        snprintf(line, ll, "click: unmount everything on it, then it's safe to pull out");
+        break;
+    case DW_LOCK:
+        if (q) { snprintf(name, nl, "%s", q->name); snprintf(line, ll, "locked · click to type its password"); }
+        break;
+    case DW_RO:
+        if (q) { snprintf(name, nl, "%s", q->name); snprintf(line, ll, "read-only · you can look and copy from it, not change it"); }
+        break;
+    case DW_GAUGE:
+        if (q) {
+            human(q->used, a, sizeof a); human(q->avail, b, sizeof b); human(q->used + q->avail, c, sizeof c);
+            snprintf(name, nl, "%s", q->name);
+            snprintf(line, ll, "%s used · %s free of %s (%.0f%% full)", a, b, c, 100.0 * fullness(q));
+        }
+        break;
+    default:
+        if (!q) break;
+        human(q->size, a, sizeof a);
+        snprintf(name, nl, "%s", q->name);
+        if (q->nodisc) snprintf(line, ll, "no disc in the drive");
+        else snprintf(line, ll, "%s · %s · %s", a, q->fstype, q->locked ? "locked · double-click to type its password"
+                                                                         : "not mounted · double-click to mount it");
+        break;
+    }
 }
 
 /* ---- the text box ---------------------------------------------------------------- */
@@ -709,7 +910,7 @@ static void do_trash(uint32_t i)
 static void do_rename(uint32_t i)
 {
     if (i == NONE && nsel == 1) i = sel[0];
-    if (i == NONE || i == 0) { say("Point at what to rename (or select one thing), then press F2"); return; }
+    if (i == NONE || top(i)) { say("Point at what to rename (or select one thing), then press F2"); return; }
     start_edit(E_RENAME, i, tree_name(&tree, i), 0);
 }
 
@@ -759,8 +960,8 @@ static void open_menu(uint32_t target, int x, int y)
         add_item(A_CUT, "Cut");
         add_item(A_COPY, "Copy");
         if (dir && nclip) add_item(A_PASTE, clip_cut ? "Move into this folder" : "Paste into this folder");
-        if (n == 1 && target != 0) add_item(A_RENAME, "Rename…");
-        if (target != 0) add_item(A_TRASH, n > 1 ? "Move them to the Trash" : "Move to the Trash");
+        if (n == 1 && !top(target)) add_item(A_RENAME, "Rename…");
+        if (!top(target)) add_item(A_TRASH, n > 1 ? "Move them to the Trash" : "Move to the Trash");
         if (dir) add_item(A_NEWDIR, "New folder inside");
         if (n == 1) add_item(A_PATH, "Copy its path");
         if (n == 1) add_item(A_NEMO, dir ? "Open in Nemo" : "Show in Nemo");
@@ -1192,6 +1393,39 @@ static void label(Mat4 vp, uint32_t id, float wx, float wy, float wz, int px, fl
     text_draw(sx - w / 2, y0 + px + 1, px, buf, fg);
 }
 
+/* each island's drive on its front edge, and the bases not mounted. Far away
+ * they go first; close up, after the folders (whose names matter more then) */
+static void drive_labels(Mat4 vp, int far)
+{
+    for (int k = 0; k < nisl; k++) {
+        const Island *is = &isl[k];
+        const Drive *dv = isl_drive[k] >= 0 ? &drv[isl_drive[k]] : NULL;
+        float sx, sy, depth;
+        if (dv && project(vp, (is->x0 + is->x1) / 2, 0, is->z1, view_w(), win_h, &sx, &sy, &depth) && (far ? depth >= 140 : depth < 140) && depth < 400) {
+            char h[160], sz[32], dn[128];
+            human(dv->size, sz, sizeof sz);
+            snprintf(h, sizeof h, "%s · %s", drive_name(dv, dn, sizeof dn), sz);
+            float w = text_width(13, h);
+            for (int tries = 0; tries < 3; tries++, sy += 21)     /* just below the island's front edge, or lower */
+                if (occupy(sx - w / 2 - 6, sy + 2, sx + w / 2 + 6, sy + 22)) {
+                    text_rect(sx - w / 2 - 6, sy + 2, w + 12, 20, LABEL_BG);
+                    text_draw(sx - w / 2, sy + 17, 13, h, CYAN);
+                    break;
+                }
+        }
+        for (int p = 0; p < is->nparts && dv && k > 0 && far; p++) {
+            if (is->root[p] != NONE || p >= dv->nparts) continue;
+            if (!project(vp, is->base_x[p], PLATFORM_H, is->base_d[p] / 2, view_w(), win_h, &sx, &sy, &depth) || depth > 320) continue;
+            const char *nm = dv->parts[p].name;
+            float w = text_width(13, nm);
+            if (!occupy(sx - w / 2 - 4, sy + 4, sx + w / 2 + 4, sy + 23)) continue;
+            text_rect(sx - w / 2 - 4, sy + 4, w + 8, 19, LABEL_BG);
+            text_draw(sx - w / 2, sy + 18, 13, nm, DIM);
+        }
+    }
+
+}
+
 static void draw_labels(Mat4 vp)
 {
     int need_w = win_w / OCC_CELL + 1, need_h = win_h / OCC_CELL + 1;
@@ -1233,6 +1467,8 @@ static void draw_labels(Mat4 vp)
         for (uint32_t k = 0; k < nresults; k++)
             label(vp, results[k], spots[k].x, PLATFORM_H + spots[k].h, spots[k].z + spots[k].d / 2, 12, 140);
     }
+
+    drive_labels(vp, 1);
 
     /* folders nearest first; close up, the files on them too (judged by each
      * platform's middle, so big platforms get their names when you're over them) */
@@ -1281,6 +1517,7 @@ static void draw_labels(Mat4 vp)
                 label(vp, c, f->x, PLATFORM_H + f->h, f->z + f->d / 2, 11, 30);
             }
     }
+    drive_labels(vp, 0);
 }
 
 static void draw_hud(void)
@@ -1341,6 +1578,12 @@ static void draw_hud(void)
 
     /* bottom: what's under the mouse, and the controls */
     text_rect(0, (float)win_h - 66, (float)win_w, 66, PANEL);
+    if (hover == NONE && drv_hover != NONE) {
+        char nm[256];
+        drive_words(drv_hover, nm, sizeof nm, line, sizeof line);
+        float x2 = text_draw(14, (float)win_h - 42, 15, nm, WHITE);
+        text_draw(x2 + 14, (float)win_h - 42, 13, line, DIM);
+    }
     if (hover != NONE && hover < tree.count) {
         Node *n = &tree.n[hover];
         human(n->size, sz, sizeof sz);
@@ -1485,13 +1728,15 @@ int main(int argc, char **argv)
     render_init();
     if (text_init()) return 1;
 
-    unsigned wake = SDL_RegisterEvents(3), wake_watch = wake + 1, wake_thumb = wake + 2;
+    unsigned wake = SDL_RegisterEvents(4), wake_watch = wake + 1, wake_thumb = wake + 2, wake_drives = wake + 3;
     tree_init(&tree);
     orders_load();
     scanner = scan_start(&tree, root, wake);
     ops_init(&tree, scanner, say);
     preview_init(&tree, wake_thumb);
     if (watch_init(wake_watch)) fprintf(stderr, "filescape: can't watch for changes on disk\n");
+    if (drives_init(wake_drives)) fprintf(stderr, "filescape: can't watch for drives coming and going\n");
+    refresh_islands();
 
     if (save_mode) start_edit(E_SAVE, NONE, save_name, 0);
     int dirty = 1, dragging = 0, button = 0, down_x = 0, down_y = 0;
@@ -1526,7 +1771,8 @@ int main(int argc, char **argv)
                 down_x = ev.button.x; down_y = ev.button.y;
                 press_ctrl = (SDL_GetModState() & KMOD_CTRL) != 0;
                 press_shift = (SDL_GetModState() & KMOD_SHIFT) != 0;
-                pressed_on = button == SDL_BUTTON_LEFT && hover != NONE && hover != 0 ? hover : NONE;
+                pressed_on = button == SDL_BUTTON_LEFT && hover != NONE && !top(hover) ? hover : NONE;
+                first_fit = 0;                      /* you've taken over: the view stays where you put it */
                 break;
             case SDL_MOUSEBUTTONUP: {
                 if (!button) break;     /* the press closed the menu */
@@ -1552,7 +1798,8 @@ int main(int argc, char **argv)
                         click_id = row == UP_ROW ? NONE : row;
                         click_top = list_top(); click_scroll = panel_scroll;
                     }
-                    if (save_mode && row != UP_ROW) {      /* choosing where to save; nothing is moved or opened */
+                    if (!in_list && drv_hover != NONE) drive_click(drv_hover, twice);   /* a drive: mount, eject, unlock */
+                    else if (save_mode && row != UP_ROW) {      /* choosing where to save; nothing is moved or opened */
                         if (hover == NONE && !in_list) inspect(NONE);
                         else if (twice && hover != NONE && tree.n[hover].kind == K_DIR) { save_pick(hover, 0); fly_to_node(hover); }
                         else save_pick(hover, twice);
@@ -1566,7 +1813,8 @@ int main(int argc, char **argv)
                         if (hn->kind != K_DIR) open_node(hover);
                         else if (in_list) { sel_clear(); fly_to_node(hover); }
                         else if (hn->collapsed) fly_to_node(hover);
-                        else if (hover != 0) { close_dir(hover); relayout_soon(); focus = hover; }
+                        else if (!top(hover)) { close_dir(hover); relayout_soon(); focus = hover; }
+                        else fly_to_node(hover);           /* a drive's base: go there */
                     } else if (ctrl && press_shift && hover != NONE && tree.n[hover].kind != K_DIR) select_type(hover);
                     else if (ctrl && hover != NONE) {
                         if (is_sel(hover)) sel_toggle(hover); else select_also(hover);
@@ -1609,6 +1857,7 @@ int main(int argc, char **argv)
                 break;
             }
             case SDL_MOUSEWHEEL:
+                first_fit = 0;
                 if (over_panel(mouse_x, mouse_y)) {
                     panel_scroll -= ev.wheel.y * 3;
                     build_rows();
@@ -1695,7 +1944,7 @@ int main(int argc, char **argv)
                 else if (k == SDLK_h) { show_hidden = !show_hidden; relayout_soon(); }
                 else if (k == SDLK_c) {
                     uint32_t t = hover != NONE && tree.n[hover].kind == K_DIR ? hover : focus;
-                    if (t != NONE) { if (tree.n[t].collapsed) open_dir(t); else if (t != 0) close_dir(t); relayout_soon(); }
+                    if (t != NONE) { if (tree.n[t].collapsed) open_dir(t); else if (!top(t)) close_dir(t); relayout_soon(); }
                 }
                 else if (k == SDLK_e && focus != NONE) {
                     /* open every folder inside the focused one */
@@ -1725,6 +1974,12 @@ int main(int argc, char **argv)
             default:
                 if (ev.type == wake) { if (scan_merge(scanner, &tree)) tree_changed = 1; }
                 else if (ev.type == wake_thumb) { if (preview_take(&scene)) dirty = 1; }
+                else if (ev.type == wake_drives) {
+                    char m[512];
+                    refresh_islands();
+                    if (drives_note(m, sizeof m)) say(m);
+                    dirty = 1;
+                }
                 else if (ev.type == wake_watch) {
                     uint32_t got[256];
                     int n = watch_take(got, 256);
@@ -1794,16 +2049,18 @@ int main(int argc, char **argv)
         build_rows();
         if (need_pick) {          /* the list, or the landscape (not over the bars) */
             int over_bar = mouse_y < 34 || mouse_y > win_h - 66;
-            panel_hover = NONE;
+            panel_hover = NONE; drv_hover = NONE;
             if (mouse_in && !menu_open && over_panel(mouse_x, mouse_y)) {
                 panel_hover = row_at(mouse_x, mouse_y);
                 hover = panel_hover == UP_ROW ? NONE : panel_hover;
             } else
                 hover = mouse_in && !over_bar && !menu_open ? render_pick(vp, view_w(), win_h, mouse_x, mouse_y) : NONE;
+            drv_hover = NONE;
+            if (hover != NONE && hover >= DRV_IDS && hover < SEARCH_BASE) { drv_hover = hover; hover = NONE; }
             if (hover == SEARCH_BASE || (hover != NONE && hover >= tree.count)) hover = NONE;
             need_pick = 0;
         }
-        uint32_t lit = carrying != NONE ? drop_target() : hover != NONE ? hover : save_mode ? NONE : marked;
+        uint32_t lit = carrying != NONE ? drop_target() : hover != NONE ? hover : drv_hover != NONE ? drv_hover : save_mode ? NONE : marked;
         render_scene(vp, eye, cam.dist, lit, focus, view_w(), win_h);
         if (ghost_shown()) {
             const Node *g = &tree.n[ghost];

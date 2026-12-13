@@ -12,6 +12,7 @@
 #define LEVEL_GAP 5.0f    /* distance between a platform and its subfolders */
 #define SIB_GAP   2.5f    /* space between neighbouring subtrees */
 #define LINE_Y    0.12f
+#define MARK_STRIP 1.3f   /* along a drive base's front, for the eject button and marks */
 
 static const uint8_t PALETTE[C_COUNT][3] = {
     [C_DIR]     = { 79, 227, 255},   /* cyan edges on indigo */
@@ -153,7 +154,8 @@ static void pack_files(Tree *t, Scene *s, uint32_t i, int show_hidden)
     Node *n = &t->n[i];
     uint32_t count;
     uint32_t *ids = layout_files(t, i, show_hidden, &count);
-    float left = n->x - n->w / 2 + MARGIN, front = n->z + n->d / 2 - MARGIN, w = 0, d = 0;
+    float strip = n->parent == NONE && i != 0 ? MARK_STRIP : 0;   /* a drive's base: room in front for its marks */
+    float left = n->x - n->w / 2 + MARGIN, front = n->z + n->d / 2 - MARGIN - strip, w = 0, d = 0;
     if (n->order != O_TYPE) pack_rows(t, ids, count, left, front, s != NULL, &w, &d);
     else {
         /* every type on a patch of its own, patches in rows with aisles between */
@@ -182,9 +184,10 @@ static void pack_files(Tree *t, Scene *s, uint32_t i, int show_hidden)
     }
     if (!s) {
         n->w = w + 2 * MARGIN;
-        n->d = d + 2 * MARGIN;
-        if (n->w < 2.2f) n->w = 2.2f;
-        if (n->d < 2.2f) n->d = 2.2f;
+        n->d = d + 2 * MARGIN + strip;
+        float least = strip ? 3.4f : 2.2f;
+        if (n->w < least) n->w = least;
+        if (n->d < least) n->d = least;
     }
 }
 
@@ -316,16 +319,142 @@ static float place_children(Tree *t, Scene *s, uint32_t i, float mid, int show_h
     return deepest;
 }
 
-void layout_build(Tree *t, Scene *s, int show_hidden)
+/* ---- the drives ------------------------------------------------------------------- */
+
+#define ISLAND_GAP 16.0f    /* between islands */
+#define PART_GAP   5.0f     /* between the trees of one drive's partitions */
+#define BASE_W     3.4f     /* a base that isn't mounted */
+#define GROUND_Y  -0.5f     /* islands rise a little out of the grid */
+
+/* move everything laid out since `from` sideways */
+typedef struct { uint32_t boxes, lines, dirs, groups; } Mark;
+
+static Mark mark_of(const Scene *s) { return (Mark){s->nboxes, s->nlines, s->ndirs, s->ngroups}; }
+
+static void shift(Tree *t, Scene *s, Mark m, float dx, int show_hidden)
+{
+    for (uint32_t k = m.boxes; k < s->nboxes; k++) s->boxes[k].x += dx;
+    for (uint32_t k = m.lines; k < s->nlines; k++) s->lines[k].x += dx;
+    for (uint32_t k = m.groups; k < s->ngroups; k++) s->groups[k].x += dx;
+    for (uint32_t k = m.dirs; k < s->ndirs; k++) {
+        uint32_t d = s->dirs[k];
+        t->n[d].x += dx;
+        for (uint32_t c = t->n[d].first; c != NONE; c = t->n[c].next)
+            if (t->n[c].kind != K_DIR && shown(&t->n[c], show_hidden)) t->n[c].x += dx;
+    }
+}
+
+static void extent(const Scene *s, Mark m, float *lo, float *hi)
+{
+    *lo = 1e30f; *hi = -1e30f;
+    for (uint32_t k = m.boxes; k < s->nboxes; k++) {
+        const Box *b = &s->boxes[k];
+        if (b->x - b->w / 2 < *lo) *lo = b->x - b->w / 2;
+        if (b->x + b->w / 2 > *hi) *hi = b->x + b->w / 2;
+    }
+    for (uint32_t k = m.lines; k < s->nlines; k++) {
+        if (s->lines[k].x < *lo) *lo = s->lines[k].x;
+        if (s->lines[k].x > *hi) *hi = s->lines[k].x;
+    }
+}
+
+/* a folder's whole tree, from its platform at (x, 0) back */
+static void place_tree(Tree *t, Scene *s, uint32_t r, float x, int show_hidden)
+{
+    measure(t, r, show_hidden);
+    place_self(t, s, r, x, 0, show_hidden);
+    place_children(t, s, r, -t->n[r].d / 2 - LEVEL_GAP / 2, show_hidden);
+}
+
+/* the gauge along a base's front edge, the symbol on its corner, its ground */
+static void dress_island(Scene *s, Island *is, int k)
+{
+    const uint8_t cyan[3] = {79, 227, 255}, pink[3] = {255, 79, 216}, ground[3] = {79, 227, 255};
+    float front = -1e30f, back = 1e30f;
+    is->x0 = 1e30f; is->x1 = -1e30f;
+    for (int p = 0; p < is->nparts; p++) {
+        float x = is->base_x[p], w = is->base_w[p], d = is->base_d[p];
+        if (x - w / 2 < is->x0) is->x0 = x - w / 2;
+        if (x + w / 2 > is->x1) is->x1 = x + w / 2;
+        if (d / 2 > front) front = d / 2;
+        if (-d / 2 < back) back = -d / 2;
+        if (is->full[p] >= 0) {
+            float f = is->full[p] > 1 ? 1 : is->full[p], gz = d / 2 + 1.25f;
+            add_box(s, x, 0, gz, w, 0.1f, 0.6f, cyan, 250, DRV_ID(k, p, DW_GAUGE));
+            if (f > 0.004f)
+                add_box(s, x - w / 2 + w * f / 2, 0, gz, w * f, 0.18f, 0.6f, f > 0.9f ? pink : cyan, 255, DRV_ID(k, p, DW_GAUGE));
+        }
+        float y = is->root[p] != NONE ? PLATFORM_H : 0.02f, cx = x + w / 2 - 0.7f;   /* front-right corner */
+        if (is->eject == p) {
+            add_box(s, cx, y, d / 2 - 0.7f, 0.95f, 0.22f, 0.95f, cyan, 255, DRV_ID(k, p, DW_EJECT));
+            cx -= 1.2f;                                         /* a mark too: beside it */
+        }
+        if (is->mark[p]) add_box(s, cx, y, d / 2 - 0.7f, 0.95f, 0.22f, 0.95f, cyan, 255, DRV_ID(k, p, is->mark[p]));
+    }
+    is->x0 -= 1.6f; is->x1 += 1.6f;
+    is->z1 = front + 3.3f;                  /* room for the base's name, its gauge and the drive's name */
+    is->z0 = back - 1.2f;
+    add_box(s, (is->x0 + is->x1) / 2, GROUND_Y, (is->z0 + is->z1) / 2, is->x1 - is->x0, -GROUND_Y + 0.02f,
+            is->z1 - is->z0, ground, 251, DRV_ID(k, SLAB_PART, DW_SLAB));
+}
+
+void layout_build(Tree *t, Scene *s, int show_hidden, Island *isl, int nisl)
 {
     s->nboxes = s->nlines = s->ndirs = s->ngroups = 0;
     s->minx = s->minz = 1e30f;
     s->maxx = s->maxz = -1e30f;
     if (!t->count) return;
-    measure(t, 0, show_hidden);
-    Node *root = &t->n[0];
-    place_self(t, s, 0, 0, 0, show_hidden);
-    place_children(t, s, 0, -root->d / 2 - LEVEL_GAP / 2, show_hidden);
+    place_tree(t, s, 0, 0, show_hidden);
+    float lo, right;
+    extent(s, (Mark){0, 0, 0, 0}, &lo, &right);
+    if (nisl > 0) {                                     /* the start folder's own island */
+        Island *is = &isl[0];
+        is->base_x[0] = 0; is->base_w[0] = t->n[0].w; is->base_d[0] = t->n[0].d;
+        dress_island(s, is, 0);
+        if (is->x1 > right) right = is->x1;
+    }
+    /* the other drives, left to right; nothing ever moves left, so opening a
+     * folder never sends the islands beside it back and forth */
+    for (int k = 1; k < nisl; k++) {
+        Island *is = &isl[k];
+        float cursor = right + ISLAND_GAP;
+        Mark all = mark_of(s);
+        for (int p = 0; p < is->nparts; p++) {
+            uint32_t r = is->root[p];
+            float x, w, d, l, h;
+            if (r != NONE && r < t->count && t->n[r].island) {
+                Mark m = mark_of(s);
+                place_tree(t, s, r, 0, show_hidden);
+                extent(s, m, &l, &h);
+                x = cursor - l;                               /* its left edge at the cursor */
+                if (is->part_x[p] > x) x = is->part_x[p];
+                shift(t, s, m, x, show_hidden);
+                w = t->n[r].w; d = t->n[r].d;
+                cursor = x + h + PART_GAP;
+            } else {
+                w = d = BASE_W;
+                x = cursor + w / 2;
+                if (is->part_x[p] > x) x = is->part_x[p];
+                const uint8_t dim[3] = {150, 160, 220};
+                add_box(s, x, 0, 0, w, PLATFORM_H, d, dim, 252, DRV_ID(k, p, DW_BASE));
+                cursor = x + w / 2 + PART_GAP;
+            }
+            is->part_x[p] = x;
+            is->base_x[p] = x; is->base_w[p] = w; is->base_d[p] = d;
+        }
+        dress_island(s, is, k);
+        extent(s, all, &lo, &right);
+    }
+    /* everything there is, for "see everything" */
+    s->minx = s->minz = 1e30f;
+    s->maxx = s->maxz = -1e30f;
+    for (uint32_t k = 0; k < s->nboxes; k++) {
+        const Box *b = &s->boxes[k];
+        if (b->x - b->w / 2 < s->minx) s->minx = b->x - b->w / 2;
+        if (b->x + b->w / 2 > s->maxx) s->maxx = b->x + b->w / 2;
+        if (b->z - b->d / 2 < s->minz) s->minz = b->z - b->d / 2;
+        if (b->z + b->d / 2 > s->maxz) s->maxz = b->z + b->d / 2;
+    }
 }
 
 /* The search neighbourhood: every result on one base in front of the tree, in

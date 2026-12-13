@@ -58,6 +58,10 @@ void preview_assign(const Scene *s)
     for (uint32_t k = 0; k < s->nboxes; k++) {
         const Box *b = &s->boxes[k];
         layers[k] = -1;
+        if (b->id >= DRV_IDS && b->id < SEARCH_BASE && DRV_WHAT(b->id) >= DW_EJECT) {   /* a drive's mark */
+            layers[k] = (int16_t)(PREVIEWS + symbol_mark((int)DRV_WHAT(b->id) - DW_EJECT));
+            continue;
+        }
         if (b->a < 200 || b->id >= T->count) continue;       /* a platform */
         Entry *e = any ? find(b->id) : NULL;
         layers[k] = (int16_t)(e && e->layer >= 0 ? e->layer : PREVIEWS + symbol_for(T, b->id));
