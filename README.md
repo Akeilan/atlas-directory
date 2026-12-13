@@ -65,7 +65,7 @@ one holding your home folder first, then the other drives inside the computer,
 then the ones that come out (USB sticks, the disc drive). Each partition is a base
 on its drive's island, with its folders growing back from it, a gauge in front
 showing how full it is (pink above 90%), and its marks on the front-right corner:
-**eject** on removable drives (unmounts all of it, then it's safe to pull out),
+**eject** on the island of a removable drive (it unmounts the whole drive, then it's safe to pull out),
 a **lock** on encrypted ones (click it and type the password in the system's own
 box; Filescape never sees it), a **crossed-out pencil** on read-only ones. A
 partition that isn't mounted is a dashed outline: double-click it to mount it.
