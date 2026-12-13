@@ -25,8 +25,8 @@ filescape [FOLDER]          # default: your home folder
 | Ctrl+Shift+click a file | select every file of the same type in that folder (not in its subfolders) |
 | Ctrl+drag, Ctrl+right-click | add this one too, then move them all / open the menu for them all |
 | Hold and drag a file or folder | move it (or everything selected) into the folder you drop it on |
-| Ctrl+C / Ctrl+X, then Ctrl+V | copy / cut, then paste into the folder under the pointer (or the one you're at) |
-| Delete | move to the Trash (the same Trash Nemo uses) |
+| Ctrl+C / Ctrl+X, then Ctrl+V | copy / cut, then paste into the folder under the pointer (or the one you're at); shared with Nemo and other programs |
+| Delete | move to the Trash (the same Trash Nemo uses); in the Trash: delete for good, after asking |
 | F2 | rename |
 | Ctrl+Shift+N | new folder |
 | Ctrl+A | select everything in the folder you're at |
@@ -71,6 +71,25 @@ box; Filescape never sees it), a **crossed-out pencil** on read-only ones. A
 partition that isn't mounted is a dashed outline: double-click it to mount it.
 Islands appear and disappear by themselves as drives come and go, and only ever
 move to the right, so opening folders never sends them back and forth.
+
+**Copying and moving:** copies, and moves to another drive, run in the
+background with a box at the top showing how far along it is, the speed and the
+time left, and a Stop button (Stop leaves nothing half-copied behind). A move to
+another drive copies each thing, then removes the original once its copy is
+whole. When a name is already taken, the box asks: Replace (the old one goes to
+the Trash, so Ctrl+Z brings it back), Merge for two folders, Skip, or Keep both,
+with "Same for the rest" for the remaining clashes.
+
+**The Trash:** an island of its own, to the left of Home: a base for your Trash
+and one for each drive that has its own. Pointing at something in it says where
+it came from and when. Right-click it to Put back (Ctrl+Z puts it back in the
+Trash) or Delete for good; right-click the Trash itself to empty it. Deleting for
+good always asks first.
+
+**Other programs:** Ctrl+C / Ctrl+X here can be pasted in Nemo, on the desktop
+or into a chat, and the other way round. Drag files out of the window onto
+another program (a browser's upload box, a chat, Nemo), or drag them in from one:
+they're copied into the folder under the pointer, or moved if Shift is held.
 
 **Live updates:** the folders on screen are watched, so files that appear, change
 or disappear (a download finishing, another program saving) show up by themselves.
