@@ -3469,7 +3469,14 @@ int main(int argc, char **argv)
             tree_changed = 0;
             dirty = 1; need_pick = 1;
             if (pending_fly == SEARCH_BASE) { pending_fly = NONE; fly_to_results(); }
-            else if (pending_fly != NONE) { uint32_t f = pending_fly; pending_fly = NONE; fly_to_node(f); }
+            else if (pending_fly != NONE) {
+                static uint32_t held = NONE;   /* a network folder still being read: wait for what's in it (5 s at most) */
+                static double held_since;
+                uint32_t f = pending_fly;
+                int reading = tree_alive(&tree, f) && tree.n[f].net && !tree.n[f].scanned && !tree.n[f].collapsed;
+                if (reading && held != f) { held = f; held_since = t; }
+                if (!reading || t - held_since > 5) { pending_fly = NONE; held = NONE; fly_to_node(f); }
+            }
             else if (first_fit) fly_to_node(0);
             if (first_fit && !scan_busy(scanner)) first_fit = 0;
         }
