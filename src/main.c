@@ -108,7 +108,7 @@ static char shown_query[256];
 static uint32_t marked = NONE;               /* glows after "go to its location" */
 
 /* the text box: searching, renaming */
-enum { E_NONE, E_SEARCH, E_RENAME, E_SAVE, E_CONNECT };
+enum { E_NONE, E_SEARCH, E_RENAME, E_SAVE, E_CONNECT, E_GOTO };
 static int editing = E_NONE, swallow_key = 0;
 static char edit_buf[1024];
 static char edit_tail[NAME_MAX + 1];         /* a new thing's extension, kept aside while its name is typed */
@@ -136,7 +136,7 @@ static uint32_t panel_hover = NONE;          /* row under the pointer: a node, o
 /* right-click menu */
 enum { A_OPEN, A_GOTO, A_NEMO, A_CUT, A_COPY, A_PASTE, A_RENAME, A_TRASH, A_NEWDIR, A_PATH, A_SELALL, A_RESTORE, A_PURGE, A_EMPTY,
        A_OPENWITH, A_OWUSUAL, A_NOTHING, A_PAUSE, A_CANCEL, A_PIN, A_UNPIN, A_CONNECT,
-       A_XHERE, A_XTO, A_COMPRESS, A_ZIP, A_TXZ, A_7Z, A_NEWFILE, A_EMPTYFILE, A_TMPL = 60, A_APP = 100 };
+       A_XHERE, A_XTO, A_COMPRESS, A_ZIP, A_TXZ, A_7Z, A_NEWFILE, A_EMPTYFILE, A_GOPATH, A_TMPL = 60, A_APP = 100 };
 typedef struct { int act; char label[96]; } Item;
 #define MENU_MAX 24
 static Item menu_items[MENU_MAX];
@@ -990,6 +990,16 @@ static void start_edit(int mode, uint32_t target, const char *initial, int swall
     SDL_StartTextInput();
 }
 
+static void start_goto(void)                    /* where you are, marked: type over it, or End to add to it */
+{
+    char p[PATH_MAX] = "";
+    uint32_t d = here();
+    if (d != NONE) tree_path(&tree, d, p, sizeof p);
+    start_edit(E_GOTO, NONE, p, 0);
+    if (strcmp(edit_buf, "/") && strlen(edit_buf) + 1 < sizeof edit_buf) strcat(edit_buf, "/");
+    edit_fresh = 1;
+}
+
 /* ---- saving for another program ----------------------------------------------------
  * filescape --save [--folder DIR] [--name NAME] [--title TITLE]
  * The file to be saved shows as a glowing square where it will stand; type its
@@ -1189,6 +1199,101 @@ static void save_commit(void)
     running = 0;
 }
 
+/* ---- typing a path (Ctrl+L) --------------------------------------------------------
+ * On the map: fly there (a folder opens, a file is picked out). A folder off the map
+ * (the map starts at the start folder, and drives) opens in a new window, as Nemo
+ * would; an address (sftp://, smb://, \\server) connects. */
+static void connect_to(char *s);
+
+static void expand_path(const char *in, char *out, size_t n)   /* ~, file://, relative to here */
+{
+    char base[PATH_MAX] = "/";
+    while (*in == ' ') in++;
+    if (!strncmp(in, "file://", 7)) {
+        char *f = g_filename_from_uri(in, NULL, NULL);
+        snprintf(out, n, "%s", f ? f : in + 7);
+        g_free(f);
+    } else if (in[0] == '~' && (in[1] == '/' || !in[1])) snprintf(out, n, "%s%s", g_get_home_dir(), in + 1);
+    else if (in[0] == '/') snprintf(out, n, "%s", in);
+    else {
+        tree_path(&tree, here(), base, sizeof base);
+        snprintf(out, n, "%s/%s", base, in);
+    }
+    size_t l = strlen(out);
+    while (l > 1 && out[l - 1] == '/') out[--l] = 0;      /* "Music/" is Music */
+}
+
+static void go_path(char *typed)
+{
+    char *s = g_strstrip(typed), want[PATH_MAX], real[PATH_MAX];
+    if (!*s) return;
+    if ((strstr(s, "://") && strncmp(s, "file://", 7)) || (s[0] == '\\' && s[1] == '\\')) { connect_to(s); return; }
+    expand_path(s, want, sizeof want);
+    struct stat st;
+    if (stat(want, &st)) { sayf("Nothing is at %s", want); return; }
+    if (!realpath(want, real)) snprintf(real, sizeof real, "%s", want);
+    uint32_t i = S_ISDIR(st.st_mode) ? tree_find(&tree, real) : find_item(real);
+    if (i == NONE) i = S_ISDIR(st.st_mode) ? tree_find(&tree, want) : find_item(want);   /* as named, through a link */
+    if (i != NONE && tree_alive(&tree, i)) {
+        go_to_location(i);
+        if (tree.n[i].kind == K_DIR) open_dir(i);
+        inspect(i);
+        return;
+    }
+    if (save_mode) { say("That's not on this map: choose a folder that is"); return; }
+    char self[PATH_MAX];
+    ssize_t l = readlink("/proc/self/exe", self, sizeof self - 1);
+    if (l <= 0) { say("Couldn't open a new window"); return; }
+    self[l] = 0;
+    char *argv[] = {self, real, NULL};
+    spawn(argv);
+    char *nm = strrchr(real, '/');
+    sayf("%s isn't on this map: opened it in a new window", nm && nm[1] ? nm + 1 : real);
+}
+
+/* Tab: finish the last part of the path, as far as it's certain */
+static void path_complete(void)
+{
+    char full[PATH_MAX], dir[PATH_MAX];
+    const char *typed = edit_buf;
+    expand_path(typed, full, sizeof full);
+    size_t tl = strlen(typed);
+    int ends = tl && typed[tl - 1] == '/';
+    if (ends) { snprintf(dir, sizeof dir, "%s", full); full[0] = 0; }
+    else {
+        char *sl = strrchr(full, '/');
+        if (!sl) return;
+        snprintf(dir, sizeof dir, "%.*s", (int)(sl - full) ? (int)(sl - full) : 1, full);
+        memmove(full, sl + 1, strlen(sl + 1) + 1);  /* full: the part being typed */
+    }
+    GDir *d = g_dir_open(dir, 0, NULL);
+    if (!d) return;
+    const char *nm;
+    char common[NAME_MAX + 1] = "";
+    int n = 0, isdir = 0;
+    size_t pl = strlen(full);
+    while ((nm = g_dir_read_name(d))) {
+        if (strncmp(nm, full, pl) || (nm[0] == '.' && full[0] != '.')) continue;
+        char p[PATH_MAX];
+        struct stat st;
+        snprintf(p, sizeof p, "%s/%s", dir, nm);
+        int dd = !stat(p, &st) && S_ISDIR(st.st_mode);
+        if (!n++) { snprintf(common, sizeof common, "%s", nm); isdir = dd; }
+        else {                                      /* the part they all share */
+            size_t k = 0;
+            while (common[k] && common[k] == nm[k]) k++;
+            common[k] = 0;
+        }
+    }
+    g_dir_close(d);
+    if (!n) { say("Nothing here starts with that"); return; }
+    size_t add = strlen(common) - pl;
+    if (strlen(edit_buf) + add + 1 >= sizeof edit_buf) return;
+    strcat(edit_buf, common + pl);
+    if (n == 1 && isdir) strcat(edit_buf, "/");
+    if (n > 1) sayf("%d match that: type more, then Tab again", n);
+}
+
 static void end_edit(int accept)
 {
     int mode = editing;
@@ -1201,8 +1306,14 @@ static void end_edit(int accept)
     }
     if (mode == E_SEARCH) run_search(edit_buf);
     else if (mode == E_RENAME && ops_rename(edit_target, edit_buf)) relayout_soon();
-    else if (mode == E_CONNECT) {
-        char a[600], *s = g_strstrip(edit_buf);
+    else if (mode == E_GOTO) go_path(edit_buf);
+    else if (mode == E_CONNECT) connect_to(edit_buf);
+}
+
+static void connect_to(char *typed)
+{
+    {
+        char a[600], *s = g_strstrip(typed);
         if (!*s) return;
         if (s[0] == '\\' && s[1] == '\\') {             /* \\server\share */
             snprintf(a, sizeof a, "smb://%s", s + 2);
@@ -1697,6 +1808,7 @@ static void open_menu(uint32_t target, int x, int y)
         if (!tr && !ro && (nclip || xshare_has_files())) add_item(A_PASTE, clip_cut && xshare_ours() ? "Move here (paste)" : "Paste here");
         add_item(A_SELALL, "Select everything here");
         add_item(A_NEMO, "Open this folder in Nemo");
+        add_item(A_GOPATH, "Go to a path…   Ctrl+L");
         if (!save_mode) add_item(A_CONNECT, "Connect to a server…");
     } else {
         int n;
@@ -1837,6 +1949,7 @@ static void menu_do(int k)
     case A_GOTO:   go_to_location(t); break;
     case A_NEMO:   open_in_nemo(t == NONE ? here() : t); break;
     case A_CONNECT: start_edit(E_CONNECT, NONE, "", 0); break;
+    case A_GOPATH: start_goto(); break;
     case A_XHERE:  arch_open(t, AX_HERE); break;
     case A_XTO:    arch_open(t, AX_TO); break;
     case A_ZIP:    do_compress(t, AR_ZIP); break;
@@ -2476,9 +2589,11 @@ static void draw_hud(void)
             if (d != NONE) fit_name(short_name(d), 16, 200, nm, sizeof nm);
             snprintf(what, sizeof what, d != NONE ? "Save in %s as " : "Save as ", d != NONE ? nm : "");
         } else if (editing == E_CONNECT) snprintf(what, sizeof what, "Connect to ");
+        else if (editing == E_GOTO) snprintf(what, sizeof what, "Go to ");
         else snprintf(what, sizeof what, "Name ");
         const char *hint = editing == E_SEARCH ? "Enter: find   Esc: cancel" : editing == E_SAVE ? "Enter: save   Esc: cancel"
                          : editing == E_CONNECT ? "e.g. 192.168.1.20, sftp://me@host   Enter: connect"
+                         : editing == E_GOTO ? "Tab: finish it   End: add to it   Enter: go"
                          : "Enter: rename   Esc: cancel";
         text_rect(bx - 1, 45, bw + 2, 46, EDGE);
         text_rect(bx, 46, bw, 44, BG);
@@ -3459,7 +3574,7 @@ int main(int argc, char **argv)
                     if (b >= 0 && ev.button.button == SDL_BUTTON_LEFT) { button_press(b); button = 0; dirty = 1; break; }
                 }
                 if (editing == E_RENAME) end_edit(1);   /* clicking away keeps the new name */
-                else if (editing == E_CONNECT) end_edit(0);
+                else if (editing == E_CONNECT || editing == E_GOTO) end_edit(0);
                 button = ev.button.button; dragging = 0;
                 down_x = ev.button.x; down_y = ev.button.y;
                 press_ctrl = (SDL_GetModState() & KMOD_CTRL) != 0;
@@ -3702,6 +3817,8 @@ int main(int argc, char **argv)
                         do l--; while (l > 0 && ((unsigned char)edit_buf[l] & 0xC0) == 0x80);   /* whole UTF-8 letter */
                         edit_buf[l] = 0;
                     } else if (k == SDLK_u && ctrl) { edit_buf[0] = 0; edit_fresh = 0; }
+                    else if (editing == E_GOTO && k == SDLK_TAB) { edit_fresh = 0; path_complete(); }
+                    else if (k == SDLK_RIGHT || k == SDLK_END) edit_fresh = 0;
                     if (editing == E_SAVE) ghost_name();
                     break;
                 }
@@ -3711,6 +3828,7 @@ int main(int argc, char **argv)
                 if (ctrl && k == SDLK_x) { do_copy(at, 1); break; }
                 if (ctrl && k == SDLK_v) { do_paste(at != NONE ? folder_of(at) : here()); break; }
                 if (ctrl && k == SDLK_a) { select_all_here(); break; }
+                if (ctrl && k == SDLK_l) { start_goto(); break; }
                 if (ctrl && shift && k == SDLK_n) { do_new_folder(at != NONE ? folder_of(at) : here()); break; }
                 if (k == SDLK_DELETE) { do_trash(at); break; }
                 if (k == SDLK_F2) { do_rename(at); break; }

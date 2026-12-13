@@ -37,6 +37,7 @@ filescape [FOLDER]          # default: your home folder
 | Delete | move to the Trash (the same Trash Nemo uses); in the Trash or on the network: delete for good, after asking |
 | F2 | rename |
 | Ctrl+Shift+N | new folder |
+| Ctrl+L | type a path to go to (Tab finishes names) |
 | Ctrl+A | select everything in the folder you're at |
 | Ctrl+Z | undo: moves, Trash, renames, new folders, copies (the copies go to the Trash) |
 | Right-click | menu with all of the above, plus Copy its path and Open in Nemo |
@@ -101,6 +102,14 @@ read only when you open them, one folder at a time, so a slow server never holds
 up the map. The eject mark disconnects. There's no Trash on the network, so
 Delete there offers Delete for good, and says so before it does. Copies to or
 from the network travel down the beam and along the roads. F shows the sky too.
+
+**Typing a path:** Ctrl+L (or right-click the ground: Go to a path…) opens a
+box holding where you are, marked: type over it, or press End to add to it.
+~ is your home folder, a path without a leading / starts where you are, and
+Tab finishes a name as far as it's certain. Enter flies there: a folder opens,
+a file is picked out with its details. A folder that isn't on this map (the
+map starts at your start folder) opens in a new window. An address such as
+sftp://me@host or \\\\server\\share connects, as Connect to a server does.
 
 **New files:** right-click the ground (or a folder) for **New file here…**
 (or **New file inside…**) and pick **Empty file** or one of the files in your
