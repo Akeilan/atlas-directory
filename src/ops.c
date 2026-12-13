@@ -105,6 +105,18 @@ static int resync_path(const char *dir)
     return f != NONE ? ops_resync(f) : 0;
 }
 
+/* a folder and everything in it, read again: what a copy made may have been
+ * glimpsed half-made while it was being filled (the folder watcher reads a new
+ * folder the moment it appears) */
+static int resync_deep(uint32_t dir, int depth)
+{
+    if (dir == NONE || !tree_alive(T, dir) || T->n[dir].kind != K_DIR || depth > 64) return 0;
+    int changed = ops_resync(dir);
+    for (uint32_t c = T->n[dir].first; c != NONE; c = T->n[c].next)
+        if (T->n[c].kind == K_DIR && T->n[c].scanned) changed |= resync_deep(c, depth + 1);
+    return changed;
+}
+
 static int resync_trash(void)
 {
     char td[PATH_MAX], f[PATH_MAX];
@@ -319,6 +331,8 @@ int ops_poll(void)
     XferDone *d;
     while ((d = xfer_take())) {
         for (int k = 0; k < d->ndirs; k++) changed |= resync_path(d->dirs[k]);
+        for (int k = 0; k < d->n; k++)           /* and all of what it made, all the way down */
+            if (d->made && d->made[k]) changed |= resync_deep(tree_find(T, d->made[k]), 0);
         if (d->nrep || d->kind == X_PURGE) changed |= resync_trash();
         char into[PATH_MAX] = "", extra[700] = "";
         if (d->n) { parent_of(d->made ? d->made[0] : "", into, sizeof into); }

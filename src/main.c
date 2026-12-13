@@ -2244,8 +2244,8 @@ static void draw_transfer(Mat4 vp, int w, int h)
     render_glow(vp, w, h, seg, n, PINKF, 1.0f, 2.5f);
 
     /* the blocks: one sets off every ARC_GAP while it's under way, and one more at the end */
-    float sz = D * 0.03f + 0.7f;
-    if (sz > 12) sz = 12;
+    float sz = (D * 0.03f + 0.7f) / 2;      /* half what it was: the user's choice */
+    if (sz > 6) sz = 6;
     static float edges[16 * 12 * 6];
     int ne = 0;
     double stop_at = arc_phase == 2 ? t_end : clock;
@@ -2379,9 +2379,9 @@ static void draw_downloads(Mat4 vp, int w, int h)
             render_glow(vp, w, h, seg, n, PINKF, 0.35f, 10);
             render_glow(vp, w, h, seg, n, PINKF, 1.0f, 2.5f);
         }
-        float sz = tree.n[b].w * 0.18f;
-        if (sz < 0.8f) sz = 0.8f;
-        if (sz > 10) sz = 10;
+        float sz = tree.n[b].w * 0.09f;
+        if (sz < 0.4f) sz = 0.4f;
+        if (sz > 5) sz = 5;
         static float edges[16 * 12 * 6];
         int ne = 0;
         double stop_at = fl->phase == 2 ? fl->t_end : fl->clock;
