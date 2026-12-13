@@ -118,8 +118,10 @@ Filescape only picks the place: the program writes the file itself.
 
 Opening files, and saving several at once, keep the usual dialog, and so does any
 save Filescape can't show. Programs that ask the portal: Flatpak apps, Firefox
-with `widget.use-xdg-desktop-portal.file-picker = 1`, and apps built on
-GtkFileChooserNative or Qt's portal support. Apps that draw their own GTK dialog
+with `widget.use-xdg-desktop-portal.file-picker = 1`, and (from the next login,
+through `GDK_DEBUG=portals` / `GTK_USE_PORTAL=1`) GTK apps built on
+GtkFileChooserNative or GtkFileDialog: Simple Scan, Celluloid, Calendar, Baobab,
+Seahorse, Zenity. Apps that draw their own GTK dialog
 (Xed, Pix, Xreader, LibreOffice) keep it.
 
 Run by hand: `filescape --save [--folder DIR] [--name NAME] [--title TITLE]`
