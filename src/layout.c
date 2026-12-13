@@ -244,6 +244,22 @@ static int break_rows(Tree *t, uint32_t i, int show_hidden, uint32_t **kidp, int
     return nr;
 }
 
+/* in a block, where row a..b splits either side of the aisle: the first on the
+ * right, about evenly by width (at least one on the left) */
+static int split_row(Tree *t, const uint32_t *kid, int a, int b)
+{
+    float sum = SIB_GAP * (b - a - 1), run = 0;
+    for (int k = a; k < b; k++) sum += t->n[kid[k]].span;
+    int split = a;
+    while (split < b) {
+        float w = t->n[kid[split]].span;
+        if (run + w / 2 > sum / 2) break;
+        run += w + SIB_GAP; split++;
+    }
+    if (split == a && b - a > 1) split = a + 1;
+    return split;
+}
+
 /* pass 1: platform sizes, and how wide each folder's row of subfolders is */
 static void measure(Tree *t, uint32_t i, int show_hidden)
 {
@@ -259,8 +275,17 @@ static void measure(Tree *t, uint32_t i, int show_hidden)
         int nr = break_rows(t, i, show_hidden, &kid, &brk, &nk);
         for (int r = 0; r < nr; r++) {
             int a = brk[r], b = r + 1 < nr ? brk[r + 1] : nk;
-            float w = SIB_GAP * (b - a - 1) + (nr > 1 ? TRUNK_GAP + SIB_GAP : 0);
-            for (int k = a; k < b; k++) w += t->n[kid[k]].span;
+            float w;
+            if (nr == 1) {
+                w = SIB_GAP * (b - a - 1);
+                for (int k = a; k < b; k++) w += t->n[kid[k]].span;
+            } else {                                   /* centred on the aisle: as wide as twice its wider side */
+                int split = split_row(t, kid, a, b);
+                float l = TRUNK_GAP / 2, rt = TRUNK_GAP / 2;
+                for (int k = a; k < split; k++) l += t->n[kid[k]].span + (k > a ? SIB_GAP : 0);
+                for (int k = split; k < b; k++) rt += t->n[kid[k]].span + (k > split ? SIB_GAP : 0);
+                w = 2 * (l > rt ? l : rt);
+            }
             if (w > widest) widest = w;
         }
         free(kid); free(brk);
@@ -331,9 +356,13 @@ static float place_children(Tree *t, Scene *s, uint32_t i, float mid, int show_h
 
     /* each subfolder takes a slot as wide as everything open under it (its
      * span), so what's open behind one never runs into its neighbours' */
-    float rmid = mid, last_mid = mid;
+    float rmid = mid, road_at = n->z - n->d / 2;
     for (int r = 0; r < nr; r++) {
         int a = brk[r], b = r + 1 < nr ? brk[r + 1] : nk;
+        /* the road: straight back from the folder, one stretch per cross street,
+         * so it meets each one rather than crossing it */
+        add_line(s, n->x, road_at, n->x, rmid);
+        road_at = rmid;
         float front = rmid - LEVEL_GAP / 2, rowd = 0, lo = n->x, hi = n->x;
         /* where each one stands across: one row centred on the folder; in a
          * block, the row split either side of the aisle, about evenly */
@@ -344,15 +373,7 @@ static float place_children(Tree *t, Scene *s, uint32_t i, float mid, int show_h
             float cx = n->x - total / 2;
             for (int k = a; k < b; k++) { xs[k - a] = cx + t->n[kid[k]].span / 2; cx += t->n[kid[k]].span + SIB_GAP; }
         } else {
-            float sum = SIB_GAP * (b - a - 1), run = 0;
-            for (int k = a; k < b; k++) sum += t->n[kid[k]].span;
-            int split = a;                           /* the first on the right */
-            while (split < b) {
-                float w = t->n[kid[split]].span;
-                if (run + w / 2 > sum / 2) break;
-                run += w + SIB_GAP; split++;
-            }
-            if (split == a && b - a > 1) split = a + 1;   /* at least one on the left */
+            int split = split_row(t, kid, a, b);      /* the first on the right */
             float cx = n->x - TRUNK_GAP / 2;
             for (int k = split - 1; k >= a; k--) { xs[k - a] = cx - t->n[kid[k]].span / 2; cx -= t->n[kid[k]].span + SIB_GAP; }
             cx = n->x + TRUNK_GAP / 2;
@@ -370,7 +391,6 @@ static float place_children(Tree *t, Scene *s, uint32_t i, float mid, int show_h
             if (kn->d > rowd) rowd = kn->d;
         }
         add_line(s, lo, rmid, hi, rmid);            /* the cross street */
-        last_mid = rmid;
         /* the open ones: each one's own subfolders right behind it, side by
          * side in their slots; the next row goes behind the deepest of them */
         float back = front - rowd;
@@ -382,8 +402,6 @@ static float place_children(Tree *t, Scene *s, uint32_t i, float mid, int show_h
         if (back < deepest) deepest = back;
         rmid = back - LEVEL_GAP / 2;
     }
-    /* the road: straight back from the folder to the last cross street */
-    add_line(s, n->x, n->z - n->d / 2, n->x, last_mid);
     free(kid); free(brk);
     return deepest;
 }
@@ -467,6 +485,76 @@ static void dress_island(Scene *s, Island *is, int k)
             is->z1 - is->z0, ground, 251, DRV_ID(k, SLAB_PART, DW_SLAB));
 }
 
+/* Where a road running back passes over a street running across without
+ * meeting it, it hops over it, like a wire on a circuit drawing: a little
+ * half circle on the ground. */
+#define HOP_R 0.55f
+
+typedef struct { float z; } Hop;
+static int cmp_hop(const void *a, const void *b)
+{
+    float x = ((const Hop *)a)->z, y = ((const Hop *)b)->z;
+    return x < y ? -1 : x > y;
+}
+
+static void bridge_crossings(Scene *s)
+{
+    uint32_t n = s->nlines / 2, nacross = 0;
+    if (n < 2) return;
+    const float E = 0.01f;
+    uint32_t *across = malloc(n * sizeof *across);
+    for (uint32_t k = 0; k < n; k++) {
+        Vec3 a = s->lines[2 * k], b = s->lines[2 * k + 1];
+        if (fabsf(a.z - b.z) < E && fabsf(a.x - b.x) > E) across[nacross++] = k;
+    }
+    Vec3 *out = NULL;
+    uint32_t nout = 0, cap = 0;
+    Hop *hops = NULL;
+    uint32_t caph = 0;
+#define PUT(P, Q) do { if (nout + 2 > cap) { cap = cap ? cap * 2 : s->nlines + 256; out = realloc(out, cap * sizeof *out); } \
+                       out[nout++] = (P); out[nout++] = (Q); } while (0)
+    int total = 0;
+    for (uint32_t k = 0; k < n; k++) {
+        Vec3 a = s->lines[2 * k], b = s->lines[2 * k + 1];
+        int back = fabsf(a.x - b.x) < E && fabsf(a.z - b.z) > E;
+        uint32_t nh = 0;
+        if (back) {
+            float z0 = a.z < b.z ? a.z : b.z, z1 = a.z < b.z ? b.z : a.z;
+            for (uint32_t j = 0; j < nacross; j++) {
+                Vec3 c = s->lines[2 * across[j]], d = s->lines[2 * across[j] + 1];
+                float x0 = c.x < d.x ? c.x : d.x, x1 = c.x < d.x ? d.x : c.x;
+                /* through the middle of both: a crossing, not a junction */
+                if (a.x > x0 + HOP_R && a.x < x1 - HOP_R && c.z > z0 + HOP_R && c.z < z1 - HOP_R) {
+                    if (nh == caph) { caph = caph ? caph * 2 : 16; hops = realloc(hops, caph * sizeof *hops); }
+                    hops[nh++].z = c.z;
+                }
+            }
+        }
+        if (!nh) { PUT(a, b); continue; }
+        total += (int)nh;
+        qsort(hops, nh, sizeof *hops, cmp_hop);
+        float z = a.z < b.z ? a.z : b.z, zend = a.z < b.z ? b.z : a.z, y = a.y, x = a.x;
+        for (uint32_t h = 0; h < nh; h++) {
+            float zc = hops[h].z;
+            if (zc - HOP_R < z) continue;          /* too close to the last one */
+            PUT(((Vec3){x, y, z}), ((Vec3){x, y, zc - HOP_R}));
+            enum { ARC = 8 };
+            for (int q = 0; q < ARC; q++) {        /* the half circle, bulging to the right */
+                float t0 = 3.14159265f * q / ARC, t1 = 3.14159265f * (q + 1) / ARC;
+                PUT(((Vec3){x + HOP_R * sinf(t0), y, zc - HOP_R * cosf(t0)}),
+                    ((Vec3){x + HOP_R * sinf(t1), y, zc - HOP_R * cosf(t1)}));
+            }
+            z = zc + HOP_R;
+        }
+        if (zend > z) PUT(((Vec3){x, y, z}), ((Vec3){x, y, zend}));
+    }
+#undef PUT
+    if (getenv("FILESCAPE_DEBUG_HOPS")) fprintf(stderr, "hops: %d crossings over %u lines\n", total, n);
+    free(across); free(hops);
+    free(s->lines);
+    s->lines = out; s->nlines = nout; s->cap_lines = cap;
+}
+
 void layout_build(Tree *t, Scene *s, int show_hidden, Island *isl, int nisl)
 {
     s->nboxes = s->nlines = s->ndirs = s->ngroups = 0;
@@ -514,6 +602,7 @@ void layout_build(Tree *t, Scene *s, int show_hidden, Island *isl, int nisl)
         dress_island(s, is, k);
         extent(s, all, &lo, &right);
     }
+    bridge_crossings(s);
     /* everything there is, for "see everything" */
     s->minx = s->minz = 1e30f;
     s->maxx = s->maxz = -1e30f;
