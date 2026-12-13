@@ -35,7 +35,7 @@ filescape [FOLDER]          # default: your home folder
 | Drag empty ground | slide around |
 | Right-drag | turn around |
 | Wheel, + / − | zoom (over the list: scroll it) |
-| / or Ctrl+F | search names; every match gathers on one pink base in front of the tree |
+| / or Ctrl+F | search names; every match gathers on one pink base in front of the tree. Searches everywhere, or only inside the folder you clicked (or the folders Ctrl-selected), subfolders included |
 | Tab | back to the search results |
 | Shift+Tab | arrange the folder you clicked (or selected, or are at): by name, newest first, or grouped by type. Remembered (in `~/.local/state/filescape/arrangements`) |
 | Esc | cancel, clear the selection, then clear the search |
