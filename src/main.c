@@ -875,15 +875,15 @@ static void draw_card(float x0, float top)
 static int list_top(void) { return 34 + card_h() + 52; }
 static int list_rows_fit(void) { return (win_h - 66 - list_top()) / ROW_H; }
 
-/* The folder the list shows: the one holding what was clicked (so the list and
- * the card above it agree), or else the one you're at. Search results stay a list
- * of results. */
+/* The folder the list shows: a clicked folder's own contents, or the folder
+ * holding a clicked file (so the list and the card above it agree), or else the
+ * one you're at. Search results stay a list of results. */
 static uint32_t list_dir(void)
 {
     if (focus == NONE) return NONE;
-    if (inspected != NONE && inspected != focus && tree_alive(&tree, inspected) && tree.n[inspected].parent != NONE)
-        return tree.n[inspected].parent;
-    return focus;
+    if (inspected == NONE || !tree_alive(&tree, inspected)) return focus;
+    if (tree.n[inspected].kind == K_DIR) return inspected;
+    return tree.n[inspected].parent != NONE ? tree.n[inspected].parent : focus;
 }
 
 static void build_rows(void)
@@ -943,6 +943,8 @@ static int click_top, click_scroll;
 
 static int same_row_again(int y)
 {
+    if (click_id != NONE && tree_alive(&tree, click_id) && tree.n[click_id].kind == K_DIR && list_dir() == click_id)
+        return 1;                              /* the first click opened it in the list */
     return click_id != NONE && tree_alive(&tree, click_id) && y >= click_top &&
            (uint32_t)((y - click_top) / ROW_H + click_scroll) < nrows &&
            rows[(y - click_top) / ROW_H + click_scroll] == click_id;
