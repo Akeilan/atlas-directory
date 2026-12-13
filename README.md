@@ -33,7 +33,7 @@ filescape [FOLDER]          # default: your home folder
 | Ctrl+Shift+click a file | select every file of the same type in that folder (not in its subfolders) |
 | Ctrl+drag, Ctrl+right-click | add this one too, then move them all / open the menu for them all |
 | Hold and drag a file or folder | move it (or everything selected) into the folder you drop it on |
-| Ctrl+C / Ctrl+X, then Ctrl+V | copy / cut, then paste into the folder under the pointer (or the one you're at); shared with Nemo and other programs |
+| Ctrl+C / Ctrl+X, then Ctrl+V | copy / cut, then paste into the folder under the pointer (or the one you're at); shared with Nemo and other programs. A closed folder opens so you see it arrive |
 | Delete | move to the Trash (the same Trash Nemo uses); in the Trash: delete for good, after asking |
 | F2 | rename |
 | Ctrl+Shift+N | new folder |

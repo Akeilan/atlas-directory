@@ -283,6 +283,19 @@ static void open_dir(uint32_t i)            /* unfold a folder; its row goes to 
     n->opened = open_count;
 }
 
+/* a transfer's destination: opened, if it isn't already, so what arrives can be
+ * seen landing (and the folders it's in, should any be shut) */
+static void open_dest(uint32_t to)
+{
+    if (to == NONE || !tree_alive(&tree, to) || tree.n[to].kind != K_DIR) return;
+    uint32_t chain[256];
+    int nc = 0;
+    for (uint32_t a = to; a != NONE && nc < 256; a = tree.n[a].parent) chain[nc++] = a;
+    int opened = 0;
+    while (nc--) if (tree.n[chain[nc]].collapsed) { open_dir(chain[nc]); opened = 1; }
+    if (opened) relayout_soon();
+}
+
 /* fold a folder and everything opened inside it; rows behind move up */
 /* pinned folders: a red flag stands in each, for finding your way around.
  * As many as you like; they last as long as the window */
@@ -1136,6 +1149,7 @@ static void do_copy(uint32_t i, int cut)
 static void paste_ours(uint32_t to)
 {
     if (!nclip) { say("Nothing to paste: copy (Ctrl+C) or cut (Ctrl+X) something first"); return; }
+    open_dest(to);
     if (clip_cut) {
         if (ops_move(clip, (int)nclip, to)) { nclip = 0; relayout_soon(); }
     } else {
@@ -2998,6 +3012,7 @@ int main(int argc, char **argv)
                     if (to != NONE && n) {
                         uint32_t tmp[n];
                         memcpy(tmp, t, (size_t)n * sizeof *tmp);
+                        open_dest(to);
                         if (ops_move(tmp, n, to)) relayout_soon();
                     }
                     carrying = NONE;
@@ -3106,6 +3121,7 @@ int main(int argc, char **argv)
                 uint32_t to = drop_target();
                 if (to == NONE) to = here();
                 int move = xshare_shift();
+                open_dest(to);
                 ops_paths(drops, ndrops, to, move);
                 sayf("%s %d item%s into %s…", move ? "Moving" : "Copying", ndrops, ndrops == 1 ? "" : "s", short_name(to));
                 for (int k = 0; k < ndrops; k++) free(drops[k]);
@@ -3272,7 +3288,7 @@ int main(int argc, char **argv)
                     char **p = NULL;
                     int cut = 0, n = xshare_take(&p, &cut);
                     if (n >= 0 && paste_to != NONE && tree_alive(&tree, paste_to)) {
-                        if (n > 0) { ops_paths(p, n, paste_to, cut); say(cut ? "Moving…" : "Copying…"); }
+                        if (n > 0) { open_dest(paste_to); ops_paths(p, n, paste_to, cut); say(cut ? "Moving…" : "Copying…"); }
                         else if (nclip) paste_ours(paste_to);
                         else say("Nothing to paste: the clipboard has no files in it");
                     }
