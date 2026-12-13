@@ -141,7 +141,7 @@ static uint32_t panel_hover = NONE;          /* row under the pointer: a node, o
 /* right-click menu */
 enum { A_OPEN, A_GOTO, A_NEMO, A_CUT, A_COPY, A_PASTE, A_RENAME, A_TRASH, A_NEWDIR, A_PATH, A_SELALL, A_RESTORE, A_PURGE, A_EMPTY,
        A_OPENWITH, A_OWUSUAL, A_NOTHING, A_PAUSE, A_CANCEL, A_PIN, A_UNPIN, A_CONNECT,
-       A_XHERE, A_XTO, A_COMPRESS, A_ZIP, A_TXZ, A_7Z, A_NEWFILE, A_EMPTYFILE, A_GOPATH, A_TERM, A_WHO, A_PERM = 40, A_PERMIN = 50, A_TMPL = 60, A_APP = 100 };
+       A_XHERE, A_XTO, A_COMPRESS, A_ZIP, A_TXZ, A_7Z, A_NEWFILE, A_EMPTYFILE, A_GOPATH, A_TERM, A_WHO, A_LINK, A_PERM = 40, A_PERMIN = 50, A_TMPL = 60, A_APP = 100 };
 typedef struct { int act; char label[96]; } Item;
 #define MENU_MAX 24
 static int perm_mode;                          /* the menu is the tick boxes of who may use perm_id */
@@ -340,6 +340,7 @@ static void say(const char *msg);
 static void arch_open(uint32_t i, int act);
 static void arch_fold(uint32_t i);
 static int is_archive(uint32_t i);
+static void go_path(char *typed);
 
 static int keeps_open(uint32_t i)
 {
@@ -466,6 +467,11 @@ static void open_node(uint32_t i)
     if (i == NONE || i >= tree.count || tree_path(&tree, i, path, sizeof path)) return;
     if (tree.n[i].kind == K_DIR) { fly_to_node(i); return; }
     if (is_archive(i)) { arch_open(i, 0); return; }   /* opens in place, like a folder */
+    struct stat st;
+    if (tree.n[i].kind == K_LINK && !stat(path, &st) && S_ISDIR(st.st_mode)) {   /* a link to a folder: go there */
+        char real[PATH_MAX];
+        if (realpath(path, real)) { go_path(real); return; }
+    }
     char *argv[] = {"xdg-open", path, NULL};
     spawn(argv);
 }
@@ -1815,6 +1821,17 @@ static void do_new_file(uint32_t in, const char *tmpl)
     name_new(f);
 }
 
+static void do_link(uint32_t t)                 /* links beside them, "Link to X" */
+{
+    int n;
+    uint32_t *ids = targets_for(t, &n);
+    if (!n || tree.n[t].parent == NONE) return;
+    uint32_t tmp[n], dir = tree.n[t].parent;
+    memcpy(tmp, ids, (size_t)n * sizeof *tmp);
+    if (arch_locked(&dir, 1, "paste into")) return;
+    if (ops_make_links(tmp, n, dir)) relayout_soon();
+}
+
 static void select_all_here(void)
 {
     uint32_t d = here();
@@ -1889,6 +1906,7 @@ static void open_menu(uint32_t target, int x, int y)
         if (dir && !shut && !in_trash(target) && !trash_root(target)) add_item(A_NEWFILE, "New file inside…");
         if (n == 1 && dir && !in_trash(target) && !trash_root(target))
             add_item(pinned(target) ? A_UNPIN : A_PIN, pinned(target) ? "Remove the pin" : "Pin location");
+        if (!shut && !in_trash(target) && !trash_root(target) && !top(target)) add_item(A_LINK, n > 1 ? "Make links" : "Make link");
         if (n == 1) add_item(A_PATH, "Copy its path");
         if (n == 1 && !shut && !in_trash(target) && !trash_root(target) && tree.n[target].kind != K_LINK)
             add_item(A_WHO, "Who may use it…");
@@ -2009,6 +2027,7 @@ static void menu_do(int k)
     case A_NEMO:   open_in_nemo(t == NONE ? here() : t); break;
     case A_TERM:   open_in_terminal(t == NONE ? here() : t); break;
     case A_PERMIN: perm_inside(); break;
+    case A_LINK:   do_link(t); break;
     case A_CONNECT: start_edit(E_CONNECT, NONE, "", 0); break;
     case A_GOPATH: start_goto(); break;
     case A_XHERE:  arch_open(t, AX_HERE); break;
@@ -2562,7 +2581,12 @@ static void draw_panel(void)
             group(items, a, sizeof a);
             snprintf(right, sizeof right, "%s item%s", a, items == 1 ? "" : "s");
         } else if (n->ghost) snprintf(right, sizeof right, "new");
-        else human(n->size, right, sizeof right);
+        else if (n->kind == K_LINK) {            /* what it is, not its few bytes */
+            char lp[PATH_MAX];
+            struct stat ls;
+            snprintf(right, sizeof right, "%s", tree_path(&tree, id, lp, sizeof lp) || stat(lp, &ls) ? "broken link"
+                                                : S_ISDIR(ls.st_mode) ? "link to a folder" : "link");
+        } else human(n->size, right, sizeof right);
         float rw = text_width(12, right);
         fit_name(tree_name(&tree, id), 13, PANEL_W - 52 - rw - 14, fitted, sizeof fitted);
         text_draw(x0 + 32, y + 17, 13, fitted, n->kind == K_DIR ? WHITE : n->ghost ? (const uint8_t[4]){120, 255, 210, 255}
@@ -3843,7 +3867,9 @@ int main(int argc, char **argv)
                         int out = 0;                     /* out of an archive: a copy (it can't let go of them) */
                         for (int k = 0; k < n; k++) out |= tree.n[tmp[k]].inarch;
                         open_dest(to);
-                        if (out) { ops_copy(tmp, n, to); say("Copying out of the archive…"); }
+                        SDL_Keymod km = SDL_GetModState();
+                        if ((km & KMOD_CTRL) && (km & KMOD_SHIFT)) { if (ops_make_links(tmp, n, to)) relayout_soon(); }   /* Ctrl+Shift: links there */
+                        else if (out) { ops_copy(tmp, n, to); say("Copying out of the archive…"); }
                         else if (!arch_locked(tmp, n, "move")) { if (ops_move(tmp, n, to)) relayout_soon(); }
                     }
                     carrying = NONE;
