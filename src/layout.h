@@ -5,6 +5,9 @@
 
 #define PLATFORM_H 0.35f
 #define LEVEL_GAP 5.0f    /* distance between a platform and its subfolders */
+#define SKY_Y     60.0f   /* how high the network's islands float: well over the heads of the roads */
+
+static inline float node_y(const Node *n) { return n->net ? SKY_Y : 0; }   /* what's on the network is up in the sky */
 
 typedef struct {            /* one box, as the graphics card reads it */
     float x, y, z;          /* bottom centre */
@@ -43,6 +46,9 @@ typedef struct {
     float    x0, x1, z0, z1;            /* the island's ground */
     int      arm;                       /* the arm it's on; all of the above is in that arm's own frame */
     float    road_z;                    /* its road across the front, to the hub */
+    int      sky;                       /* on the network: up in the sky, in sight of the computer */
+    float    sky_dz;                    /* sky: how far it was moved from where it was laid out, front to back */
+    float    sky_bx;                    /* sky: where its beam meets its road (across) */
 } Island;
 
 /* The drives stand in a plus around the computer: each arm is laid out as if it

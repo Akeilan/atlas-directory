@@ -1001,6 +1001,104 @@ static void add_computer(Scene *s, float x, float z)
     add_box(s, x - 0.9f, 0.3f, z + 1.5f, 3.8f, 0.18f, 1.1f, cyan, 255, HUB_ID);     /* the keyboard */
 }
 
+/* The network's islands: up in the sky, each over a corner between the arms of
+ * the plus and pushed out till it's clear of everything on the ground (seen from
+ * straight above), with a beam down to the computer: in sight of it, never in the
+ * way of the roads. Each is laid out like a drive's island, facing the way the
+ * start folder's arm does. */
+static int clear_of(const Rect *r, uint32_t n, Rect me, float gap)
+{
+    for (uint32_t k = 0; k < n; k++)
+        if (me.x0 - gap < r[k].x1 && me.x1 + gap > r[k].x0 && me.z0 - gap < r[k].z1 && me.z1 + gap > r[k].z0) return 0;
+    return 1;
+}
+
+static void place_sky(Tree *t, Scene *s, Island *isl, int nisl, Rect **placed, uint32_t *nplaced, uint32_t *cap, int show_hidden)
+{
+    static const float corner[4][2] = {{1, -1}, {-1, -1}, {1, 1}, {-1, 1}};   /* front right, front left, back right, back left */
+    int q = 0;
+    for (int k = 1; k < nisl; k++) {
+        Island *is = &isl[k];
+        if (!is->sky) continue;
+        Mark m = mark_of(s);
+        float cursor = 0;
+        for (int p = 0; p < is->nparts; p++) {          /* its shares side by side, as a drive's partitions */
+            uint32_t r = is->root[p];
+            float x, w, d, l, h;
+            if (r != NONE && r < t->count && t->n[r].island) {
+                Mark pm = mark_of(s);
+                place_tree(t, s, r, 0, show_hidden);
+                extent(s, pm, &l, &h);
+                x = cursor - l;
+                if (is->part_x[p] > x) x = is->part_x[p];
+                shift(t, s, pm, x, show_hidden);
+                w = t->n[r].w; d = t->n[r].d;
+                cursor = x + h + PART_GAP;
+            } else {
+                w = d = BASE_W;
+                x = cursor + w / 2;
+                if (is->part_x[p] > x) x = is->part_x[p];
+                const uint8_t dim[3] = {150, 160, 220};
+                add_box(s, x, 0, 0, w, PLATFORM_H, d, dim, 252, DRV_ID(k, p, DW_BASE));
+                cursor = x + w / 2 + PART_GAP;
+            }
+            is->part_x[p] = x;
+            is->base_x[p] = x; is->base_w[p] = w; is->base_d[p] = d;
+        }
+        dress_island(s, is, k);
+        float cz = is->z1 + 1.0f, xa = 1e30f, xb = -1e30f;  /* its road across the front */
+        for (int p = 0; p < is->nparts; p++) {
+            add_line(s, is->base_x[p], is->base_d[p] / 2, is->base_x[p], cz);
+            if (is->base_x[p] < xa) xa = is->base_x[p];
+            if (is->base_x[p] > xb) xb = is->base_x[p];
+        }
+        if (xb > xa) add_line(s, xa, cz, xb, cz);
+        float mid = (xa + xb) / 2;
+        Mark e = mark_of(s);
+        /* its footprint from above */
+        Rect me = {1e30f, 1e30f, -1e30f, -1e30f};
+        for (uint32_t b = m.boxes; b < e.boxes; b++) {
+            const Box *bx = &s->boxes[b];
+            if (bx->x - bx->w / 2 < me.x0) me.x0 = bx->x - bx->w / 2;
+            if (bx->x + bx->w / 2 > me.x1) me.x1 = bx->x + bx->w / 2;
+            if (bx->z - bx->d / 2 < me.z0) me.z0 = bx->z - bx->d / 2;
+            if (bx->z + bx->d / 2 > me.z1) me.z1 = bx->z + bx->d / 2;
+        }
+        if (cz > me.z1) me.z1 = cz;
+        /* out along its corner's diagonal till it's clear of the ground and the others */
+        const float *c = corner[q++ % 4];
+        float R = HUB_R, dx = 0, dz = 0;
+        for (int step = 0; step < 4000; step++, R += 2) {
+            dx = s->hubx + c[0] * R - (c[0] > 0 ? me.x0 : me.x1);
+            dz = s->hubz + c[1] * R - (c[1] < 0 ? me.z1 : me.z0);
+            Rect at = {me.x0 + dx, me.z0 + dz, me.x1 + dx, me.z1 + dz};
+            if (clear_of(*placed, *nplaced, at, 8)) {
+                grow((void **)placed, cap, *nplaced + 1, sizeof **placed);
+                (*placed)[(*nplaced)++] = at;
+                break;
+            }
+        }
+        move_span(t, s, m, e, dx, dz, show_hidden);
+        for (uint32_t b = m.boxes; b < e.boxes; b++) s->boxes[b].y += SKY_Y;   /* up it goes */
+        for (uint32_t l = m.lines; l < e.lines; l++) s->lines[l].y += SKY_Y;
+        for (uint32_t d = m.dirs; d < e.dirs; d++) {
+            uint32_t dir = s->dirs[d];
+            for (uint32_t ch = dir; ch != NONE; ch = ch == dir ? t->n[dir].first : t->n[ch].next) t->n[ch].arm = 0;
+        }
+        is->x0 += dx; is->x1 += dx; is->z0 += dz; is->z1 += dz;
+        for (int p = 0; p < is->nparts; p++) is->base_x[p] += dx;
+        is->arm = 0; is->road_z = cz + dz; is->sky_dz = dz; is->sky_bx = mid + dx;
+        /* the beam: from the top of the computer up to the middle of its road */
+        float bx = mid + dx, bz = cz + dz;
+        for (int ln = 0; ln < 3; ln++) {
+            float o = (ln - 1) * 0.12f;
+            grow((void **)&s->lines, &s->cap_lines, s->nlines + 2, sizeof(Vec3));
+            s->lines[s->nlines++] = (Vec3){s->hubx + 3.0f + o, 4.0f, s->hubz - 0.6f};
+            s->lines[s->nlines++] = (Vec3){bx + o, SKY_Y + LINE_Y, bz};
+        }
+    }
+}
+
 void layout_build(Tree *t, Scene *s, int show_hidden, Island *isl, int nisl)
 {
     s->nboxes = s->nlines = s->ndirs = s->ngroups = 0;
@@ -1033,7 +1131,7 @@ void layout_build(Tree *t, Scene *s, int show_hidden, Island *isl, int nisl)
         /* this arm's drives, left to right; nothing ever moves left, so opening a
          * folder never sends the ones beside it back and forth */
         for (int k = 1; k < nisl; k++) {
-            if (arm_of(k) != a) continue;
+            if (arm_of(k) != a || isl[k].sky) continue;
             Island *is = &isl[k];
             float cursor = any ? right + ISLAND_GAP : 0;
             for (int p = 0; p < is->nparts; p++) {
@@ -1070,7 +1168,7 @@ void layout_build(Tree *t, Scene *s, int show_hidden, Island *isl, int nisl)
             float dx = -(isl[first].x0 + isl[first].x1) / 2;
             shift(t, s, beg[a], dx, show_hidden);
             for (int k = 1; k < nisl; k++)
-                if (arm_of(k) == a) {
+                if (arm_of(k) == a && !isl[k].sky) {
                     Island *is = &isl[k];
                     is->x0 += dx; is->x1 += dx;
                     for (int p = 0; p < is->nparts; p++) is->base_x[p] += dx;
@@ -1079,12 +1177,12 @@ void layout_build(Tree *t, Scene *s, int show_hidden, Island *isl, int nisl)
         /* the road across the front of its drives, and a spur up to each base */
         float cz = 0, xa = 0, xb = 0;
         for (int k = 0; k < nisl; k++) {
-            if (arm_of(k) != a) continue;
+            if (arm_of(k) != a || isl[k].sky) continue;
             if (isl[k].z1 + 1.0f > cz) cz = isl[k].z1 + 1.0f;
         }
         if (cz == 0) cz = t->n[0].d / 2 + 2;            /* no drives known: just in front of the start folder */
         for (int k = 0; k < nisl; k++) {
-            if (arm_of(k) != a) continue;
+            if (arm_of(k) != a || isl[k].sky) continue;
             Island *is = &isl[k];
             is->arm = a; is->road_z = cz;
             for (int p = 0; p < is->nparts; p++) {
@@ -1136,6 +1234,7 @@ void layout_build(Tree *t, Scene *s, int show_hidden, Island *isl, int nisl)
         add_line(s, s->hubx, s->hubz, wx, wz);
     }
     add_computer(s, s->hubx, s->hubz);
+    place_sky(t, s, isl, nisl, &placed, &nplaced, &cap_placed, show_hidden);
     /* everything there is, for "see everything" */
     s->minx = s->minz = 1e30f;
     s->maxx = s->maxz = -1e30f;

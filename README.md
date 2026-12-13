@@ -34,7 +34,7 @@ filescape [FOLDER]          # default: your home folder
 | Ctrl+drag, Ctrl+right-click | add this one too, then move them all / open the menu for them all |
 | Hold and drag a file or folder | move it (or everything selected) into the folder you drop it on |
 | Ctrl+C / Ctrl+X, then Ctrl+V | copy / cut, then paste into the folder under the pointer (or the one you're at); shared with Nemo and other programs. A closed folder opens so you see it arrive |
-| Delete | move to the Trash (the same Trash Nemo uses); in the Trash: delete for good, after asking |
+| Delete | move to the Trash (the same Trash Nemo uses); in the Trash or on the network: delete for good, after asking |
 | F2 | rename |
 | Ctrl+Shift+N | new folder |
 | Ctrl+A | select everything in the folder you're at |
@@ -85,6 +85,22 @@ partition that isn't mounted is a dashed outline: double-click it to mount it.
 Islands appear and disappear by themselves as drives come and go; drives
 sharing an arm only ever move outwards from each other, so opening folders never
 sends them back and forth.
+
+**Network places:** computers on the network float in the sky, well above the
+roads and pushed out past the corners of the map, each with a beam straight down
+to the computer at the hub, so they never get between you and the ground. They
+turn up by themselves when the network announces them (Windows/Samba shares,
+SSH, and the like); right-click the ground and choose **Connect to a server…**
+for one that doesn't: type an address (`192.168.1.20`, `\\server\share`,
+`sftp://me@host/path`, `ftp://host`) and press Enter. A phone or camera on USB
+shows up there too. Double-click a dashed base to connect; when a password is
+needed the box asks for it, and whether to remember it until you log out,
+forever (in the system keyring) or not at all. Filescape never keeps it. A place
+you typed in is kept for next time once connecting worked. Network folders are
+read only when you open them, one folder at a time, so a slow server never holds
+up the map. The eject mark disconnects. There's no Trash on the network, so
+Delete there offers Delete for good, and says so before it does. Copies to or
+from the network travel down the beam and along the roads. F shows the sky too.
 
 **Copying and moving:** copies, and moves to another drive, run in the
 background. One that takes a while is drawn on the roads from the folder it

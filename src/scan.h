@@ -17,4 +17,9 @@ void     scan_stop(Scanner *s);
 void     scan_folder(Scanner *s, uint32_t dir, const char *path);
 uint32_t scan_add_root(Scanner *s, Tree *t, const char *path);   /* another top folder (a drive), read in the background */
 
+/* The network's own reader: reads one folder at a time, only when it's opened,
+ * so a slow connection never holds up the drives. Folders on the network asked
+ * of the ordinary reader go to it. */
+Scanner *scan_start_net(unsigned wake_event, int (*is_net)(const char *path));
+
 #endif
