@@ -291,6 +291,10 @@ static void measure(Tree *t, uint32_t i, int show_hidden)
         free(kid); free(brk);
     }
     n->span = widest > n->w ? widest : n->w;
+    n->area = (n->w + SIB_GAP) * (n->d + LEVEL_GAP);
+    if (!n->collapsed)
+        for (uint32_t c = n->first; c != NONE; c = t->n[c].next)
+            if (t->n[c].kind == K_DIR && shown(&t->n[c], show_hidden)) n->area += t->n[c].area;
 }
 
 static void grow(void **p, uint32_t *cap, uint32_t need, size_t sz)
@@ -345,74 +349,6 @@ static void place_self(Tree *t, Scene *s, uint32_t i, float x, float z, int show
 
 /* Lay out folder i's subfolders with the crossbar of its road at depth mid.
  * Returns the deepest z used, so the next road can start behind it. */
-static float place_children(Tree *t, Scene *s, uint32_t i, float mid, int show_hidden)
-{
-    Node *n = &t->n[i];
-    float deepest = n->z - n->d / 2;
-    if (n->collapsed) return deepest;
-    uint32_t *kid; int *brk, nk;
-    int nr = break_rows(t, i, show_hidden, &kid, &brk, &nk);
-    if (!nr) { free(kid); free(brk); return deepest; }
-
-    /* each subfolder takes a slot as wide as everything open under it (its
-     * span), so what's open behind one never runs into its neighbours' */
-    float rmid = mid, road_at = n->z - n->d / 2;
-    for (int r = 0; r < nr; r++) {
-        int a = brk[r], b = r + 1 < nr ? brk[r + 1] : nk;
-        /* the road: straight back from the folder, one stretch per cross street,
-         * so it meets each one rather than crossing it */
-        add_line(s, n->x, road_at, n->x, rmid);
-        road_at = rmid;
-        float front = rmid - LEVEL_GAP / 2, rowd = 0, lo = n->x, hi = n->x;
-        /* where each one stands across: one row centred on the folder; in a
-         * block, the row split either side of the aisle, about evenly */
-        float xs[b - a > 0 ? b - a : 1];
-        if (nr == 1) {
-            float total = SIB_GAP * (b - a - 1);
-            for (int k = a; k < b; k++) total += t->n[kid[k]].span;
-            float cx = n->x - total / 2;
-            for (int k = a; k < b; k++) { xs[k - a] = cx + t->n[kid[k]].span / 2; cx += t->n[kid[k]].span + SIB_GAP; }
-        } else {
-            int split = split_row(t, kid, a, b);      /* the first on the right */
-            float cx = n->x - TRUNK_GAP / 2;
-            for (int k = split - 1; k >= a; k--) { xs[k - a] = cx - t->n[kid[k]].span / 2; cx -= t->n[kid[k]].span + SIB_GAP; }
-            cx = n->x + TRUNK_GAP / 2;
-            for (int k = split; k < b; k++) { xs[k - a] = cx + t->n[kid[k]].span / 2; cx += t->n[kid[k]].span + SIB_GAP; }
-        }
-        for (int k = a; k < b; k++) {
-            uint32_t c = kid[k];
-            Node *kn = &t->n[c];
-            float kx = xs[k - a], kz = front - kn->d / 2;
-            if (kx < lo) lo = kx;
-            if (kx > hi) hi = kx;
-            add_line(s, kx, rmid, kx, front);       /* the spur to it */
-            place_self(t, s, c, kx, kz, show_hidden);
-            if (kz - kn->d / 2 < deepest) deepest = kz - kn->d / 2;
-            if (kn->d > rowd) rowd = kn->d;
-        }
-        add_line(s, lo, rmid, hi, rmid);            /* the cross street */
-        /* the open ones: each one's own subfolders right behind it, side by
-         * side in their slots; the next row goes behind the deepest of them */
-        float back = front - rowd;
-        for (int k = a; k < b; k++) {
-            if (t->n[kid[k]].collapsed) continue;
-            float d = place_children(t, s, kid[k], front - rowd - LEVEL_GAP / 2, show_hidden);
-            if (d < back) back = d;
-        }
-        if (back < deepest) deepest = back;
-        rmid = back - LEVEL_GAP / 2;
-    }
-    free(kid); free(brk);
-    return deepest;
-}
-
-/* ---- the drives ------------------------------------------------------------------- */
-
-#define ISLAND_GAP 16.0f    /* between islands */
-#define PART_GAP   5.0f     /* between the trees of one drive's partitions */
-#define BASE_W     3.4f     /* a base that isn't mounted */
-#define GROUND_Y  -0.5f     /* islands rise a little out of the grid */
-
 /* move everything laid out since `from` sideways */
 typedef struct { uint32_t boxes, lines, dirs, groups; } Mark;
 
@@ -430,6 +366,402 @@ static void shift(Tree *t, Scene *s, Mark m, float dx, int show_hidden)
             if (t->n[c].kind != K_DIR && shown(&t->n[c], show_hidden)) t->n[c].x += dx;
     }
 }
+
+/* ---- where subfolders go ---------------------------------------------------------
+ *
+ * No fixed pattern. A folder's road runs straight back from it; every subfolder
+ * hangs off a street that leaves that road, left or right, wherever there's
+ * room. Each subfolder's own tree is laid out first, so its true shape is known;
+ * then they go in one at a time, biggest first, and each takes the spot that
+ * costs least: the folder's whole footprint kept small and squarish, little new
+ * road, and names reading left to right along a street. One that still fits
+ * where it stood last time stays there, so opening a folder doesn't shuffle the
+ * rest. The last one in may stand at the very end of the road instead. */
+
+#define OB      0.5f                    /* the ground in strips this deep, back from the folder */
+#define SPUR    5                       /* strips from a street to the front of what hangs off it */
+#define ZGAP    2                       /* strips kept clear in front of and behind things */
+
+typedef struct { float x0, x1; uint8_t street; } Iv;
+typedef struct { Iv *v; int n, cap; } Strip;
+typedef struct { Strip *r; int n, cap; } Occ;
+
+static void occ_add(Occ *o, int r0, int r1, float x0, float x1, int street)
+{
+    if (r0 < 0) r0 = 0;
+    if (r1 >= o->cap) {
+        int cap = o->cap ? o->cap : 64;
+        while (cap <= r1) cap *= 2;
+        o->r = realloc(o->r, (size_t)cap * sizeof *o->r);
+        memset(o->r + o->cap, 0, (size_t)(cap - o->cap) * sizeof *o->r);
+        o->cap = cap;
+    }
+    if (r1 + 1 > o->n) o->n = r1 + 1;
+    for (int r = r0; r <= r1; r++) {
+        Strip *st = &o->r[r];
+        if (st->n == st->cap) { st->cap = st->cap ? st->cap * 2 : 4; st->v = realloc(st->v, (size_t)st->cap * sizeof *st->v); }
+        st->v[st->n++] = (Iv){x0, x1, (uint8_t)street};
+    }
+}
+
+static void occ_free(Occ *o)
+{
+    for (int r = 0; r < o->cap; r++) free(o->r[r].v);
+    free(o->r);
+}
+
+/* a subfolder's tree, laid out on its own: how far it reaches each side of its
+ * platform's middle, strip by strip back from its front edge */
+typedef struct {
+    uint32_t id;
+    Mark     m, e;                  /* its things in the scene */
+    float   *l, *r;                 /* per strip; l > r: nothing there */
+    int      n;
+    float    lo, hi;                /* overall */
+    float    area;
+    int      rank;                  /* its place in name order */
+    /* where it went */
+    int      row, dir;              /* the street's strip; dir 2: placed */
+    int      side;                  /* -1 left, +1 right, 0 the end of the road */
+    float    x;
+} Sub;
+
+static void sub_shape(const Scene *s, Sub *k)
+{
+    int cap = 64;
+    k->l = malloc(cap * sizeof *k->l); k->r = malloc(cap * sizeof *k->r);
+    k->n = 0; k->lo = 1e30f; k->hi = -1e30f;
+    for (int pass = 0; pass < 2; pass++) {
+        uint32_t a = pass ? k->m.lines : k->m.boxes, b = pass ? k->e.lines : k->e.boxes;
+        for (uint32_t q = a; q < b; q += pass ? 2 : 1) {
+            float x0, x1, z0, z1;
+            if (pass) {
+                Vec3 p = s->lines[q], v = s->lines[q + 1];
+                x0 = fminf(p.x, v.x) - 0.2f; x1 = fmaxf(p.x, v.x) + 0.2f; z0 = fminf(p.z, v.z); z1 = fmaxf(p.z, v.z);
+            } else {
+                const Box *bx = &s->boxes[q];
+                if (bx->y > 0.01f) continue;
+                x0 = bx->x - bx->w / 2; x1 = bx->x + bx->w / 2; z0 = bx->z - bx->d / 2; z1 = bx->z + bx->d / 2;
+            }
+            int r0 = (int)floorf(-z1 / OB), r1 = (int)floorf(-z0 / OB - 1e-4f);
+            if (r0 < 0) r0 = 0;
+            if (r1 < r0) r1 = r0;
+            if (r1 >= cap) {
+                while (cap <= r1) cap *= 2;
+                k->l = realloc(k->l, cap * sizeof *k->l); k->r = realloc(k->r, cap * sizeof *k->r);
+            }
+            for (; k->n <= r1; k->n++) { k->l[k->n] = 1e30f; k->r[k->n] = -1e30f; }
+            for (int r = r0; r <= r1; r++) {
+                if (x0 < k->l[r]) k->l[r] = x0;
+                if (x1 > k->r[r]) k->r[r] = x1;
+            }
+            if (x0 < k->lo) k->lo = x0;
+            if (x1 > k->hi) k->hi = x1;
+        }
+    }
+    if (!k->n) { k->n = 1; k->l[0] = -0.5f; k->r[0] = 0.5f; k->lo = -0.5f; k->hi = 0.5f; }
+}
+
+/* would k fit with its middle at x, hanging off a street in strip row? */
+static int sub_free(const Occ *o, const Sub *k, int row, float x)
+{
+    for (int j = 0; j < k->n; j++) {
+        if (k->l[j] > k->r[j]) continue;
+        int r = row + SPUR + j;
+        if (r >= o->n) break;
+        const Strip *st = &o->r[r];
+        for (int q = 0; q < st->n; q++)
+            if (st->v[q].x1 > x + k->l[j] - (SIB_GAP - 0.02f) && st->v[q].x0 < x + k->r[j] + (SIB_GAP - 0.02f)) return 0;
+    }
+    for (int r = row + 1; r < row + SPUR && r < o->n; r++) {      /* its spur */
+        const Strip *st = &o->r[r];
+        for (int q = 0; q < st->n; q++) if (st->v[q].x1 > x - 0.4f && st->v[q].x0 < x + 0.4f) return 0;
+    }
+    return 1;
+}
+
+/* the nearest spot out from the road (dir +1 right, -1 left) where k fits */
+static float sub_slide(const Occ *o, const Sub *k, int row, int dir, float wall)
+{
+    float x = dir > 0 ? wall - k->lo : wall - k->hi;
+    for (int it = 0, moved = 1; moved && it < 400; it++) {
+        moved = 0;
+        for (int j = 0; j < k->n; j++) {
+            if (k->l[j] > k->r[j]) continue;
+            int r = row + SPUR + j;
+            if (r >= o->n) break;
+            const Strip *st = &o->r[r];
+            for (int q = 0; q < st->n; q++)
+                if (st->v[q].x1 > x + k->l[j] - SIB_GAP && st->v[q].x0 < x + k->r[j] + SIB_GAP) {
+                    x = dir > 0 ? st->v[q].x1 + SIB_GAP - k->l[j] : st->v[q].x0 - SIB_GAP - k->r[j];
+                    moved = 1;
+                }
+        }
+        for (int r = row + 1; r < row + SPUR && r < o->n; r++) {
+            const Strip *st = &o->r[r];
+            for (int q = 0; q < st->n; q++)
+                if (st->v[q].x1 > x - 0.4f && st->v[q].x0 < x + 0.4f) {
+                    x = dir > 0 ? st->v[q].x1 + 0.4f : st->v[q].x0 - 0.4f;
+                    moved = 1;
+                }
+        }
+    }
+    return x;
+}
+
+/* is the street in strip row clear from the road at xt out to x? (streets it
+ * would join or run along don't count) */
+static int street_free(const Occ *o, int row, float xt, float x)
+{
+    if (row >= o->n) return 1;
+    float a = fminf(xt, x), b = fmaxf(xt, x);
+    const Strip *st = &o->r[row];
+    for (int q = 0; q < st->n; q++)
+        if (!st->v[q].street && st->v[q].x1 > a && st->v[q].x0 < b) return 0;
+    return 1;
+}
+
+typedef struct { int row, dir; float reach; } Street;
+
+static void occ_put(Occ *o, const Sub *u, float xt)  /* what it takes up, with its street and spur */
+{
+    for (int j = 0; j < u->n; j++)
+        if (u->l[j] <= u->r[j])
+            occ_add(o, u->row + SPUR + j - ZGAP, u->row + SPUR + j + ZGAP, u->x + u->l[j], u->x + u->r[j], 0);
+    if (u->side) {
+        occ_add(o, u->row - 1, u->row + 1, fminf(xt, u->x), fmaxf(xt, u->x), 1);
+        occ_add(o, u->row + 1, u->row + SPUR, u->x - 0.2f, u->x + 0.2f, 0);
+    }
+}
+
+int (*layout_spot_get)(uint32_t id, float *ox, float *oz);
+int layout_spots_moved;
+
+static void move_span(Tree *t, Scene *s, Mark m, Mark e, float dx, float dz, int show_hidden);
+static float place_children(Tree *t, Scene *s, uint32_t i, float mid, int show_hidden);
+
+static float place_children(Tree *t, Scene *s, uint32_t i, float mid, int show_hidden)
+{
+    (void)mid;
+    Node *n = &t->n[i];
+    float top = n->z - n->d / 2, deepest = top;
+    if (n->collapsed) return deepest;
+    int nk = 0;
+    for (uint32_t c = n->first; c != NONE; c = t->n[c].next)
+        if (t->n[c].kind == K_DIR && shown(&t->n[c], show_hidden)) nk++;
+    if (!nk) return deepest;
+    Sub *sub = calloc((size_t)nk, sizeof *sub);
+    int q = 0;
+    for (uint32_t c = n->first; c != NONE; c = t->n[c].next) {    /* each one's own tree, at the origin */
+        Node *kn = &t->n[c];
+        if (kn->kind != K_DIR || !shown(kn, show_hidden)) continue;
+        Sub *k = &sub[q];
+        k->id = c; k->rank = q; q++;
+        k->m = mark_of(s);
+        place_self(t, s, c, 0, -kn->d / 2, show_hidden);
+        if (!kn->collapsed) place_children(t, s, c, -kn->d - LEVEL_GAP / 2, show_hidden);
+        k->e = mark_of(s);
+        sub_shape(s, k);
+        k->area = (k->hi - k->lo) * (k->n * OB);
+    }
+    float xt = n->x, totarea = 0;
+    for (int k = 0; k < nk; k++) totarea += sub[k].area;
+    float scale = sqrtf(totarea) + 1;
+    Occ occ = {0};
+    Street *st = malloc(sizeof *st * (size_t)(nk + 1));
+    int nst = 0;
+    float bx0, bx1;
+    int *cand = malloc(sizeof *cand * (size_t)(nk + 4));
+
+    /* where each stood last time: kept, if every one of them still fits there
+     * and they still read as addresses */
+    int keep = 1;
+    {
+        int cur_row = -1, cur_side = 0, road_end = 0, right_open = 1;
+        float cur_x = 0;
+        for (int k = 0; k < nk && keep; k++) {
+            Sub *u = &sub[k];
+            Node *kn = &t->n[u->id];
+            if (!kn->has_spot && layout_spot_get && layout_spot_get(u->id, &kn->ox, &kn->oz)) kn->has_spot = 1;
+            if (!kn->has_spot) { keep = 0; break; }
+            int row = (int)lroundf(-kn->oz / OB) - SPUR;
+            float x = xt + kn->ox;
+            int dir = fabsf(kn->ox) < 0.01f ? 0 : kn->ox > 0 ? 1 : -1;
+            int ok = row >= SPUR;
+            if (ok && dir == 0) ok = k == nk - 1 && row >= road_end && row > cur_row;
+            else if (ok) {
+                if (row == cur_row && dir == cur_side) ok = (x - cur_x) * dir > 0;
+                else if (row == cur_row) ok = cur_side < 0 && dir > 0 && right_open;
+                else ok = row > cur_row;
+                if (ok) ok = dir > 0 ? x + u->lo >= xt + TRUNK_GAP / 2 - 0.02f : x + u->hi <= xt - TRUNK_GAP / 2 + 0.02f;
+                if (ok) ok = street_free(&occ, row, xt, x);
+            }
+            if (ok) ok = sub_free(&occ, u, row, x);
+            if (!ok) { keep = 0; break; }
+            if (row != cur_row) right_open = 1;
+            if (row == cur_row && dir > 0) right_open = 0;
+            u->row = row; u->x = x; u->side = dir;
+            occ_put(&occ, u, xt);
+            if (dir && row > road_end) road_end = row;
+            if (!dir && row + SPUR > road_end) road_end = row + SPUR;
+            cur_row = row; cur_side = dir; cur_x = x;
+        }
+    }
+
+    /* otherwise planned afresh: streets of about a given length, walked in name
+     * order, each new one where it can leave the road soonest; every length worth
+     * trying, with and without an end one; the plan with the smallest, squarest
+     * footprint for the least road wins */
+    if (!keep) {
+        float wmax = 0, wsum = 0;
+        for (int k = 0; k < nk; k++) {
+            float w = sub[k].hi - sub[k].lo + SIB_GAP;
+            wsum += w;
+            if (w > wmax) wmax = w;
+        }
+        int ntry = 0;
+        float tries[40];
+        for (float L = wmax; ntry < 38; L *= 1.25f) { tries[ntry++] = L; if (L > wsum) break; }
+        float best_cost = 1e30f, best_L = wmax;
+        int best_end = 0;
+        for (int pass = 0; pass < 2; pass++) {
+            for (int tr = 0; tr < (pass ? 1 : ntry * 2); tr++) {
+                float L = pass ? best_L : tries[tr / 2];
+                int use_end = pass ? best_end : tr & 1;
+                if (use_end && nk < 2) continue;
+                occ_free(&occ); memset(&occ, 0, sizeof occ);
+                int cur_row = -1, cur_side = 0, road_end = 0, bz0 = 0, ok = 1;
+                float run = 0, x0 = n->x - n->w / 2, x1 = n->x + n->w / 2, road = 0, cur_x = 0;
+                for (int k = 0; k < nk && ok; k++) {
+                    Sub *u = &sub[k];
+                    float w = u->hi - u->lo + SIB_GAP;
+                    int row = -1, dir = 0;
+                    float x = 0;
+                    if (use_end && k == nk - 1) {       /* the end of the road */
+                        int r = road_end > SPUR ? road_end : SPUR;
+                        if (r <= cur_row) r = cur_row + 1;
+                        while (!sub_free(&occ, u, r, xt)) r++;
+                        row = r; dir = 0; x = xt;
+                    } else if (cur_row >= 0 && run + w <= L + 0.01f) {   /* on along this street */
+                        float xx = sub_slide(&occ, u, cur_row, cur_side, cur_x);
+                        if (street_free(&occ, cur_row, xt, xx)) { row = cur_row; dir = cur_side; x = xx; }
+                    }
+                    if (row < 0 && cur_side < 0 && cur_row >= 0) {         /* across */
+                        float xx = sub_slide(&occ, u, cur_row, +1, xt + TRUNK_GAP / 2);
+                        if (street_free(&occ, cur_row, xt, xx)) { row = cur_row; dir = +1; x = xx; run = 0; }
+                    }
+                    if (row < 0) {                       /* a new street, on the left, as soon as it fits */
+                        int nc = 0;
+                        if (cur_row < SPUR) cand[nc++] = SPUR;
+                        for (int k2 = 0; k2 < k; k2++) {
+                            int r = sub[k2].row + SPUR + sub[k2].n + ZGAP;
+                            if (r > cur_row) cand[nc++] = r;
+                        }
+                        int bestr = 1 << 30;
+                        float bxx = 0;
+                        for (int c = 0; c < nc; c++) {
+                            if (cand[c] < SPUR || cand[c] <= cur_row || cand[c] >= bestr) continue;
+                            float xx = sub_slide(&occ, u, cand[c], -1, xt - TRUNK_GAP / 2);
+                            if (street_free(&occ, cand[c], xt, xx)) { bestr = cand[c]; bxx = xx; }
+                        }
+                        if (bestr == 1 << 30) { ok = 0; break; }
+                        row = bestr; dir = -1; x = bxx; run = 0;
+                    }
+                    if (row == cur_row && dir == cur_side) run += w; else run = w;
+                    u->row = row; u->x = x; u->side = dir;
+                    occ_put(&occ, u, xt);
+                    if (dir) road += row > road_end ? (row - road_end) * OB : 0;
+                    if (dir && row > road_end) road_end = row;
+                    if (!dir) { road += (row + SPUR - road_end) * OB; road_end = row + SPUR; }
+                    cur_row = row; cur_side = dir; cur_x = x;
+                    if (x + u->lo < x0) x0 = x + u->lo;
+                    if (x + u->hi > x1) x1 = x + u->hi;
+                    if (row + SPUR + u->n > bz0) bz0 = row + SPUR + u->n;
+                }
+                if (!ok) continue;
+                /* the streets' length */
+                for (int k = 0; k < nk; k++) {
+                    float far = 0;
+                    if (!sub[k].side) continue;
+                    for (int k2 = 0; k2 < nk; k2++)
+                        if (sub[k2].row == sub[k].row && sub[k2].side == sub[k].side && fabsf(sub[k2].x - xt) > far) far = fabsf(sub[k2].x - xt);
+                    if (fabsf(sub[k].x - xt) >= far) road += far;
+                }
+                float W = 2 * fmaxf(xt - x0, x1 - xt), D = (bz0 * OB) + n->d;
+                float ratio = W > D ? W / D : D / W;
+                float cost = W * D * (1 + 0.3f * (ratio - 1)) + scale * road;
+                if (!pass && cost < best_cost) { best_cost = cost; best_L = L; best_end = use_end; }
+            }
+        }
+    }
+
+    /* the streets, the footprint, and everything to its place */
+    bx0 = n->x - n->w / 2; bx1 = n->x + n->w / 2;
+    for (int k = 0; k < nk; k++) {
+        Sub *u = &sub[k];
+        Node *kn = &t->n[u->id];
+        if (u->x + u->lo < bx0) bx0 = u->x + u->lo;
+        if (u->x + u->hi > bx1) bx1 = u->x + u->hi;
+        if (u->side) {
+            int a;
+            for (a = 0; a < nst; a++) if (st[a].row == u->row && st[a].dir == u->side) break;
+            if (a == nst) st[nst++] = (Street){u->row, u->side, 0};
+            if (fabsf(u->x - xt) > st[a].reach) st[a].reach = fabsf(u->x - xt);
+        }
+        float ox = u->x - xt, oz = -(u->row + SPUR) * OB;
+        if (!kn->has_spot || fabsf(kn->ox - ox) > 0.01f || fabsf(kn->oz - oz) > 0.01f) layout_spots_moved = 1;
+        kn->has_spot = 1; kn->ox = ox; kn->oz = oz;
+        float front = top - (u->row + SPUR) * OB;
+        move_span(t, s, u->m, u->e, u->x, front, show_hidden);
+        if (front - u->n * OB < deepest) deepest = front - u->n * OB;
+    }
+
+    /* the roads: streets, spurs, and the road itself in a stretch between each
+     * junction so it meets them; it ends at its last street (or end one) */
+    int *rows = malloc(sizeof *rows * (size_t)(nst + 2));
+    int nrw = 0;
+    for (int a = 0; a < nst; a++) {
+        float zs = top - st[a].row * OB;
+        add_line(s, xt, zs, xt + st[a].dir * st[a].reach, zs);
+        rows[nrw++] = st[a].row;
+    }
+    for (int k = 0; k < nk; k++) {
+        Sub *u = &sub[k];
+        float front = top - (u->row + SPUR) * OB;
+        if (!u->side) rows[nrw++] = u->row + SPUR;   /* the end one: the road runs right up to it */
+        else add_line(s, u->x, top - u->row * OB, u->x, front);
+    }
+    for (int a = 1; a < nrw; a++) for (int b = a; b > 0 && rows[b] < rows[b - 1]; b--) { int x = rows[b]; rows[b] = rows[b - 1]; rows[b - 1] = x; }
+    int at = 0;
+    for (int a = 0; a < nrw; a++) if (rows[a] > at) { add_line(s, xt, top - at * OB, xt, top - rows[a] * OB); at = rows[a]; }
+    /* how wide it all is, for framing it */
+    n->span = 2 * fmaxf(xt - bx0, bx1 - xt);
+    for (int k = 0; k < nk; k++) { free(sub[k].l); free(sub[k].r); }
+    free(rows); free(cand); free(st); free(sub); occ_free(&occ);
+    return deepest;
+}
+
+static void move_span(Tree *t, Scene *s, Mark m, Mark e, float dx, float dz, int show_hidden)
+{
+    for (uint32_t k = m.boxes; k < e.boxes; k++) { s->boxes[k].x += dx; s->boxes[k].z += dz; }
+    for (uint32_t k = m.lines; k < e.lines; k++) { s->lines[k].x += dx; s->lines[k].z += dz; }
+    for (uint32_t k = m.groups; k < e.groups; k++) { s->groups[k].x += dx; s->groups[k].z += dz; }
+    for (uint32_t k = m.dirs; k < e.dirs; k++) {
+        uint32_t d = s->dirs[k];
+        for (uint32_t c = d; c != NONE; c = c == d ? t->n[d].first : t->n[c].next) {
+            Node *nn = &t->n[c];
+            if (c != d && (nn->kind == K_DIR || !shown(nn, show_hidden))) continue;
+            nn->x += dx; nn->z += dz;
+        }
+    }
+}
+
+/* ---- the drives ------------------------------------------------------------------- */
+
+#define ISLAND_GAP 16.0f    /* between islands */
+#define PART_GAP   5.0f     /* between the trees of one drive's partitions */
+#define BASE_W     3.4f     /* a base that isn't mounted */
+#define GROUND_Y  -0.5f     /* islands rise a little out of the grid */
 
 static void extent(const Scene *s, Mark m, float *lo, float *hi)
 {
@@ -561,7 +893,6 @@ static const float ARM_F[4][2] = {{0, -1}, {1, 0}, {0, 1}, {-1, 0}};
 static const float ARM_R[4][2] = {{1, 0}, {0, 1}, {-1, 0}, {0, -1}};
 static const float ARM_YAW[4] = {0, -1.5707963f, 3.14159265f, 1.5707963f};
 #define HUB_R   9.0f      /* the least room between the computer and an arm */
-#define ARM_GAP 6.0f      /* between an arm and the side of its neighbour */
 
 static int arm_of(int k)    /* the start folder's drive ahead; then right, left, behind, round again */
 {
@@ -596,6 +927,68 @@ static void turn_arm(Tree *t, Scene *s, Mark m, Mark e, int a, int show_hidden)
         }
     }
 }
+
+/* footprints on the ground, for keeping arms apart */
+typedef struct { float x0, z0, x1, z1; } Rect;
+#define KEEP_CLEAR 3.0f
+
+static void gather_rects(const Scene *s, Mark m, Mark e, Rect **r, uint32_t *n, uint32_t *cap)
+{
+    for (uint32_t k = m.boxes; k < e.boxes; k++) {
+        const Box *b = &s->boxes[k];
+        if (b->y > 0.01f) continue;                     /* what stands on a platform is inside it */
+        grow((void **)r, cap, *n + 1, sizeof **r);
+        (*r)[(*n)++] = (Rect){b->x - b->w / 2, b->z - b->d / 2, b->x + b->w / 2, b->z + b->d / 2};
+    }
+    for (uint32_t k = m.lines; k + 1 < e.lines; k += 2) {
+        Vec3 p = s->lines[k], q = s->lines[k + 1];
+        grow((void **)r, cap, *n + 1, sizeof **r);
+        (*r)[(*n)++] = (Rect){fminf(p.x, q.x) - 0.3f, fminf(p.z, q.z) - 0.3f, fmaxf(p.x, q.x) + 0.3f, fmaxf(p.z, q.z) + 0.3f};
+    }
+}
+
+typedef struct { float lo, hi; } Span;
+static int cmp_span(const void *a, const void *b)
+{
+    float x = ((const Span *)a)->lo, y = ((const Span *)b)->lo;
+    return x < y ? -1 : x > y;
+}
+
+/* the least distance d >= from to move the rects `mine` along (fx, fz) so none
+ * comes within KEEP_CLEAR of any of `there` */
+static float slide_in(const Rect *there, uint32_t nthere, const Rect *mine, uint32_t nmine, float fx, float fz, float from)
+{
+    int along_x = fx != 0;
+    float sgn = along_x ? fx : fz;
+    static Span *sp;
+    static uint32_t nsp, cap;
+    nsp = 0;
+    for (uint32_t i = 0; i < nmine; i++) {
+        const Rect *r = &mine[i];
+        float rl0 = along_x ? r->z0 : r->x0, rl1 = along_x ? r->z1 : r->x1;     /* across */
+        float ra0 = along_x ? r->x0 : r->z0, ra1 = along_x ? r->x1 : r->z1;     /* along */
+        for (uint32_t j = 0; j < nthere; j++) {
+            const Rect *q = &there[j];
+            float ql0 = along_x ? q->z0 : q->x0, ql1 = along_x ? q->z1 : q->x1;
+            if (rl1 + KEEP_CLEAR <= ql0 || ql1 + KEEP_CLEAR <= rl0) continue;  /* side by side: never meet */
+            float qa0 = along_x ? q->x0 : q->z0, qa1 = along_x ? q->x1 : q->z1;
+            /* moved by d*sgn along: overlap while ra0 + d*sgn < qa1 + K and ra1 + d*sgn > qa0 - K */
+            float lo = (qa0 - KEEP_CLEAR - ra1), hi = (qa1 + KEEP_CLEAR - ra0);
+            if (sgn < 0) { float t = -hi; hi = -lo; lo = t; }
+            if (hi <= from) continue;
+            grow((void **)&sp, &cap, nsp + 1, sizeof *sp);
+            sp[nsp++] = (Span){lo, hi};
+        }
+    }
+    qsort(sp, nsp, sizeof *sp, cmp_span);
+    float d = from;
+    for (uint32_t k = 0; k < nsp; k++) {
+        if (sp[k].lo >= d) break;                       /* a gap: room here */
+        if (sp[k].hi > d) d = sp[k].hi;
+    }
+    return d;
+}
+
 
 /* the computer the drives belong to, at the hub, facing the way you came in */
 static void add_computer(Scene *s, float x, float z)
@@ -710,28 +1103,36 @@ void layout_build(Tree *t, Scene *s, int show_hidden, Island *isl, int nisl)
         extent(s, beg[a], &m->lo, &m->hi);
         m->front = cz;
     }
-    /* how far out each arm stands: clear of the sides of the ones either side */
-    for (int a = 0; a < 4; a++) {
+    /* how far out each arm stands: the start folder's as close as it can be; then
+     * each of the others slides in along its way out until its platforms and roads
+     * all but touch what's already there. Shapes, not boxes round them: an arm
+     * that's narrow by the hub tucks in under one that's wide further out */
+    s->hubx = 0; s->hubz = s->arm[0].front + HUB_R;
+    static Rect *placed;
+    static uint32_t nplaced, cap_placed;
+    nplaced = 0;
+    static const int order[4] = {0, 1, 3, 2};
+    for (int o = 0; o < 4; o++) {
+        int a = order[o];
         Arm *m = &s->arm[a];
         if (!m->used) continue;
-        const Arm *rn = &s->arm[(a + 1) % 4], *ln = &s->arm[(a + 3) % 4];
-        m->D = HUB_R;
-        if (ln->used && ln->hi + ARM_GAP > m->D) m->D = ln->hi + ARM_GAP;    /* its right side reaches over here */
-        if (rn->used && -rn->lo + ARM_GAP > m->D) m->D = -rn->lo + ARM_GAP;
-    }
-    /* the start folder stays where it is; the hub in front of it, the rest round that */
-    s->hubx = 0; s->hubz = s->arm[0].front + s->arm[0].D;
-    for (int a = 0; a < 4; a++) {
-        Arm *m = &s->arm[a];
         m->fx = ARM_F[a][0]; m->fz = ARM_F[a][1]; m->rx = ARM_R[a][0]; m->rz = ARM_R[a][1]; m->yaw = ARM_YAW[a];
-        m->ox = s->hubx + (m->D + m->front) * m->fx;
-        m->oz = s->hubz + (m->D + m->front) * m->fz;
-    }
-    for (int a = 0; a < 4; a++) {
-        if (!s->arm[a].used) continue;
+        m->ox = s->hubx + m->front * m->fx;             /* as if right up against the hub */
+        m->oz = s->hubz + m->front * m->fz;
         turn_arm(t, s, beg[a], end[a], a, show_hidden);
+        uint32_t first = nplaced;
+        gather_rects(s, beg[a], end[a], &placed, &nplaced, &cap_placed);
+        float D = HUB_R;
+        if (o > 0) D = slide_in(placed, first, placed + first, nplaced - first, m->fx, m->fz, HUB_R);
+        m->D = D;
+        float dx = D * m->fx, dz = D * m->fz;
+        move_span(t, s, beg[a], end[a], dx, dz, show_hidden);
+        m->ox += dx; m->oz += dz;
+        for (uint32_t k = first; k < nplaced; k++) {
+            placed[k].x0 += dx; placed[k].x1 += dx; placed[k].z0 += dz; placed[k].z1 += dz;
+        }
         float wx, wz;                                   /* the road out from the hub */
-        arm_world(s, a, 0, s->arm[a].front, &wx, &wz);
+        arm_world(s, a, 0, m->front, &wx, &wz);
         add_line(s, s->hubx, s->hubz, wx, wz);
     }
     add_computer(s, s->hubx, s->hubz);

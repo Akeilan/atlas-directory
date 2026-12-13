@@ -6,12 +6,17 @@ you across a neon grid. Blocks stay low so their names stay readable, and size i
 shown on a curve, not to scale: every 1000× more data adds about one block width,
 so a huge file doesn't swallow its neighbours.
 
-Opening a folder puts its subfolders right behind it, at the end of a short road
-running straight back from it; its neighbours move aside to make room for them,
-so every folder's family stays together. A folder with many subfolders doesn't
-make one long row: they wrap into a block of even rows behind it, like a city
-block, the road running up an aisle in the middle and a cross street in front of
-each row. Inspired by the 3D file browsers of the 1990s (SGI's FSN,
+Opening a folder puts its subfolders behind it, along a road running straight
+back from it, so every folder's family stays together. The road reads like
+addresses: going down it, the names come in order, and where a street branches
+off, the street is walked to its end before the road goes on (on each street the
+nearest one first; where two leave together, the left one first; the last may
+sit at the end of the road, a cul-de-sac). How long the streets run is planned
+for the smallest, squarest footprint for the least road; nothing is resized.
+Where folders stand is remembered (in ~/.local/state/filescape/places), so the
+map is the same each time it opens; a folder's subfolders are only planned
+again when they no longer read in order or no longer fit, such as when a new
+folder appears among them or one grows. Inspired by the 3D file browsers of the 1990s (SGI's FSN,
 fsv); new code, original look.
 
 ```bash
