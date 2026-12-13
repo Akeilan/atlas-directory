@@ -40,6 +40,7 @@ install-save-dialog: install
 	mkdir -p $(dir $(PORTAL_CONF))
 	{ cat /usr/share/xdg-desktop-portal/x-cinnamon-portals.conf; \
 	  echo 'org.freedesktop.impl.portal.FileChooser=filescape;gtk;'; } > $(PORTAL_CONF)
+	cp $(PORTAL_CONF) $(PORTALS)/    # with the folder set, the portal reads its settings from there
 	systemctl --user restart xdg-desktop-portal
 uninstall-save-dialog:
 	rm -f $(PORTAL_CONF) $(DROPIN) $(HOME)/.local/libexec/filescape-portal \
