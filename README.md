@@ -6,13 +6,12 @@ you across a neon grid. Blocks stay low so their names stay readable, and size i
 shown on a curve, not to scale: every 1000× more data adds about one block width,
 so a huge file doesn't swallow its neighbours.
 
-Opening a folder never pushes the others aside: its subfolders appear in a row
-behind everything already laid out, at the end of a road running straight back
-from it. The last folder you opened is always the furthest back. A folder with
-many subfolders doesn't make one long row: they wrap into a block of even rows
-behind it, like a city block, the road running up an aisle in the middle and a
-cross street in front of each row. Open one of those and its own row goes right
-behind its row, the rows further back making way. Inspired by the 3D file browsers of the 1990s (SGI's FSN,
+Opening a folder puts its subfolders right behind it, at the end of a short road
+running straight back from it; its neighbours move aside to make room for them,
+so every folder's family stays together. A folder with many subfolders doesn't
+make one long row: they wrap into a block of even rows behind it, like a city
+block, the road running up an aisle in the middle and a cross street in front of
+each row. Inspired by the 3D file browsers of the 1990s (SGI's FSN,
 fsv); new code, original look.
 
 ```bash

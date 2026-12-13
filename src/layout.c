@@ -205,7 +205,7 @@ static int fill_rows(Tree *t, const uint32_t *kid, int n, float W, int *brk)
     float row = 0;
     brk[nr++] = 0;
     for (int k = 0; k < n; k++) {
-        float w = t->n[kid[k]].w, add = row > 0 ? SIB_GAP + w : w;
+        float w = t->n[kid[k]].w, add = row > 0 ? SIB_GAP + w : w;   /* by their own size: opening one never re-wraps */
         if (row > 0 && row + add > W + 0.01f) { brk[nr++] = k; row = w; }
         else row += add;
     }
@@ -260,7 +260,7 @@ static void measure(Tree *t, uint32_t i, int show_hidden)
         for (int r = 0; r < nr; r++) {
             int a = brk[r], b = r + 1 < nr ? brk[r + 1] : nk;
             float w = SIB_GAP * (b - a - 1) + (nr > 1 ? TRUNK_GAP + SIB_GAP : 0);
-            for (int k = a; k < b; k++) w += t->n[kid[k]].w;
+            for (int k = a; k < b; k++) w += t->n[kid[k]].span;
             if (w > widest) widest = w;
         }
         free(kid); free(brk);
@@ -329,32 +329,34 @@ static float place_children(Tree *t, Scene *s, uint32_t i, float mid, int show_h
     int nr = break_rows(t, i, show_hidden, &kid, &brk, &nk);
     if (!nr) { free(kid); free(brk); return deepest; }
 
+    /* each subfolder takes a slot as wide as everything open under it (its
+     * span), so what's open behind one never runs into its neighbours' */
     float rmid = mid, last_mid = mid;
     for (int r = 0; r < nr; r++) {
         int a = brk[r], b = r + 1 < nr ? brk[r + 1] : nk;
         float front = rmid - LEVEL_GAP / 2, rowd = 0, lo = n->x, hi = n->x;
-        /* where each one stands across: one row as it always was; in a block,
-         * the row split either side of the aisle, about evenly by width */
+        /* where each one stands across: one row centred on the folder; in a
+         * block, the row split either side of the aisle, about evenly */
         float xs[b - a > 0 ? b - a : 1];
         if (nr == 1) {
             float total = SIB_GAP * (b - a - 1);
-            for (int k = a; k < b; k++) total += t->n[kid[k]].w;
+            for (int k = a; k < b; k++) total += t->n[kid[k]].span;
             float cx = n->x - total / 2;
-            for (int k = a; k < b; k++) { xs[k - a] = cx + t->n[kid[k]].w / 2; cx += t->n[kid[k]].w + SIB_GAP; }
+            for (int k = a; k < b; k++) { xs[k - a] = cx + t->n[kid[k]].span / 2; cx += t->n[kid[k]].span + SIB_GAP; }
         } else {
             float sum = SIB_GAP * (b - a - 1), run = 0;
-            for (int k = a; k < b; k++) sum += t->n[kid[k]].w;
+            for (int k = a; k < b; k++) sum += t->n[kid[k]].span;
             int split = a;                           /* the first on the right */
             while (split < b) {
-                float w = t->n[kid[split]].w;
+                float w = t->n[kid[split]].span;
                 if (run + w / 2 > sum / 2) break;
                 run += w + SIB_GAP; split++;
             }
             if (split == a && b - a > 1) split = a + 1;   /* at least one on the left */
             float cx = n->x - TRUNK_GAP / 2;
-            for (int k = split - 1; k >= a; k--) { xs[k - a] = cx - t->n[kid[k]].w / 2; cx -= t->n[kid[k]].w + SIB_GAP; }
+            for (int k = split - 1; k >= a; k--) { xs[k - a] = cx - t->n[kid[k]].span / 2; cx -= t->n[kid[k]].span + SIB_GAP; }
             cx = n->x + TRUNK_GAP / 2;
-            for (int k = split; k < b; k++) { xs[k - a] = cx + t->n[kid[k]].w / 2; cx += t->n[kid[k]].w + SIB_GAP; }
+            for (int k = split; k < b; k++) { xs[k - a] = cx + t->n[kid[k]].span / 2; cx += t->n[kid[k]].span + SIB_GAP; }
         }
         for (int k = a; k < b; k++) {
             uint32_t c = kid[k];
@@ -369,54 +371,20 @@ static float place_children(Tree *t, Scene *s, uint32_t i, float mid, int show_h
         }
         add_line(s, lo, rmid, hi, rmid);            /* the cross street */
         last_mid = rmid;
+        /* the open ones: each one's own subfolders right behind it, side by
+         * side in their slots; the next row goes behind the deepest of them */
         float back = front - rowd;
-        if (nr > 1) {
-            /* in a block, an open one's own row goes right behind its row (the
-             * rows behind make way), in the order they were opened, so its road
-             * crosses nobody else's folders */
-            uint32_t open[64];
-            int no = 0;
-            for (int k = a; k < b; k++) {
-                Node *kn = &t->n[kid[k]];
-                if (kn->collapsed || no == 64) continue;
-                int j = no++;
-                while (j > 0 && t->n[open[j - 1]].opened > kn->opened) { open[j] = open[j - 1]; j--; }
-                open[j] = kid[k];
-            }
-            for (int k = 0; k < no; k++) {
-                float d = place_children(t, s, open[k], back - LEVEL_GAP / 2, show_hidden);
-                if (d < back) back = d;
-            }
-            if (back < deepest) deepest = back;
+        for (int k = a; k < b; k++) {
+            if (t->n[kid[k]].collapsed) continue;
+            float d = place_children(t, s, kid[k], front - rowd - LEVEL_GAP / 2, show_hidden);
+            if (d < back) back = d;
         }
+        if (back < deepest) deepest = back;
         rmid = back - LEVEL_GAP / 2;
     }
     /* the road: straight back from the folder to the last cross street */
     add_line(s, n->x, n->z - n->d / 2, n->x, last_mid);
     free(kid); free(brk);
-    if (nr > 1) return deepest;                  /* a block: done row by row above */
-
-    /* open subfolders: each one's row goes further back, down its own road,
-     * in the order they were opened, so opening one never moves the others */
-    uint32_t open[256], nopen = 0;
-    for (uint32_t c = n->first; c != NONE; c = t->n[c].next) {
-        Node *kn = &t->n[c];
-        if (kn->kind != K_DIR || !shown(kn, show_hidden) || kn->collapsed) continue;
-        if (nopen == 256) {                       /* lots open at once: flush in turn */
-            for (uint32_t k = 0; k < nopen; k++) {
-                float d = place_children(t, s, open[k], deepest - LEVEL_GAP / 2, show_hidden);
-                if (d < deepest) deepest = d;
-            }
-            nopen = 0;
-        }
-        uint32_t k = nopen++;                     /* insertion sort by opening order */
-        while (k > 0 && t->n[open[k - 1]].opened > kn->opened) { open[k] = open[k - 1]; k--; }
-        open[k] = c;
-    }
-    for (uint32_t k = 0; k < nopen; k++) {
-        float d = place_children(t, s, open[k], deepest - LEVEL_GAP / 2, show_hidden);
-        if (d < deepest) deepest = d;
-    }
     return deepest;
 }
 
