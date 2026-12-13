@@ -109,7 +109,7 @@ box holding where you are, marked: type over it, or press End to add to it.
 Tab finishes a name as far as it's certain. Enter flies there: a folder opens,
 a file is picked out with its details. A folder that isn't on this map (the
 map starts at your start folder) opens in a new window. An address such as
-sftp://me@host or \\\\server\\share connects, as Connect to a server does.
+`sftp://me@host` or `\\server\share` connects, as Connect to a server does.
 
 **New files:** right-click the ground (or a folder) for **New file here…**
 (or **New file inside…**) and pick **Empty file** or one of the files in your
