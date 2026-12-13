@@ -103,6 +103,13 @@ up the map. The eject mark disconnects. There's no Trash on the network, so
 Delete there offers Delete for good, and says so before it does. Copies to or
 from the network travel down the beam and along the roads. F shows the sky too.
 
+**Links:** right-click → **Make link** puts a link beside it, "Link to X"
+(several at once: Make links). Hold **Ctrl+Shift** while you drop something
+on a folder to make a link there instead of moving it (named as it is, while
+that's free). Links point to the full path. Opening a link to a folder flies
+to that folder; the list says link, link to a folder, or broken link.
+Ctrl+Z takes new links back.
+
 **Properties:** the card on the right is the properties. Besides size, dates
 (Modified, Created, Opened), owner and where it is, it shows **Opens with**
 (the program its kind opens in) and **Free space** on its drive. Two rows can

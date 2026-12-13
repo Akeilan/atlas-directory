@@ -20,7 +20,7 @@ static SayFn say;
 
 /* ---- undo -------------------------------------------------------------------- */
 
-enum { U_MOVE, U_TRASH, U_RENAME, U_NEWDIR, U_XFER, U_RESTORE, U_NEWFILE };
+enum { U_MOVE, U_TRASH, U_RENAME, U_NEWDIR, U_XFER, U_RESTORE, U_NEWFILE, U_NEWLINK };
 
 typedef struct {
     int kind, n;
@@ -373,6 +373,43 @@ uint32_t ops_new_file(uint32_t parent, const char *tmpl, const char *base)
     return i;
 }
 
+/* links (symbolic, to each one's full path) to ids, made in dir: beside the thing
+ * itself "Link to X"; elsewhere X's own name while that's free. How many made. */
+int ops_make_links(const uint32_t *ids, int n, uint32_t dir)
+{
+    char where[PATH_MAX], src[PATH_MAX], path[PATH_MAX], name[NAME_MAX + 1];
+    if (dir == NONE || tree_path(T, dir, where, sizeof where)) return 0;
+    uint32_t made[n > 0 ? n : 1];
+    int nm = 0, bad = 0, err = 0;
+    for (int k = 0; k < n; k++) {
+        if (tree_path(T, ids[k], src, sizeof src)) continue;
+        const char *b = base_of(src);
+        int beside = T->n[ids[k]].parent == dir;
+        int ok = 0;
+        for (int c = beside ? 1 : 0; c < 1000 && !ok; c++) {
+            if (c == 0) snprintf(name, sizeof name, "%s", b);
+            else if (c == 1) snprintf(name, sizeof name, "Link to %.240s", b);
+            else snprintf(name, sizeof name, "Link to %.230s (%d)", b, c);
+            if (join(path, sizeof path, where, name)) break;
+            if (symlink(src, path) == 0) ok = 1;
+            else if (errno != EEXIST) { err = errno; break; }
+        }
+        if (!ok) { bad++; continue; }
+        struct stat st;
+        lstat(path, &st);
+        uint32_t i = tree_add_sorted(T, dir, name, K_LINK, (uint64_t)st.st_size, st.st_mtime, 0);
+        if (i != NONE) made[nm++] = i;
+    }
+    if (nm) {
+        Op *o = push_op(U_NEWLINK, nm);
+        for (int k = 0; k < nm; k++) o->id[k] = made[k];
+    }
+    if (bad) sayf("Couldn't make %d link%s: %s", bad, bad == 1 ? "" : "s", err ? strerror(err) : "no free name");
+    else if (nm == 1) sayf("Made a link: %s   Ctrl+Z: undo", tree_name(T, made[0]));
+    else if (nm) sayf("Made %d links   Ctrl+Z: undo", nm);
+    return nm;
+}
+
 /* ---- background jobs finishing -------------------------------------------------- */
 
 int ops_hush, ops_hushed;               /* hush: a clean finish says nothing (the picture shows it); counted */
@@ -454,6 +491,18 @@ int ops_undo(void)
         tree_remove(T, i);
         say("Removed the new folder");
         changed = 1;
+        break;
+    }
+    case U_NEWLINK: {                          /* only what is still a link */
+        int gone = 0;
+        for (int k = 0; k < o->n; k++) {
+            uint32_t i = o->id[k];
+            struct stat st;
+            if (!tree_alive(T, i) || tree_path(T, i, path, sizeof path) || lstat(path, &st) || !S_ISLNK(st.st_mode)) continue;
+            if (unlink(path) == 0) { tree_remove(T, i); gone++; }
+        }
+        sayf("Removed %d link%s", gone, gone == 1 ? "" : "s");
+        changed = gone > 0;
         break;
     }
     case U_NEWFILE: {
