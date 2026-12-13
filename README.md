@@ -94,7 +94,7 @@ it to Put back (Ctrl+Z puts it back in the Trash) or Delete for good; Empty
 clears the lot. Deleting for good always asks first. Drag things onto the button
 to put them in the Trash. Esc, or the button again, brings the list back.
 
-**Pins:** right-click a folder and choose Pin location to plant a red flag in
+**Pins:** right-click a folder and choose Pin location to plant a red pennant in
 the middle of it, so you can find it again from anywhere on the map. As many as
 you like; Remove the pin takes one away, and they all go when the window closes.
 A pinned folder can't be closed, and neither can a folder with a pinned one
