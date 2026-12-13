@@ -4,6 +4,7 @@
 #include "tree.h"
 
 #define PLATFORM_H 0.35f
+#define LEVEL_GAP 5.0f    /* distance between a platform and its subfolders */
 
 typedef struct {            /* one box, as the graphics card reads it */
     float x, y, z;          /* bottom centre */

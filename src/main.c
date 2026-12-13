@@ -2152,6 +2152,76 @@ static int arc_piece(const float A[3], const float B[3], float H, float u0, floa
     return n;
 }
 
+/* on from the landing: the way along the streets from folder b down to folder g
+ * inside it, as points: off the back of each platform, along the crossbar, up
+ * the spur to the next one, to its middle */
+static int street_path(uint32_t b, uint32_t g, float *P, int max)
+{
+    uint32_t chain[64];
+    int nc = 0, n = 0;
+    if (b == NONE || g == NONE || !tree_alive(&tree, b) || !tree_alive(&tree, g)) return 0;
+    for (uint32_t a = g; a != b; a = tree.n[a].parent) {
+        if (a == NONE || nc == 64) return 0;   /* not inside it */
+        chain[nc++] = a;
+    }
+    if (!nc || max < 2 + 3 * nc) return 0;
+    const Node *p = &tree.n[b];
+    P[n * 3] = p->x; P[n * 3 + 1] = PLATFORM_H; P[n * 3 + 2] = p->z; n++;
+    for (int k = nc - 1; k >= 0; k--) {
+        const Node *c = &tree.n[chain[k]];
+        float mid = c->z + c->d / 2 + LEVEL_GAP / 2;   /* the crossbar of p's road */
+        float pts[3][2] = {{p->x, mid}, {c->x, mid}, {c->x, c->z}};
+        for (int j = 0; j < 3; j++) { P[n * 3] = pts[j][0]; P[n * 3 + 1] = PLATFORM_H; P[n * 3 + 2] = pts[j][1]; n++; }
+        p = c;
+    }
+    return n;
+}
+
+static float poly_len(const float *P, int n)
+{
+    float L = 0;
+    for (int i = 1; i < n; i++) L += hypotf(P[i * 3] - P[i * 3 - 3], P[i * 3 + 2] - P[i * 3 - 1]);
+    return L;
+}
+
+static void poly_at(const float *P, int n, float s, float out[3])
+{
+    memcpy(out, P, 3 * sizeof *P);
+    for (int i = 1; i < n; i++) {
+        const float *a = P + (i - 1) * 3, *b = P + i * 3;
+        float l = hypotf(b[0] - a[0], b[2] - a[2]);
+        if (s <= l || i == n - 1) {
+            float f = l > 0 ? s / l : 1;
+            if (f > 1) f = 1;
+            if (f < 0) f = 0;
+            for (int c = 0; c < 3; c++) out[c] = a[c] + (b[c] - a[c]) * f;
+            return;
+        }
+        s -= l;
+    }
+}
+
+/* the stretch between s0 and s1, as segments */
+static int poly_piece(const float *P, int n, float s0, float s1, float *seg)
+{
+    int m = 0;
+    float at = 0;
+    for (int i = 1; i < n; i++) {
+        const float *a = P + (i - 1) * 3, *b = P + i * 3;
+        float l = hypotf(b[0] - a[0], b[2] - a[2]), lo = s0 > at ? s0 : at, hi = s1 < at + l ? s1 : at + l;
+        if (hi > lo && l > 0)
+            for (int c = 0; c < 3; c++) {
+                seg[m * 6 + c] = a[c] + (b[c] - a[c]) * (lo - at) / l;
+                seg[m * 6 + 3 + c] = a[c] + (b[c] - a[c]) * (hi - at) / l;
+            }
+        if (hi > lo && l > 0) m++;
+        at += l;
+    }
+    return m;
+}
+
+#define STREET_MAX 3.0f                        /* the longest a block spends on the streets, seconds */
+
 static void wire_cube(const float P[3], float half, float ang, float tilt, float *edges, int *ne)
 {
     static const int E[12][2] = {{0,1},{1,3},{3,2},{2,0},{4,5},{5,7},{7,6},{6,4},{0,4},{1,5},{2,6},{3,7}};
@@ -2176,6 +2246,9 @@ static void draw_transfer(Mat4 vp, int w, int h)
     static uint32_t since, last_tick;
     static double clock, t_end;                /* seconds, standing still while paused */
     static float A[3], B[3], H, D;
+    static uint32_t bnode = NONE, rk[32], rg[32], lit_g = NONE;   /* rk/rg: where each block heads on to */
+    static char at_path[PATH_MAX];             /* the folder being filled, however deep */
+    static float lit;                          /* how far along its street is lit */
     uint32_t t = SDL_GetTicks();
     double dt = last_tick ? (t - last_tick) / 1000.0 : 0;
     if (dt > 0.25) dt = 0.25;                 /* a stall: don't jump */
@@ -2190,7 +2263,11 @@ static void draw_transfer(Mat4 vp, int w, int h)
 
     if (busy && arc_phase != 1) {              /* under way: worth a picture once it lasts */
         if (!since) since = t;
-        if (t - since >= 250) { arc_phase = 1; clock = 0; arc_cancelled = 0; }
+        if (t - since >= 250) {
+            arc_phase = 1; clock = 0; arc_cancelled = 0;
+            at_path[0] = 0; lit_g = NONE; lit = 0;
+            memset(rk, 0xff, sizeof rk);
+        }
         else { arc_live = 1; return; }
     }
     if (!busy) since = 0;
@@ -2212,7 +2289,9 @@ static void draw_transfer(Mat4 vp, int w, int h)
                 A[0] -= r; B[0] += r; D = 2 * r;
             }
             H = D * 0.38f + 3;
+            bnode = b;
         }
+        if (xs.at[0]) snprintf(at_path, sizeof at_path, "%s", xs.at);
     }
     if (D <= 0) return;
     if (!arc_paused) clock += dt;
@@ -2220,7 +2299,17 @@ static void draw_transfer(Mat4 vp, int w, int h)
 
     float head = (float)(clock / ARC_TRAVEL), tail = arc_phase == 2 ? (float)((clock - t_end) / ARC_TRAVEL) : 0;
     if (head > 1) head = 1;
-    if (tail >= 1) {                           /* the last block has landed */
+
+    /* the street on from the landing to the folder being filled now */
+    float vs = D / ARC_TRAVEL > 6 ? D / ARC_TRAVEL : 6;   /* street speed: about the arc's */
+    static float route[3 * 200], way[3 * 200];
+    uint32_t gnow = at_path[0] ? shown_folder(at_path) : NONE;
+    int nnow = street_path(bnode, gnow, route, 200);
+    float Lnow = nnow > 1 ? poly_len(route, nnow) : 0, vnow = Lnow / vs > STREET_MAX ? Lnow / STREET_MAX : vs;
+    if (gnow != lit_g) { lit_g = gnow; lit = 0; }      /* a new street: drawn afresh */
+    float last_s = tail >= 1 ? (tail - 1) * ARC_TRAVEL * vnow : 0;   /* the last block, on it */
+
+    if (tail >= 1 && last_s >= Lnow) {         /* the last block has landed */
         arc_phase = 0; arc_live = 0; ops_hush = 0;
         if (ops_hushed) say("Transfer complete");
         ops_hushed = 0;
@@ -2234,7 +2323,7 @@ static void draw_transfer(Mat4 vp, int w, int h)
     arc_top_shown = head >= 0.5f && tail <= 0.5f;
 
     /* the arc as far as it's drawn; pink as far as the copy has got */
-    static float seg[64 * 6];
+    static float seg[256 * 6];
     const float CYAN[3] = {0.31f, 0.89f, 1.0f}, PINKF[3] = {1.0f, 0.31f, 0.85f};
     int n = arc_piece(A, B, H, tail, head, seg);
     render_glow(vp, w, h, seg, n, CYAN, 0.35f, 6);
@@ -2249,24 +2338,50 @@ static void draw_transfer(Mat4 vp, int w, int h)
     static float edges[16 * 12 * 6];
     int ne = 0;
     double stop_at = arc_phase == 2 ? t_end : clock;
-    for (int k = 0; ; k++) {
+    int k0 = (int)((clock - ARC_TRAVEL - STREET_MAX - 0.5) / ARC_GAP);   /* those long since in: skipped */
+    for (int k = k0 > 0 ? k0 : 0; ; k++) {
         double s0 = k * ARC_GAP;
         int last = 0;
         if (s0 > stop_at) {
             if (arc_phase != 2) break;
             s0 = t_end; last = 1;
         }
-        float u = (float)((clock - s0) / ARC_TRAVEL);
-        if (u >= 0 && u < 1 && ne < 15 * 12) {
-            float life = u > 0.92f ? (1 - u) / 0.08f : 1;           /* landing: shrinks into the folder */
-            float P[3];
+        double age = clock - s0;
+        float u = (float)(age / ARC_TRAVEL);
+        if (u < 0 || ne >= 15 * 12) { if (last) break; continue; }
+        uint32_t g = gnow;                     /* where it goes on to: fixed when it sets off */
+        if (!last) {
+            if (rk[k % 32] != (uint32_t)k) { rk[k % 32] = (uint32_t)k; rg[k % 32] = gnow; }
+            g = rg[k % 32];
+        }
+        int np = g == gnow ? nnow : street_path(bnode, g, way, 200);
+        const float *R = g == gnow ? route : way;
+        float P[3];
+        if (u < 1) {
+            float life = np < 2 && u > 0.92f ? (1 - u) / 0.08f : 1;   /* landing: shrinks into the folder */
             arc_point(A, B, H, u, P);
             wire_cube(P, sz / 2 * life, u * 3.3f + k * 1.1f, (0.5f - u) * 1.2f, edges, &ne);
+        } else if (np > 1) {                   /* on along the streets */
+            float L = poly_len(R, np), v = L / vs > STREET_MAX ? L / STREET_MAX : vs;
+            float s = (float)(age - ARC_TRAVEL) * v;
+            if (g == gnow && (s < L ? s : L) > lit) lit = s < L ? s : L;
+            if (s < L) {
+                float fin = sz * 1.5f, life = L - s < fin ? (L - s) / fin : 1;
+                poly_at(R, np, s, P);
+                wire_cube(P, sz / 2 * life, 3.3f + k * 1.1f + s * 0.3f, -0.6f, edges, &ne);
+            }
         }
         if (last) break;
     }
     render_glow(vp, w, h, edges, ne, CYAN, 0.3f, 7);
     render_glow(vp, w, h, edges, ne, CYAN, 1.0f, 1.6f);
+
+    /* the street lit as far as the blocks have got; the last one wipes it */
+    if (nnow > 1) {
+        n = poly_piece(route, nnow, last_s, lit, seg);
+        render_glow(vp, w, h, seg, n, CYAN, 0.35f, 6);
+        render_glow(vp, w, h, seg, n, CYAN, 0.8f, 1.5f);
+    }
 }
 
 /* ---- downloads: blocks fall out of the sky onto the folder they're saved in, the

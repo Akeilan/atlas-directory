@@ -259,6 +259,9 @@ static int copy_file(const char *src, const char *dst, const struct stat *s)
 {
     int in = open(src, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (in < 0) { fail("Couldn't read %s: %s", base_of(src), strerror(errno)); return -1; }
+    pthread_mutex_lock(&mu);
+    parent_of(dst, st.at, sizeof st.at);
+    pthread_mutex_unlock(&mu);
     int out = open(dst, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
     if (out < 0) { fail("Couldn't write %s: %s", base_of(dst), strerror(errno)); close(in); return -1; }
     posix_fadvise(in, 0, 0, POSIX_FADV_SEQUENTIAL);
@@ -468,6 +471,7 @@ static void run(Job *j)
     st.bytes_done = st.bytes_total = 0; st.files_done = st.files_total = 0; st.rate = 0;
     st.now[0] = 0;
     snprintf(st.into, sizeof st.into, "%s", j->dst && j->n ? j->dst[0] : "");
+    st.at[0] = 0;
     if (j->n) parent_of(j->src[0], st.from, sizeof st.from); else st.from[0] = 0;
     pthread_mutex_unlock(&mu);
     poke();
