@@ -25,6 +25,10 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <pwd.h>
+#include <grp.h>
+#include <ftw.h>
+#include <pthread.h>
+#include <sys/statvfs.h>
 #include <fcntl.h>
 #include <time.h>
 #include <unistd.h>
@@ -137,9 +141,18 @@ static uint32_t panel_hover = NONE;          /* row under the pointer: a node, o
 /* right-click menu */
 enum { A_OPEN, A_GOTO, A_NEMO, A_CUT, A_COPY, A_PASTE, A_RENAME, A_TRASH, A_NEWDIR, A_PATH, A_SELALL, A_RESTORE, A_PURGE, A_EMPTY,
        A_OPENWITH, A_OWUSUAL, A_NOTHING, A_PAUSE, A_CANCEL, A_PIN, A_UNPIN, A_CONNECT,
-       A_XHERE, A_XTO, A_COMPRESS, A_ZIP, A_TXZ, A_7Z, A_NEWFILE, A_EMPTYFILE, A_GOPATH, A_TERM, A_TMPL = 60, A_APP = 100 };
+       A_XHERE, A_XTO, A_COMPRESS, A_ZIP, A_TXZ, A_7Z, A_NEWFILE, A_EMPTYFILE, A_GOPATH, A_TERM, A_WHO, A_PERM = 40, A_PERMIN = 50, A_TMPL = 60, A_APP = 100 };
 typedef struct { int act; char label[96]; } Item;
 #define MENU_MAX 24
+static int perm_mode;                          /* the menu is the tick boxes of who may use perm_id */
+static uint32_t perm_id = NONE;
+static unsigned perm_now;
+static char perm_text[10];
+static float card_access_y = -1, card_app_y = -1;
+static void perm_begin(uint32_t i);
+static void perm_toggle(int bit);
+static void perm_inside(void);
+static int perm_poll(void);   /* the card's rows you can click, where they are */
 static Item menu_items[MENU_MAX];
 /* "Open with…": the menu turns into the list of programs; typing finds others */
 /* a copy or move under way, drawn as an arc */
@@ -1877,10 +1890,12 @@ static void open_menu(uint32_t target, int x, int y)
         if (n == 1 && dir && !in_trash(target) && !trash_root(target))
             add_item(pinned(target) ? A_UNPIN : A_PIN, pinned(target) ? "Remove the pin" : "Pin location");
         if (n == 1) add_item(A_PATH, "Copy its path");
+        if (n == 1 && !shut && !in_trash(target) && !trash_root(target) && tree.n[target].kind != K_LINK)
+            add_item(A_WHO, "Who may use it…");
         if (n == 1 && dir && !in_trash(target) && !trash_root(target)) add_item(A_TERM, "Open in Terminal");
         if (n == 1) add_item(A_NEMO, dir ? "Open in Nemo" : "Show in Nemo");
     }
-    menu_open = 1; ow_mode = 0; menu_xfer = 0;
+    menu_open = 1; ow_mode = 0; menu_xfer = 0; perm_mode = 0;
 }
 
 /* the menu as a list of programs */
@@ -1918,7 +1933,7 @@ static void ow_begin(uint32_t t)
     char p[PATH_MAX];
     for (int k = 0; k < n; k++) if (!tree_path(&tree, ids[k], p, sizeof p)) ow_paths[ow_n++] = strdup(p);
     if (!ow_n) { menu_open = 0; return; }
-    ow_mode = 1; ow_make_usual = 0; ow_query[0] = 0;
+    ow_mode = 1; ow_make_usual = 0; ow_query[0] = 0; perm_mode = 0;
     ow_load(ow_paths, ow_n);
     ow_fill();
     menu_open = 1;
@@ -1948,6 +1963,8 @@ static void menu_do(int k)
         if (a == A_OPENWITH) { ow_begin(t); return; }
         if (a == A_OWUSUAL) { ow_make_usual = !ow_make_usual; menu_open = 1; return; }
         if (a == A_NOTHING) { menu_open = 1; return; }
+        if (a >= A_PERM && a < A_PERM + 9) { perm_toggle(a - A_PERM); return; }
+        if (a == A_WHO) { perm_begin(t); return; }
         if (a == A_COMPRESS) {                  /* the menu turns into the kinds to choose from */
             nmenu = 0; menu_sel = -1;
             add_item(A_ZIP, ".zip   opens anywhere");
@@ -1991,6 +2008,7 @@ static void menu_do(int k)
     case A_GOTO:   go_to_location(t); break;
     case A_NEMO:   open_in_nemo(t == NONE ? here() : t); break;
     case A_TERM:   open_in_terminal(t == NONE ? here() : t); break;
+    case A_PERMIN: perm_inside(); break;
     case A_CONNECT: start_edit(E_CONNECT, NONE, "", 0); break;
     case A_GOPATH: start_goto(); break;
     case A_XHERE:  arch_open(t, AX_HERE); break;
@@ -2017,6 +2035,117 @@ static void menu_do(int k)
     }
 }
 
+/* ---- who may use it: the permissions, as tick boxes that apply at once ------------ */
+
+static void perm_fill(void)
+{
+    char path[PATH_MAX];
+    struct stat st;
+    nmenu = 0; menu_sel = -1;
+    if (perm_id == NONE || tree_path(&tree, perm_id, path, sizeof path) || lstat(path, &st)) { menu_open = 0; return; }
+    perm_now = st.st_mode & 0777;
+    for (int k = 0; k < 9; k++) perm_text[k] = (st.st_mode & (0400 >> k)) ? "rwxrwxrwx"[k] : '-';
+    perm_text[9] = 0;
+    int dir = S_ISDIR(st.st_mode);
+    static const char *fw[3] = {"read it", "change it", "run it as a program"};
+    static const char *dw[3] = {"see what's in it", "add, rename and remove things in it", "go into it"};
+    struct passwd *pw = getpwuid(st.st_uid);
+    struct group *gr = getgrgid(st.st_gid);
+    char h[3][96];
+    snprintf(h[0], sizeof h[0], "Its owner (%s%s) can", pw ? pw->pw_name : "?", st.st_uid == getuid() ? ", you" : "");
+    snprintf(h[1], sizeof h[1], "Group %s can", gr ? gr->gr_name : "?");
+    snprintf(h[2], sizeof h[2], "Everyone else can");
+    for (int c = 0; c < 3; c++) {
+        add_item(A_NOTHING, h[c]);
+        for (int b = 0; b < 3; b++) {
+            char l[96];
+            snprintf(l, sizeof l, "          %s", dir ? dw[b] : fw[b]);
+            add_item(A_PERM + c * 3 + b, l);
+        }
+    }
+    if (dir) add_item(A_PERMIN, "Give everything inside the same");
+}
+
+static void perm_begin(uint32_t i)
+{
+    char path[PATH_MAX];
+    struct stat st;
+    if (i == NONE || tree_path(&tree, i, path, sizeof path) || lstat(path, &st)) return;
+    perm_id = i; perm_mode = 1; ow_mode = 0; menu_xfer = 0;
+    perm_fill();
+    menu_open = 1;
+    if (st.st_uid != getuid() && getuid() != 0) {
+        struct passwd *pw = getpwuid(st.st_uid);
+        sayf("Only its owner (%s) can change these: you can look", pw ? pw->pw_name : "someone else");
+    }
+}
+
+static void perm_toggle(int bit)
+{
+    char path[PATH_MAX];
+    struct stat st;
+    menu_open = 1;
+    if (perm_id == NONE || tree_path(&tree, perm_id, path, sizeof path) || lstat(path, &st)) { menu_open = 0; return; }
+    if (st.st_uid != getuid() && getuid() != 0) { say("Only its owner can change who may use it"); return; }
+    mode_t m = (st.st_mode & 07777) ^ (0400 >> bit);
+    if (chmod(path, m)) sayf("Couldn't change it: %s", strerror(errno));
+    perm_fill();
+}
+
+/* everything inside a folder: folders get the folder's own permissions; files get
+ * its read and change ones, keeping whether each could be run (and only where
+ * the folder lets that class in at all) */
+static mode_t pin_mode;
+static int pin_done, pin_bad;
+static volatile int pin_state;                 /* 0 idle, 1 working, 2 finished */
+static char pin_root[PATH_MAX];
+
+static int pin_one(const char *p, const struct stat *st, int flag, struct FTW *f)
+{
+    (void)f;
+    if (flag == FTW_SL || flag == FTW_SLN || !strcmp(p, pin_root)) return 0;
+    mode_t m;
+    if (S_ISDIR(st->st_mode)) m = pin_mode;
+    else if (S_ISREG(st->st_mode)) m = (pin_mode & 0666) | (st->st_mode & 0111 & ((pin_mode & 0444) >> 2));
+    else return 0;
+    if ((st->st_mode & 0777) == m) return 0;
+    if (chmod(p, m)) pin_bad++; else pin_done++;
+    return 0;
+}
+
+static void *pin_run(void *arg)
+{
+    (void)arg;
+    nftw(pin_root, pin_one, 32, FTW_PHYS);
+    pin_state = 2;
+    SDL_Event e = {0};
+    e.type = SDL_USEREVENT;
+    SDL_PushEvent(&e);
+    return NULL;
+}
+
+static void perm_inside(void)
+{
+    struct stat st;
+    if (pin_state == 1) { say("Still busy with the last folder"); return; }
+    if (perm_id == NONE || tree_path(&tree, perm_id, pin_root, sizeof pin_root) || lstat(pin_root, &st)) return;
+    if (st.st_uid != getuid() && getuid() != 0) { say("Only its owner can change who may use it"); return; }
+    pin_mode = st.st_mode & 0777; pin_done = pin_bad = 0; pin_state = 1;
+    pthread_t th;
+    if (pthread_create(&th, NULL, pin_run, NULL)) { pin_state = 0; say("Couldn't start that"); return; }
+    pthread_detach(th);
+    say("Setting what's inside…");
+}
+
+static int perm_poll(void)
+{
+    if (pin_state != 2) return 0;
+    pin_state = 0;
+    if (pin_bad) sayf("Changed %d thing%s inside; %d couldn't be changed (not yours?)", pin_done, pin_done == 1 ? "" : "s", pin_bad);
+    else sayf("Changed %d thing%s inside%s", pin_done, pin_done == 1 ? "" : "s", pin_done ? "" : " (they were already so)");
+    return 1;
+}
+
 static void draw_menu(void)
 {
     if (!menu_open) return;
@@ -2033,6 +2162,7 @@ static void draw_menu(void)
     if (menu_xfer) { XferState xs; xfer_state(&xs); snprintf(name, sizeof name, "%s %d%%", xs.kind == X_MOVE ? "Moving" : "Copying", arc_pct); }
     else if (ow_mode && ow_query[0]) snprintf(name, sizeof name, "Find a program: %s_", ow_query);
     else if (ow_mode) snprintf(name, sizeof name, "Open %s with  (type to find another)", ow_n > 1 ? "them" : short_name(menu_target));
+    else if (perm_mode) snprintf(name, sizeof name, "Who may use %s  ·  %s", short_name(perm_id), perm_text);
     else if (menu_target == NONE) snprintf(name, sizeof name, "%s", short_name(here()));
     else if (n > 1) snprintf(name, sizeof name, "%d selected", n);
     else snprintf(name, sizeof name, "%s", short_name(menu_target));
@@ -2047,6 +2177,11 @@ static void draw_menu(void)
             text_rect(menu_x + 16, y + 9, 11, 11, BG);
             if (ow_make_usual) text_rect(menu_x + 18, y + 11, 7, 7, PINK);
         }
+        if (a >= A_PERM && a < A_PERM + 9) {      /* a tick box */
+            text_rect(menu_x + 31, y + 8, 13, 13, EDGE);
+            text_rect(menu_x + 32, y + 9, 11, 11, BG);
+            if (perm_now & (0400 >> (a - A_PERM))) text_rect(menu_x + 34, y + 11, 7, 7, PINK);
+        }
         text_draw(menu_x + 14, y + 19, 14, menu_items[k].label,
                   a == A_TRASH ? PINK : a == A_NOTHING || a == A_OWUSUAL ? DIM : WHITE);
     }
@@ -2059,7 +2194,7 @@ static int over_panel(int x, int y) { return panel_on && x >= panel_x() && y >= 
 
 /* ---- the card about what you clicked --------------------------------------------- */
 
-#define CARD_H 226
+#define CARD_H 286
 static int pic_state = PV_NONE, pic_w, pic_h;       /* the preview on the card */
 
 static int pic_space(void)                    /* room kept for it, so nothing jumps when it arrives */
@@ -2157,6 +2292,7 @@ static void draw_card(float x0, float top)
 
     struct statx sx;
     int ok = statx(AT_FDCWD, path, AT_SYMLINK_NOFOLLOW, STATX_BASIC_STATS | STATX_BTIME, &sx) == 0;
+    card_access_y = card_app_y = -1;
     float y = top + 72;
     const float vx = x0 + 96, vw = PANEL_W - 96 - 14;
     #define ROW(name, text) do { text_draw(x0 + 18, y, 12, name, DIM);         fit_name(text, 12, vw, fitted, sizeof fitted); text_draw(vx, y, 12, fitted, WHITE); y += 20; } while (0)
@@ -2186,6 +2322,8 @@ static void draw_card(float x0, float top)
         date_text(sx.stx_mtime.tv_sec, buf, sizeof buf);
         ROW("Modified", buf);
         if (sx.stx_mask & STATX_BTIME) { date_text(sx.stx_btime.tv_sec, buf, sizeof buf); ROW("Created", buf); }
+        date_text(sx.stx_atime.tv_sec, buf, sizeof buf);
+        ROW("Opened", buf);
         struct passwd *pw = getpwuid(sx.stx_uid);
         char perm[10];
         for (int k = 0; k < 9; k++) perm[k] = (sx.stx_mode & (0400 >> k)) ? "rwxrwxrwx"[k] : '-';
@@ -2194,7 +2332,44 @@ static void draw_card(float x0, float top)
         ROW("Owner", buf);
         if (n->kind == K_LINK) snprintf(buf, sizeof buf, "decided by what it points to");
         else snprintf(buf, sizeof buf, "%s · you %s change it", perm, access(path, W_OK) == 0 ? "can" : "can't");
-        ROW("Access", buf);
+        if (n->kind != K_LINK && !n->inarch && !in_trash(i)) {   /* click it: who may use it */
+            card_access_y = y;
+            text_draw(x0 + 18, y, 12, "Access", DIM);
+            fit_name(buf, 12, vw, fitted, sizeof fitted);
+            float e = text_draw(vx, y, 12, fitted, CYAN);
+            int over = mouse_x >= x0 && mouse_y >= y - 14 && mouse_y < y + 6;
+            if (over) text_rect(vx, y + 3, e - vx, 1, CYAN);
+            y += 20;
+        } else ROW("Access", buf);
+        if (n->kind == K_FILE) {                 /* the program its kind opens in; click it to choose */
+            static uint32_t app_for = NONE;
+            static char app[128];
+            static double app_at;
+            if (app_for != i || now() - app_at > 2) {
+                app_for = i; app_at = now(); app[0] = 0;
+                char *ct = g_content_type_guess(path, NULL, 0, NULL);
+                GAppInfo *ai = ct ? g_app_info_get_default_for_type(ct, FALSE) : NULL;
+                snprintf(app, sizeof app, "%s", ai ? g_app_info_get_display_name(ai) : "nothing set");
+                if (ai) g_object_unref(ai);
+                g_free(ct);
+            }
+            if (!n->inarch && !in_trash(i)) {
+                card_app_y = y;
+                text_draw(x0 + 18, y, 12, "Opens with", DIM);
+                fit_name(app, 12, vw, fitted, sizeof fitted);
+                float e = text_draw(vx, y, 12, fitted, CYAN);
+                if (mouse_x >= x0 && mouse_y >= y - 14 && mouse_y < y + 6) text_rect(vx, y + 3, e - vx, 1, CYAN);
+                y += 20;
+            } else ROW("Opens with", app);
+        }
+        struct statvfs vf;
+        if (!statvfs(path, &vf) && vf.f_blocks && !n->inarch) {
+            char fr[32], all[32];
+            human((uint64_t)vf.f_bavail * vf.f_frsize, fr, sizeof fr);
+            human((uint64_t)vf.f_blocks * vf.f_frsize, all, sizeof all);
+            snprintf(buf, sizeof buf, "%s free of %s on its drive", fr, all);
+            ROW("Free space", buf);
+        }
     } else ROW("Details", strerror(errno));
     if (n->parent != NONE && !tree_path(&tree, n->parent, parent, sizeof parent)) {
         text_draw(x0 + 18, y, 12, "In", DIM);
@@ -3618,6 +3793,18 @@ int main(int argc, char **argv)
                 }
                 if (editing == E_RENAME) end_edit(1);   /* clicking away keeps the new name */
                 else if (editing == E_CONNECT || editing == E_GOTO) end_edit(0);
+                if (ev.button.button == SDL_BUTTON_LEFT && panel_on && ev.button.x >= panel_x() && inspected != NONE) {
+                    float cy = (float)ev.button.y;          /* the card's rows that can be changed */
+                    int on_acc = card_access_y >= 0 && cy >= card_access_y - 14 && cy < card_access_y + 6;
+                    int on_app = card_app_y >= 0 && cy >= card_app_y - 14 && cy < card_app_y + 6;
+                    if (on_acc || on_app) {
+                        menu_target = inspected; menu_x0 = ev.button.x - 300; menu_y0 = ev.button.y + 8;
+                        if (menu_x0 < 0) menu_x0 = 0;
+                        if (on_acc) perm_begin(inspected); else ow_begin(inspected);
+                        button = 0; dirty = 1;
+                        break;
+                    }
+                }
                 button = ev.button.button; dragging = 0;
                 down_x = ev.button.x; down_y = ev.button.y;
                 press_ctrl = (SDL_GetModState() & KMOD_CTRL) != 0;
@@ -3982,6 +4169,7 @@ int main(int argc, char **argv)
         if (scan_busy(netscan) && scan_merge(netscan, &tree)) tree_changed = 1;
         if (save_mode) { save_place(); dirty = 1; }   /* and the square keeps pulsing */
         if (arch_poll()) dirty = 1;
+        if (perm_poll()) dirty = 1;
         if (nreveal) reveal_place();
         if (tree_changed && (t - last_layout > 0.4 || !scan_busy(scanner))) {
             relayout();
