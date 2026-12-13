@@ -59,6 +59,7 @@ typedef struct { float ox, oz, fx, fz, rx, rz, yaw, lo, hi, front, D; int used; 
 typedef struct {
     Box      *boxes;  uint32_t nboxes, cap_boxes;
     Vec3     *lines;  uint32_t nlines, cap_lines;     /* pairs of points */
+    Vec3     *beams;  uint32_t nbeams, cap_beams;     /* up to the network: pairs too, dashed, neon blue */
     uint32_t *dirs;   uint32_t ndirs, cap_dirs;       /* folders on screen, for labels */
     Group    *groups; uint32_t ngroups, cap_groups;   /* on platforms arranged by type */
     float minx, maxx, minz, maxz;
