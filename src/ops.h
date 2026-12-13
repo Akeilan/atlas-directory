@@ -20,6 +20,7 @@ void     ops_purge(const uint32_t *ids, int n);       /* delete for good, in the
 void     ops_purge_paths(char *const *src, int n);
 int      ops_copying(void);
 int      ops_poll(void);                              /* background jobs finishing */
+extern int ops_hush, ops_hushed;                         /* a clean finish says nothing; how many did */
 int      ops_undo(void);
 int      ops_resync(uint32_t dir);                    /* re-read one folder from disk */
 

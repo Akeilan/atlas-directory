@@ -22,6 +22,7 @@ typedef struct Job {
 
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t cv = PTHREAD_COND_INITIALIZER;
+static int paused;
 static Job *head, *tail;
 static XferState st;                    /* guarded by mu */
 static int answer, answer_all, stop;    /* guarded by mu (stop also read without it) */
@@ -88,7 +89,7 @@ void xfer_answer(int ans, int for_all)
 void xfer_cancel(void)
 {
     pthread_mutex_lock(&mu);
-    stop = 1;
+    stop = 1; paused = 0; st.paused = 0;
     for (Job *j = head; j; j = j->next) j->dead = 1;        /* and what's waiting */
     pthread_cond_broadcast(&cv);
     pthread_mutex_unlock(&mu);
@@ -166,6 +167,25 @@ static int join(char *out, size_t len, const char *dir, const char *name)
 
 static int stopped(void) { return __atomic_load_n(&stop, __ATOMIC_RELAXED); }
 
+/* paused: wait here (between pieces of a file) until it goes on or stops */
+static int hold(void)
+{
+    if (__atomic_load_n(&paused, __ATOMIC_RELAXED)) {
+        pthread_mutex_lock(&mu);
+        while (paused && !stop) pthread_cond_wait(&cv, &mu);
+        pthread_mutex_unlock(&mu);
+    }
+    return stopped();
+}
+
+void xfer_pause(int on)
+{
+    pthread_mutex_lock(&mu);
+    paused = on; st.paused = on;
+    pthread_cond_broadcast(&cv);
+    pthread_mutex_unlock(&mu);
+}
+
 static void add_bytes(uint64_t b)
 {
     pthread_mutex_lock(&mu);
@@ -186,7 +206,7 @@ static void on_file(const char *name)
 static void measure(int dfd, const char *name, uint64_t *bytes, uint32_t *files)
 {
     struct stat s;
-    if (stopped() || fstatat(dfd, name, &s, AT_SYMLINK_NOFOLLOW) != 0) return;
+    if (hold() || fstatat(dfd, name, &s, AT_SYMLINK_NOFOLLOW) != 0) return;
     (*files)++;
     if (!S_ISDIR(s.st_mode)) { if (S_ISREG(s.st_mode)) *bytes += (uint64_t)s.st_size; return; }
     int fd = openat(dfd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
@@ -247,7 +267,7 @@ static int copy_file(const char *src, const char *dst, const struct stat *s)
     off_t at = 0, flushed = 0;
     int fast = 1, r = 0;
     for (;;) {
-        if (stopped()) { r = 1; break; }
+        if (hold()) { r = 1; break; }
         ssize_t n = -1;
         if (fast) {
             n = copy_file_range(in, NULL, out, NULL, 1 << 20, 0);
@@ -448,6 +468,7 @@ static void run(Job *j)
     st.bytes_done = st.bytes_total = 0; st.files_done = st.files_total = 0; st.rate = 0;
     st.now[0] = 0;
     snprintf(st.into, sizeof st.into, "%s", j->dst && j->n ? j->dst[0] : "");
+    if (j->n) parent_of(j->src[0], st.from, sizeof st.from); else st.from[0] = 0;
     pthread_mutex_unlock(&mu);
     poke();
 
@@ -476,6 +497,7 @@ static void run(Job *j)
         const char *name = j->name && j->name[k] ? j->name[k] : base_of(j->src[k]);
         pthread_mutex_lock(&mu);
         snprintf(st.into, sizeof st.into, "%s", j->dst[k]);
+        parent_of(j->src[k], st.from, sizeof st.from);
         pthread_mutex_unlock(&mu);
         item(j->kind == X_MOVE, j->src[k], j->dst[k], name, 1, j->undo);
         note_dir(j->dst[k]);

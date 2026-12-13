@@ -7,7 +7,9 @@
 #include <SDL2/SDL.h>
 #include <epoxy/gl.h>
 #include <stdio.h>
+#include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 static GLuint box_prog, pick_prog, line_prog, grid_prog, ray_prog, ray_vao;
 static GLint ru_vp, ru_c, ru_hs, ru_t;
@@ -202,8 +204,93 @@ static void instance_attribs(void)
     for (int i = 2; i <= 6; i++) { glEnableVertexAttribArray(i); glVertexAttribDivisor(i, 1); }
 }
 
+/* glowing lines: each segment a strip facing the screen, bright in the middle */
+static const char *GLOW_VS =
+    "#version 330 core\n"
+    "layout(location=0) in vec4 clip; layout(location=1) in float across;\n"
+    "out float a;\n"
+    "void main() { a = across; gl_Position = clip; }\n";
+static const char *GLOW_FS =
+    "#version 330 core\n"
+    "in float a; uniform vec3 col; uniform float alpha; out vec4 o;\n"
+    "void main() { float f = 1.0 - abs(a); float v = f * f * 0.55 + smoothstep(0.55, 0.95, f) * 0.9;\n"
+    "  o = vec4(mix(col, vec3(1.0), smoothstep(0.8, 1.0, f) * 0.5) * v * alpha, 1.0); }\n";
+static GLuint glow_prog, glow_vao, glow_vbo;
+static GLint gu_col, gu_alpha;
+
+static void glow_init(void)
+{
+    glow_prog = gl_program(GLOW_VS, GLOW_FS);
+    gu_col = glGetUniformLocation(glow_prog, "col");
+    gu_alpha = glGetUniformLocation(glow_prog, "alpha");
+    glGenVertexArrays(1, &glow_vao);
+    glGenBuffers(1, &glow_vbo);
+    glBindVertexArray(glow_vao);
+    glBindBuffer(GL_ARRAY_BUFFER, glow_vbo);
+    glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 5 * sizeof(float), (void *)0);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(1, 1, GL_FLOAT, GL_FALSE, 5 * sizeof(float), (void *)(4 * sizeof(float)));
+    glEnableVertexAttribArray(1);
+    glBindVertexArray(0);
+}
+
+void render_glow(Mat4 vp, int w, int h, const float *seg, int nseg, const float rgb[3], float alpha, float px)
+{
+    if (nseg <= 0) return;
+    static float *v;
+    static int cap;
+    if (nseg * 30 > cap) { cap = nseg * 30 + 600; v = realloc(v, (size_t)cap * sizeof *v); }
+    int nv = 0;
+    for (int k = 0; k < nseg; k++) {
+        const float *p = seg + k * 6;
+        float c[2][4];
+        for (int e = 0; e < 2; e++) {
+            const float *q = p + e * 3;
+            for (int r = 0; r < 4; r++)
+                c[e][r] = vp.m[r] * q[0] + vp.m[4 + r] * q[1] + vp.m[8 + r] * q[2] + vp.m[12 + r];
+        }
+        if (c[0][3] < 0.05f || c[1][3] < 0.05f) continue;          /* behind the eye */
+        float ax = c[0][0] / c[0][3] * w / 2, ay = c[0][1] / c[0][3] * h / 2;
+        float bx = c[1][0] / c[1][3] * w / 2, by = c[1][1] / c[1][3] * h / 2;
+        float dx = bx - ax, dy = by - ay, l = sqrtf(dx * dx + dy * dy);
+        if (l < 1e-4f) { dx = 1; dy = 0; } else { dx /= l; dy /= l; }
+        float nx = -dy * px / (w / 2.0f), ny = dx * px / (h / 2.0f);   /* across, in NDC */
+        float ex = dx * px * 0.5f / (w / 2.0f), ey = dy * px * 0.5f / (h / 2.0f);   /* a little past each end */
+        float q[4][5];
+        for (int e = 0; e < 2; e++) {
+            float sgn = e ? 1.0f : -1.0f, W = c[e][3];
+            for (int side = 0; side < 2; side++) {
+                float s2 = side ? 1.0f : -1.0f;
+                float *o = q[e * 2 + side];
+                o[0] = c[e][0] + (nx * s2 + ex * sgn) * W;
+                o[1] = c[e][1] + (ny * s2 + ey * sgn) * W;
+                o[2] = c[e][2]; o[3] = W; o[4] = s2;
+            }
+        }
+        int idx[6] = {0, 1, 2, 1, 3, 2};
+        for (int t = 0; t < 6; t++) { memcpy(v + nv * 5, q[idx[t]], 5 * sizeof(float)); nv++; }
+    }
+    if (!nv) return;
+    glUseProgram(glow_prog);
+    glUniform3fv(gu_col, 1, rgb);
+    glUniform1f(gu_alpha, alpha);
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE);                 /* light adds up */
+    glDisable(GL_CULL_FACE);
+    glBindVertexArray(glow_vao);
+    glBindBuffer(GL_ARRAY_BUFFER, glow_vbo);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(nv * 5 * sizeof(float)), v, GL_STREAM_DRAW);
+    glDrawArrays(GL_TRIANGLES, 0, nv);
+    glBindVertexArray(0);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+}
+
 void render_init(void)
 {
+    glow_init();
     box_prog = gl_program(BOX_VS, BOX_FS);
     pick_prog = gl_program(PICK_VS, PICK_FS);
     line_prog = gl_program(LINE_VS, LINE_FS);
