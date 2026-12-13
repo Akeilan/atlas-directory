@@ -114,7 +114,7 @@ static const char *RAY_VS =
     "  vec2 dirs[4] = vec2[4](vec2(0,1), vec2(1,0), vec2(0,-1), vec2(-1,0));\n"
     "  vec2 out_ = dirs[e], along = vec2(-out_.y, out_.x);\n"
     "  float ho = dot(abs(out_), hs), ha = dot(abs(along), hs);   /* half its depth or width */\n"
-    "  float H = 0.55 + max(hs.x, hs.y)*0.9, spread = H*0.55;\n"
+    "  float H = 1.2, spread = H*0.55;               /* the same for every file, big or small */\n"
     "  vec2 xz = c.xz + out_*ho + along*ha*(u*2.0-1.0)*(1.0 + v*0.35) + out_*spread*v;\n"
     "  uv = vec2(u + float(e), v);\n"
     "  gl_Position = vp*vec4(xz.x, c.y + H*v, xz.y, 1.0); }\n";
