@@ -102,6 +102,21 @@ up the map. The eject mark disconnects. There's no Trash on the network, so
 Delete there offers Delete for good, and says so before it does. Copies to or
 from the network travel down the beam and along the roads. F shows the sky too.
 
+**Archives:** a zip, tar, 7z, rar, deb, rpm or iso file opens in place:
+double-click it and it becomes a lilac crate, strapped over the top, standing
+in the street like a folder, with what's in it laid out behind it (gvfs reads
+it; nothing is unpacked). It's read-only: copy or drag things out of it to
+extract just those, but nothing in it can be renamed, deleted or added to.
+Double-click the crate to close it again. Right-click an archive for
+**Extract here** (into a new folder named after it, beside it, so nothing
+spills out loose; drawn as a copy on the roads) or **Extract to…** (copies
+what's in it: point at a folder and press Ctrl+V). Right-click anything else
+for **Compress…** and choose .zip (opens anywhere), .tar.xz (smallest) or .7z:
+the archive appears beside it, named after it (or after their folder, for
+several). It's made under a hidden name and only takes its real name once
+it's whole. Files copied out of an archive get ordinary permissions, not the
+read-only ones gvfs shows them with.
+
 **Copying and moving:** copies, and moves to another drive, run in the
 background. One that takes a while is drawn on the roads from the folder it
 comes from to the folder it goes to (out to the computer and in again, between

@@ -24,6 +24,8 @@ typedef struct {
     uint8_t  arm : 2;                     /* which arm of the plus it stands on: 0 ahead, 1 right, 2 behind, 3 left */
     uint8_t  has_spot : 1;                /* ox, oz: where it stood last time, from its folder */
     uint8_t  net : 1;                     /* on the network (or a phone): read only when opened, drawn in the sky */
+    uint8_t  arch : 1;                    /* an archive, opened: a folder for now, its insides read through gvfs */
+    uint8_t  inarch : 1;                  /* inside an opened archive: look and copy, don't change; not in the totals */
     uint16_t opened;                      /* order folders were opened in: later = further back */
     /* layout (folders: platform; files: box) */
     float x, z, w, d, h, span;
@@ -61,5 +63,8 @@ int         tree_within(const Tree *t, uint32_t a, uint32_t b);
 void        tree_add_root(Tree *t, uint32_t i);                 /* a new top folder (a drive) */
 void        tree_drop_root(Tree *t, uint32_t i);                /* its drive went away: out of the picture */
 uint32_t    tree_root_at(const Tree *t, const char *path);      /* the top folder with exactly this path, or NONE */
+void        tree_set_alias(uint32_t i, const char *path);       /* what's inside node i is really at path (NULL: no longer) */
+const char *tree_alias(uint32_t i);
+void        tree_set_kind(Tree *t, uint32_t i, int kind);       /* an archive turning into a folder and back */
 
 #endif

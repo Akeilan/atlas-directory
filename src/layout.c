@@ -338,6 +338,16 @@ static void place_self(Tree *t, Scene *s, uint32_t i, float x, float z, int show
     if (z + n->d / 2 > s->maxz) s->maxz = z + n->d / 2;
     if (z - n->d / 2 < s->minz) s->minz = z - n->d / 2;
 
+    if (n->arch) {                               /* an archive, opened: a crate, strapped over the top and down its ends */
+        float y = PLATFORM_H + 0.02f, f = z + n->d / 2, b = z - n->d / 2;
+        for (int k = -1; k <= 1; k += 2) {
+            float sx = x + k * n->w / 4;
+            grow((void **)&s->lines, &s->cap_lines, s->nlines + 6, sizeof(Vec3));
+            s->lines[s->nlines++] = (Vec3){sx, 0.02f, f + 0.01f}; s->lines[s->nlines++] = (Vec3){sx, y, f + 0.01f};
+            s->lines[s->nlines++] = (Vec3){sx, y, f};             s->lines[s->nlines++] = (Vec3){sx, y, b};
+            s->lines[s->nlines++] = (Vec3){sx, y, b - 0.01f};     s->lines[s->nlines++] = (Vec3){sx, 0.02f, b - 0.01f};
+        }
+    }
     pack_files(t, s, i, show_hidden);
     for (uint32_t c = n->first; c != NONE; c = t->n[c].next) {
         Node *fn = &t->n[c];
