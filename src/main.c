@@ -33,6 +33,7 @@
 #include "trash.h"
 #include "xfer.h"
 #include "xshare.h"
+#include "openwith.h"
 #include "layout.h"
 #include "math3d.h"
 #include "ops.h"
@@ -126,10 +127,16 @@ static uint32_t panel_hover = NONE;          /* row under the pointer: a node, o
 #define UP_ROW 0xfffffffdu
 
 /* right-click menu */
-enum { A_OPEN, A_GOTO, A_NEMO, A_CUT, A_COPY, A_PASTE, A_RENAME, A_TRASH, A_NEWDIR, A_PATH, A_SELALL, A_RESTORE, A_PURGE, A_EMPTY };
-typedef struct { int act; char label[64]; } Item;
-static Item menu_items[16];
-static int nmenu = 0, menu_open = 0, menu_x, menu_y, menu_sel = -1;
+enum { A_OPEN, A_GOTO, A_NEMO, A_CUT, A_COPY, A_PASTE, A_RENAME, A_TRASH, A_NEWDIR, A_PATH, A_SELALL, A_RESTORE, A_PURGE, A_EMPTY,
+       A_OPENWITH, A_OWUSUAL, A_NOTHING, A_APP = 100 };
+typedef struct { int act; char label[96]; } Item;
+#define MENU_MAX 24
+static Item menu_items[MENU_MAX];
+/* "Open with…": the menu turns into the list of programs; typing finds others */
+static int ow_mode = 0, ow_make_usual = 0, ow_n = 0;
+static char ow_query[64];
+static char **ow_paths;
+static int nmenu = 0, menu_open = 0, menu_x, menu_y, menu_x0, menu_y0, menu_sel = -1;
 static uint32_t menu_target = NONE;          /* NONE: the ground (the folder you're at) */
 #define MENU_ROW 28
 
@@ -322,8 +329,7 @@ static void fit_all(void)
 
 static void spawn(char *const argv[])
 {
-    pid_t pid;
-    posix_spawnp(&pid, argv[0], NULL, NULL, argv, environ);
+    ow_spawn(argv);
 }
 
 /* a file opens in its usual app; a folder opens here */
@@ -1094,7 +1100,7 @@ static void select_all_here(void)
 
 static void add_item(int act, const char *label)
 {
-    if (nmenu >= 16) return;
+    if (nmenu >= MENU_MAX) return;
     menu_items[nmenu].act = act;
     snprintf(menu_items[nmenu].label, sizeof menu_items[nmenu].label, "%s", label);
     nmenu++;
@@ -1103,7 +1109,7 @@ static void add_item(int act, const char *label)
 static void open_menu(uint32_t target, int x, int y)
 {
     nmenu = 0; menu_target = target; menu_sel = -1;
-    menu_x = x + 2; menu_y = y + 2;
+    menu_x = menu_x0 = x + 2; menu_y = menu_y0 = y + 2;
     if (target == NONE) {                    /* the ground: the folder you're at */
         int tr = trash_root(here());
         if (tr) add_item(A_EMPTY, "Empty the Trash…");
@@ -1116,6 +1122,7 @@ static void open_menu(uint32_t target, int x, int y)
         targets_for(target, &n);
         int dir = tree.n[target].kind == K_DIR;
         if (n == 1 && !(dir && in_trash(target))) add_item(A_OPEN, "Open");
+        if (!in_trash(target) && !trash_root(target)) add_item(A_OPENWITH, "Open with…");
         if (trash_top(target)) add_item(A_RESTORE, n > 1 ? "Put them back" : "Put back");
         if (trash_root(target)) add_item(A_EMPTY, "Empty the Trash…");
         if (nresults && n == 1) add_item(A_GOTO, "Go to its location");
@@ -1128,12 +1135,55 @@ static void open_menu(uint32_t target, int x, int y)
         if (n == 1) add_item(A_PATH, "Copy its path");
         if (n == 1) add_item(A_NEMO, dir ? "Open in Nemo" : "Show in Nemo");
     }
+    menu_open = 1; ow_mode = 0;
+}
+
+/* the menu as a list of programs */
+static void ow_fill(void)
+{
+    nmenu = 0; menu_sel = -1;
+    int n = ow_count(), most = MENU_MAX - 2;
+    for (int k = 0; k < n && k < most; k++) {
+        char l[96];
+        snprintf(l, sizeof l, "%s%s", ow_name(k), ow_usual(k) && !ow_query[0] ? "   · usual" : "");
+        add_item(A_APP + k, l);
+    }
+    if (!n) add_item(A_NOTHING, ow_query[0] ? "No program by that name" : "No program says it can open this");
+    if (ow_kind()) {
+        char l[96];
+        snprintf(l, sizeof l, "      Always use it for this kind: %s", ow_kind());
+        add_item(A_OWUSUAL, l);
+    }
+}
+
+static void ow_refill(void)
+{
+    if (ow_query[0]) ow_find(ow_query); else ow_load(ow_paths, ow_n);
+    ow_fill();
+}
+
+static void ow_begin(uint32_t t)
+{
+    for (int k = 0; k < ow_n; k++) free(ow_paths[k]);
+    free(ow_paths);
+    int n;
+    uint32_t *ids = targets_for(t, &n);
+    ow_paths = calloc((size_t)n + 1, sizeof *ow_paths);
+    ow_n = 0;
+    char p[PATH_MAX];
+    for (int k = 0; k < n; k++) if (!tree_path(&tree, ids[k], p, sizeof p)) ow_paths[ow_n++] = strdup(p);
+    if (!ow_n) { menu_open = 0; return; }
+    ow_mode = 1; ow_make_usual = 0; ow_query[0] = 0;
+    ow_load(ow_paths, ow_n);
+    ow_fill();
     menu_open = 1;
+    SDL_StartTextInput();                     /* typing finds another program */
 }
 
 static float menu_width(void)
 {
     float w = 120;
+    if (ow_mode) w = 300;
     for (int k = 0; k < nmenu; k++) { float t = text_width(14, menu_items[k].label); if (t > w) w = t; }
     return w + 32;
 }
@@ -1148,6 +1198,19 @@ static int menu_item_at(int x, int y)
 static void menu_do(int k)
 {
     uint32_t t = menu_target;
+    if (k >= 0 && k < nmenu) {                /* these keep the menu open */
+        int a = menu_items[k].act;
+        if (a == A_OPENWITH) { ow_begin(t); return; }
+        if (a == A_OWUSUAL) { ow_make_usual = !ow_make_usual; menu_open = 1; return; }
+        if (a == A_NOTHING) { menu_open = 1; return; }
+        if (a >= A_APP) {
+            char msg[512];
+            ow_launch(a - A_APP, ow_paths, ow_n, ow_make_usual, msg, sizeof msg);
+            menu_open = 0;
+            say(msg);
+            return;
+        }
+    }
     menu_open = 0;
     if (k < 0 || k >= nmenu) return;
     char path[PATH_MAX];
@@ -1173,6 +1236,7 @@ static void draw_menu(void)
 {
     if (!menu_open) return;
     float w = menu_width(), h = 30 + MENU_ROW * nmenu + 6;
+    menu_x = menu_x0; menu_y = menu_y0;       /* where it was asked for, as far as it fits */
     if (menu_x + w > win_w) menu_x = win_w - (int)w - 4;
     if (menu_y + h > win_h) menu_y = win_h - (int)h - 4;
     const uint8_t BG[4] = {18, 14, 44, 240}, EDGE[4] = {79, 227, 255, 255}, SEL[4] = {255, 79, 216, 110};
@@ -1181,15 +1245,24 @@ static void draw_menu(void)
     char name[80];
     int n = 0;
     if (menu_target != NONE) targets_for(menu_target, &n);
-    if (menu_target == NONE) snprintf(name, sizeof name, "%s", short_name(here()));
+    if (ow_mode && ow_query[0]) snprintf(name, sizeof name, "Find a program: %s_", ow_query);
+    else if (ow_mode) snprintf(name, sizeof name, "Open %s with  (type to find another)", ow_n > 1 ? "them" : short_name(menu_target));
+    else if (menu_target == NONE) snprintf(name, sizeof name, "%s", short_name(here()));
     else if (n > 1) snprintf(name, sizeof name, "%d selected", n);
     else snprintf(name, sizeof name, "%s", short_name(menu_target));
     text_draw(menu_x + 14, menu_y + 20, 12, name, DIM);
     for (int k = 0; k < nmenu; k++) {
         float y = menu_y + 30 + k * MENU_ROW;
         if (k == menu_sel) text_rect(menu_x + 3, y, w - 6, MENU_ROW, SEL);
+        int a = menu_items[k].act;
+        if (a == A_OWUSUAL) {                 /* a tick box, under a line */
+            text_rect(menu_x + 8, y, w - 16, 1, (const uint8_t[4]){79, 227, 255, 90});
+            text_rect(menu_x + 15, y + 8, 13, 13, EDGE);
+            text_rect(menu_x + 16, y + 9, 11, 11, BG);
+            if (ow_make_usual) text_rect(menu_x + 18, y + 11, 7, 7, PINK);
+        }
         text_draw(menu_x + 14, y + 19, 14, menu_items[k].label,
-                  menu_items[k].act == A_TRASH ? PINK : WHITE);
+                  a == A_TRASH ? PINK : a == A_NOTHING || a == A_OWUSUAL ? DIM : WHITE);
     }
 }
 
@@ -2164,7 +2237,8 @@ int main(int argc, char **argv)
         int busy = tree_changed || editing || ops_copying() || nchanged || want_previews;
         int have = animating || dirty ? SDL_PollEvent(&ev)
                  : SDL_WaitEventTimeout(&ev, carrying != NONE ? 20 : busy ? 100 : notice[0] ? 250 : 1000);
-        if (carrying != NONE) carry_check();        /* the pointer may be over another program */
+        if (carrying != NONE) carry_check();
+        if (ow_mode && !menu_open) { ow_mode = 0; if (!editing) SDL_StopTextInput(); }        /* the pointer may be over another program */
         if (notice[0] && now() - notice_at > 6) { notice[0] = 0; dirty = 1; }
         if (editing) dirty = 1;
         for (; have; have = SDL_PollEvent(&ev)) {
@@ -2339,6 +2413,12 @@ int main(int argc, char **argv)
                 need_pick = 1; dirty = 1;
                 break;
             case SDL_TEXTINPUT:
+                if (menu_open && ow_mode) {
+                    if (strlen(ow_query) + strlen(ev.text.text) < sizeof ow_query) strcat(ow_query, ev.text.text);
+                    ow_refill();
+                    dirty = 1;
+                    break;
+                }
                 if (editing) {
                     if (swallow_key && !strcmp(ev.text.text, "/")) { swallow_key = 0; break; }
                     swallow_key = 0;
@@ -2377,7 +2457,15 @@ int main(int argc, char **argv)
                     }
                 }
                 if (menu_open) {
-                    if (k == SDLK_ESCAPE) menu_open = 0;
+                    if (k == SDLK_ESCAPE && ow_mode && ow_query[0]) { ow_query[0] = 0; ow_refill(); }
+                    else if (k == SDLK_ESCAPE) menu_open = 0;
+                    else if (k == SDLK_BACKSPACE && ow_mode) {
+                        size_t l = strlen(ow_query);
+                        if (!l) break;
+                        do l--; while (l > 0 && ((unsigned char)ow_query[l] & 0xC0) == 0x80);
+                        ow_query[l] = 0;
+                        ow_refill();
+                    }
                     else if (k == SDLK_DOWN) menu_sel = (menu_sel + 1) % nmenu;
                     else if (k == SDLK_UP) menu_sel = (menu_sel + nmenu - 1) % nmenu;
                     else if ((k == SDLK_RETURN || k == SDLK_KP_ENTER) && menu_sel >= 0) menu_do(menu_sel);

@@ -87,6 +87,12 @@ it to Put back (Ctrl+Z puts it back in the Trash) or Delete for good; Empty
 clears the lot. Deleting for good always asks first. Drag things onto the button
 to put them in the Trash. Esc, or the button again, brings the list back.
 
+**Open with:** right-click a file (or several) and choose Open with… for the
+programs that can open it, the usual one first. Type to find any other program
+by name. Tick "Always use it for this kind" before choosing to make that program
+the usual one for files of that kind (the same setting Nemo and the rest of the
+desktop use).
+
 **Other programs:** Ctrl+C / Ctrl+X here can be pasted in Nemo, on the desktop
 or into a chat, and the other way round. Drag files out of the window onto
 another program (a browser's upload box, a chat, Nemo), or drag them in from one:
