@@ -8,7 +8,11 @@ so a huge file doesn't swallow its neighbours.
 
 Opening a folder never pushes the others aside: its subfolders appear in a row
 behind everything already laid out, at the end of a road running straight back
-from it. The last folder you opened is always the furthest back. Inspired by the 3D file browsers of the 1990s (SGI's FSN,
+from it. The last folder you opened is always the furthest back. A folder with
+many subfolders doesn't make one long row: they wrap into a block of even rows
+behind it, like a city block, the road running up an aisle in the middle and a
+cross street in front of each row. Open one of those and its own row goes right
+behind its row, the rows further back making way. Inspired by the 3D file browsers of the 1990s (SGI's FSN,
 fsv); new code, original look.
 
 ```bash
