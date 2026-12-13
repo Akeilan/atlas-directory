@@ -32,7 +32,11 @@ struct Scanner {
     Result *done, *done_tail;
     int stop, working;
     unsigned wake;
+    int shallow;                   /* the network's: a folder's subfolders aren't read till they're opened */
 };
+
+static Scanner *net_reader;
+static int (*on_net)(const char *path);
 
 static void push_work(Scanner *s, uint32_t dir, dev_t dev, const char *path)
 {
@@ -138,8 +142,25 @@ Scanner *scan_start(Tree *t, const char *root, unsigned wake_event)
     return s;
 }
 
+Scanner *scan_start_net(unsigned wake_event, int (*is_net)(const char *path))
+{
+    Scanner *s = calloc(1, sizeof *s);
+    pthread_mutex_init(&s->lock, NULL);
+    pthread_cond_init(&s->cond, NULL);
+    s->wake = wake_event;
+    s->shallow = 1;
+    pthread_create(&s->thread, NULL, thread_main, s);
+    net_reader = s; on_net = is_net;
+    return s;
+}
+
 uint32_t scan_add_root(Scanner *s, Tree *t, const char *path)
 {
+    if (net_reader && s != net_reader && on_net(path)) {
+        uint32_t r = scan_add_root(net_reader, t, path);
+        if (r != NONE) t->n[r].net = 1;
+        return r;
+    }
     struct stat st;
     if (stat(path, &st) != 0) memset(&st, 0, sizeof st);
     uint32_t r = tree_add(t, NONE, path, K_DIR, 0, st.st_mtime, 0);
@@ -174,7 +195,7 @@ uint32_t scan_merge(Scanner *s, Tree *t)
             uint32_t id = tree_add(t, r->dir, e->name, e->kind, e->size, e->mtime, e->exec);
             if (id == NONE) break;
             added++;
-            if (e->kind == K_DIR && base + strlen(e->name) + 2 < sizeof path) {
+            if (e->kind == K_DIR && !s->shallow && base + strlen(e->name) + 2 < sizeof path) {
                 memcpy(path, r->path, base);
                 size_t p = base;
                 if (p == 0 || path[p - 1] != '/') path[p++] = '/';
@@ -209,6 +230,7 @@ void scan_stop(Scanner *s)
 /* read one more folder later on (made, copied or moved in after the scan) */
 void scan_folder(Scanner *s, uint32_t dir, const char *path)
 {
+    if (net_reader && s != net_reader && on_net(path)) s = net_reader;
     struct stat st;
     if (stat(path, &st) != 0) return;
     pthread_mutex_lock(&s->lock);

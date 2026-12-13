@@ -88,7 +88,7 @@ void preview_update(const Scene *s, Mat4 vp, int w, int h)
         float px = b->w / depth * (float)h * 1.035f;       /* 1 / (2 tan(fov/2)) */
         if (px < MIN_PX || sx < -px || sy < -px || sx > w + px || sy > h + px) continue;
         const Node *f = &T->n[b->id];
-        if (f->kind != K_FILE || !f->size || (f->cat != C_IMAGE && f->cat != C_VIDEO && f->cat != C_AUDIO)) continue;
+        if (f->net || f->kind != K_FILE || !f->size || (f->cat != C_IMAGE && f->cat != C_VIDEO && f->cat != C_AUDIO)) continue;
         if (!thumb_can(tree_name(T, b->id))) continue;
         if (n == cap) { cap = cap ? cap * 2 : 1024; want = realloc(want, cap * sizeof *want); }
         want[n++] = (Want){b->id, px};

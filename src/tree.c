@@ -77,6 +77,7 @@ uint32_t tree_add(Tree *t, uint32_t parent, const char *name, int kind, uint64_t
 
     if (parent != NONE) {
         Node *p = &t->n[parent];
+        n->net = p->net;                              /* what's on the network is all on the network */
         if (p->last == NONE) p->first = i; else t->n[p->last].next = i;
         p->last = i;
         if (kind == K_DIR) p->ndirs++; else p->nfiles++;

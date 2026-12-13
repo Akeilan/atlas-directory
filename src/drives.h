@@ -12,7 +12,7 @@
 #define MAX_PARTS  12
 
 typedef struct {
-    char     dev[64];            /* /dev/sdb3: what mounting is asked for */
+    char     dev[512];           /* /dev/sdb3: what mounting is asked for (on the network: its address) */
     char     name[128];          /* its label, or "partition 3" */
     char     fstype[24];
     char     mount[PATH_MAX];    /* "" when not mounted */
@@ -25,6 +25,7 @@ typedef struct {
     char     model[96];
     uint64_t size;
     uint8_t  removable, rom;
+    uint8_t  net;                /* a computer on the network: its parts are shared folders, dev their address */
     int      nparts;
     Part     parts[MAX_PARTS];
 } Drive;

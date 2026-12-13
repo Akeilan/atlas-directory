@@ -46,24 +46,26 @@
 #include "text.h"
 #include "tree.h"
 #include "watch.h"
+#include "network.h"
+#include <glib.h>
 
 extern char **environ;
 
-typedef struct { float tx, tz, yaw, pitch, dist; } Cam;
+typedef struct { float tx, tz, yaw, pitch, dist, ty; } Cam;   /* ty: how high the point looked at is (up in the sky, for the network) */
 
 static Tree tree;
 static Scene scene;
-static Scanner *scanner;
-static Cam cam = {0, 0, 0, 0.873f, 30}, cam_from, cam_to;   /* starts looking down at 50 degrees */
+static Scanner *scanner, *netscan;
+static Cam cam = {0, 0, 0, 0.873f, 30, 0}, cam_from, cam_to;   /* starts looking down at 50 degrees */
 static double anim_t = 1;                 /* 0..1 while flying */
 static uint32_t hover = NONE, focus = 0;
 static uint32_t drv_hover = NONE;           /* a drive's island, base, gauge or mark under the pointer */
 
 /* the drives: island 0 holds the start folder; the others, one per drive */
-static Drive drv[MAX_DRIVES];
+static Drive drv[MAX_DRIVES * 2];               /* the drives, then the computers on the network */
 static int ndrv;
-static Island isl[MAX_DRIVES + 1];
-static int nisl, isl_drive[MAX_DRIVES + 1], isl_home_part = -1;
+static Island isl[MAX_DRIVES * 2 + 1];
+static int nisl, isl_drive[MAX_DRIVES * 2 + 1], isl_home_part = -1;
 static Island trashes;                        /* the Trash folders: home's, and other drives' own (not drawn) */
 static int trash_on = 0;                      /* the list on the right shows the Trash */
 static char trash_lbl[ISLAND_PARTS][96];      /* "Trash", "Trash on Music" */
@@ -84,7 +86,7 @@ static float box_x0, box_y0, box_x1 = -1, box_y1;
 static float button_w(const char *key, const char *label);
 static void button_draw(float x, float y, const char *key, const char *label, int act, int on);
 static int button_at(int x, int y);
-static char isl_key[MAX_DRIVES + 1][64];
+static char isl_key[MAX_DRIVES * 2 + 1][64];
 static int save_mode;
 static void inspect(uint32_t i);
 static int show_hidden = 0, win_w = 1280, win_h = 800;
@@ -105,7 +107,7 @@ static char shown_query[256];
 static uint32_t marked = NONE;               /* glows after "go to its location" */
 
 /* the text box: searching, renaming */
-enum { E_NONE, E_SEARCH, E_RENAME, E_SAVE };
+enum { E_NONE, E_SEARCH, E_RENAME, E_SAVE, E_CONNECT };
 static int editing = E_NONE, swallow_key = 0;
 static char edit_buf[1024];
 static uint32_t edit_target = NONE;
@@ -130,7 +132,7 @@ static uint32_t panel_hover = NONE;          /* row under the pointer: a node, o
 
 /* right-click menu */
 enum { A_OPEN, A_GOTO, A_NEMO, A_CUT, A_COPY, A_PASTE, A_RENAME, A_TRASH, A_NEWDIR, A_PATH, A_SELALL, A_RESTORE, A_PURGE, A_EMPTY,
-       A_OPENWITH, A_OWUSUAL, A_NOTHING, A_PAUSE, A_CANCEL, A_PIN, A_UNPIN, A_APP = 100 };
+       A_OPENWITH, A_OWUSUAL, A_NOTHING, A_PAUSE, A_CANCEL, A_PIN, A_UNPIN, A_CONNECT, A_APP = 100 };
 typedef struct { int act; char label[96]; } Item;
 #define MENU_MAX 24
 static Item menu_items[MENU_MAX];
@@ -228,6 +230,10 @@ static const char *short_name(uint32_t i)       /* a top folder shows its last p
 {
     int tp = top(i) ? trash_root(i) : 0;
     if (tp) return trash_lbl[tp - 1];
+    if (top(i) && tree.n[i].net)                 /* a network share: the name it goes by, not gvfs's for it */
+        for (int k = 0; k < nisl; k++)
+            for (int p = 0; p < isl[k].nparts; p++)
+                if (isl[k].root[p] == i && isl_drive[k] >= 0 && p < drv[isl_drive[k]].nparts) return drv[isl_drive[k]].parts[p].name;
     const char *nm = tree_name(&tree, i);
     const char *sl = top(i) ? strrchr(nm, '/') : NULL;
     return sl && sl[1] ? sl + 1 : nm;
@@ -244,7 +250,7 @@ static int view_w(void) { return panel_on && win_w > PANEL_W * 2 ? win_w - PANEL
 static void eye_of(const Cam *c, float e[3])
 {
     e[0] = c->tx + c->dist * sinf(c->yaw) * cosf(c->pitch);
-    e[1] = c->dist * sinf(c->pitch);
+    e[1] = c->ty + c->dist * sinf(c->pitch);
     e[2] = c->tz + c->dist * cosf(c->yaw) * cosf(c->pitch);
 }
 
@@ -252,7 +258,7 @@ static Mat4 view_proj(float eye[3])
 {
     eye_of(&cam, eye);
     Mat4 p = mat_perspective(0.9f, (float)view_w() / (float)win_h, 0.3f, 4000);
-    Mat4 v = mat_lookat(eye[0], eye[1], eye[2], cam.tx, 0.6f, cam.tz);
+    Mat4 v = mat_lookat(eye[0], eye[1], eye[2], cam.tx, cam.ty + 0.6f, cam.tz);
     return mat_mul(p, v);
 }
 
@@ -260,7 +266,7 @@ static void fly_to(float tx, float tz, float dist)
 {
     cam_from = cam;
     cam_to = cam;
-    cam_to.tx = tx; cam_to.tz = tz; cam_to.dist = dist;
+    cam_to.tx = tx; cam_to.tz = tz; cam_to.dist = dist; cam_to.ty = 0;
     anim_t = 0;
 }
 
@@ -281,6 +287,15 @@ static void open_dir(uint32_t i)            /* unfold a folder; its row goes to 
     n->collapsed = 0;
     if (open_count < 65535) open_count++;
     n->opened = open_count;
+    if (n->net && !n->scanned) {                /* on the network: read it now it's wanted */
+        static GHashTable *asked;
+        if (!asked) asked = g_hash_table_new(NULL, NULL);
+        char p[PATH_MAX];
+        if (!g_hash_table_contains(asked, GUINT_TO_POINTER(i)) && !tree_path(&tree, i, p, sizeof p)) {
+            g_hash_table_add(asked, GUINT_TO_POINTER(i));
+            scan_folder(netscan, i, p);
+        }
+    }
 }
 
 /* a transfer's destination: opened, if it isn't already, so what arrives can be
@@ -372,10 +387,12 @@ static void fly_to_node(uint32_t i)
         float wx, wz;
         arm_world(&scene, a, lx, (nearz + farz) / 2, &wx, &wz);
         fly_to(wx, wz, size + 8);
+        cam_to.ty = node_y(n);
         face_arm(a);
     } else {
         focus = n->parent;
         fly_to(n->x, n->z, 7 + n->h);
+        cam_to.ty = node_y(n);
         face_arm(n->arm);
     }
 }
@@ -388,7 +405,30 @@ static void fit_all(void)
     float aspect = (float)view_w() / (float)win_h, half = tanf(0.45f) * aspect;   /* wide: far enough to see both ends */
     if (wx / 2 / half * 1.15f > dist) dist = wx / 2 / half * 1.15f;
     focus = 0;
-    fly_to((scene.minx + scene.maxx) / 2, (scene.minz + scene.maxz) / 2, dist);
+    float cx = (scene.minx + scene.maxx) / 2, cz = (scene.minz + scene.maxz) / 2, top = 0;
+    for (int k = 0; k < nisl; k++) if (isl[k].sky) top = SKY_Y + 2;   /* the network up in the sky: in view too */
+    if (top > 0) {                              /* back off till every corner of it all is on screen */
+        Cam c = cam;
+        c.tx = cx; c.tz = cz; c.ty = top / 2;
+        for (int it = 0; it < 40; it++) {
+            c.dist = dist;
+            float e[3];
+            eye_of(&c, e);
+            Mat4 vp = mat_mul(mat_perspective(0.9f, aspect, 0.3f, 4000), mat_lookat(e[0], e[1], e[2], c.tx, c.ty + 0.6f, c.tz));
+            int in = 1;
+            for (int q = 0; q < 8 && in; q++) {
+                float sx, sy, d;
+                in = project(vp, q & 1 ? scene.maxx : scene.minx, q & 2 ? top : 0, q & 4 ? scene.maxz : scene.minz,
+                             view_w(), win_h, &sx, &sy, &d) && sx > 0 && sx < view_w() && sy > 40 && sy < win_h - 40;
+            }
+            if (in) break;
+            dist *= 1.12f;
+        }
+        fly_to(cx, cz, dist);
+        cam_to.ty = top / 2;
+        return;
+    }
+    fly_to(cx, cz, dist);
 }
 
 static void spawn(char *const argv[])
@@ -693,12 +733,13 @@ static float fullness(const Part *q)
  * leaves the picture */
 static void refresh_islands(void)
 {
-    Island old[MAX_DRIVES + 1];
-    char oldkey[MAX_DRIVES + 1][64];
+    Island old[MAX_DRIVES * 2 + 1];
+    char oldkey[MAX_DRIVES * 2 + 1][64];
     int nold = nisl;
     memcpy(old, isl, sizeof isl);
     memcpy(oldkey, isl_key, sizeof isl_key);
     ndrv = drives_get(drv, MAX_DRIVES);
+    ndrv += network_get(drv + ndrv, MAX_DRIVES);
 
     char start[PATH_MAX] = "";                  /* which drive the start folder is on */
     tree_path(&tree, 0, start, sizeof start);
@@ -709,7 +750,7 @@ static void refresh_islands(void)
         for (int p = 0; p < drv[d].nparts; p++) {
             const Part *q = &drv[d].parts[p];
             size_t l = strlen(q->mount);
-            if (!q->mounted || strncmp(start, q->mount, l) || (l > 1 && start[l] && start[l] != '/')) continue;
+            if (drv[d].net || !q->mounted || strncmp(start, q->mount, l) || (l > 1 && start[l] && start[l] != '/')) continue;
             if (home < 0 || l > best) { home = d; best = l; isl_home_part = p; }
         }
     nisl = 0;
@@ -719,12 +760,13 @@ static void refresh_islands(void)
     h->full[0] = home >= 0 ? fullness(&drv[home].parts[isl_home_part]) : -1;
     isl_drive[nisl] = home;
     snprintf(isl_key[nisl++], sizeof *isl_key, "start");
-    for (int pass = 0; pass < 2; pass++)        /* drives inside the computer first, then the ones that come out */
-        for (int d = 0; d < ndrv && nisl <= MAX_DRIVES; d++) {
+    for (int pass = 0; pass < 3; pass++)        /* drives inside the computer first, then the ones that come out, then the network */
+        for (int d = 0; d < ndrv && nisl <= MAX_DRIVES * 2; d++) {
             Drive *dv = &drv[d];
-            if (d == home || !dv->nparts || (dv->removable || dv->rom) != pass) continue;
+            if (d == home || !dv->nparts || (dv->net ? 2 : (dv->removable || dv->rom)) != pass) continue;
             Island *is = &isl[nisl];
             memset(is, 0, sizeof *is);
+            is->sky = dv->net;
             isl_drive[nisl] = d;
             snprintf(isl_key[nisl], sizeof *isl_key, "%s", dv->dev);
             is->nparts = dv->nparts < ISLAND_PARTS ? dv->nparts : ISLAND_PARTS;
@@ -739,6 +781,10 @@ static void refresh_islands(void)
             }
             if (eject < 0) eject = spare >= 0 ? spare : 0;
             is->eject = (dv->removable || dv->rom) ? eject : -1;
+            if (dv->net) {                       /* the network: disconnect, once something's connected */
+                is->eject = -1;
+                for (int p = 0; p < is->nparts && is->eject < 0; p++) if (dv->parts[p].mounted) is->eject = p;
+            }
             for (int o = 0; o < nold; o++)        /* things only ever move right: keep where they stood */
                 if (!strcmp(oldkey[o], isl_key[nisl]) && old[o].nparts == is->nparts)
                     memcpy(is->part_x, old[o].part_x, sizeof is->part_x);
@@ -758,7 +804,7 @@ static void refresh_islands(void)
         for (int d = 0; d < ndrv; d++)
             for (int p = 0; p < drv[d].nparts && np < ISLAND_PARTS; p++) {
                 const Part *q = &drv[d].parts[p];
-                if (!q->mounted || !strcmp(q->mount, "/")) continue;
+                if (drv[d].net || !q->mounted || !strcmp(q->mount, "/")) continue;
                 for (int form = 0; form < 2; form++) {
                     if (form == 0) snprintf(f, sizeof f, "%s/.Trash-%u/files", q->mount, (unsigned)getuid());
                     else snprintf(f, sizeof f, "%s/.Trash/%u/files", q->mount, (unsigned)getuid());
@@ -815,6 +861,17 @@ static void drive_click(uint32_t id, int twice)
     uint32_t what = DRV_WHAT(id);
     if (!dv) return;
     char sz[32];
+    if (dv->net) {                               /* a computer on the network, or a phone */
+        if (what == DW_EJECT) {
+            if (ops_copying()) { say("Wait for the copying to finish, then disconnect"); return; }
+            sayf("Disconnecting from %s…", dv->model);
+            network_disconnect(dv);
+        } else if (what == DW_BASE && q) {
+            if (!twice) sayf("%s isn't connected: double-click to connect", q->name);
+            else { sayf("Connecting to %s… (if it asks, type the password in the box that opens)", dv->model); network_connect(q->dev); }
+        } else if (what != DW_BASE) inspect(NONE);
+        return;
+    }
     switch (what) {
     case DW_EJECT:
         if (save_mode) { say("Eject it after saving"); break; }
@@ -852,6 +909,27 @@ static void drive_words(uint32_t id, char *name, size_t nl, char *line, size_t l
     char a[32], b[32], c[32];
     name[0] = line[0] = 0;
     if (!dv) return;
+    if (dv->net) {
+        int on = 0, n = dv->nparts;
+        for (int p = 0; p < n; p++) on += dv->parts[p].mounted;
+        int phone = q && (!strcmp(q->fstype, "mtp") || !strcmp(q->fstype, "gphoto2"));
+        switch (DRV_WHAT(id)) {
+        case DW_SLAB:
+            snprintf(name, nl, "%s", dv->model);
+            snprintf(line, ll, "%s · %d of %d connected", phone ? "on USB" : "on the network", on, n);
+            break;
+        case DW_EJECT:
+            snprintf(name, nl, "Disconnect %s", dv->model);
+            snprintf(line, ll, "click: disconnect everything on it");
+            break;
+        default:
+            if (!q) break;
+            snprintf(name, nl, "%s", q->name);
+            snprintf(line, ll, "%s · %s", q->fstype, q->mounted ? "connected" : "not connected · double-click to connect");
+            break;
+        }
+        return;
+    }
     switch (DRV_WHAT(id)) {
     case DW_SLAB: {
         int on = 0, n = dv->nparts;
@@ -998,7 +1076,7 @@ static void draw_pins(Mat4 vp, int w, int h)
         uint32_t i = pins[k];
         if (!tree_alive(&tree, i) || tree.n[i].kind != K_DIR || !tree_visible(&tree, i, show_hidden)) continue;
         const Node *d = &tree.n[i];
-        float x = d->x, y = PLATFORM_H, z = d->z;
+        float x = d->x, y = node_y(d) + PLATFORM_H, z = d->z;
         float *q = poles + 6 * np++;             /* the pole */
         q[0] = x; q[1] = y; q[2] = z; q[3] = x; q[4] = y + H; q[5] = z;
         for (int r = 0; r <= FILL; r++) {        /* a pennant, in close strokes, with a ripple */
@@ -1037,7 +1115,7 @@ static void draw_sel_rays(Mat4 vp)
         const Node *n = &tree.n[i];
         if (n->kind == K_DIR || n->parent == NONE || !tree_visible(&tree, n->parent, show_hidden)) continue;
         if (n->hidden && !show_hidden) continue;
-        render_rays(vp, n->x, PLATFORM_H + n->h, n->z, n->w, n->d);
+        render_rays(vp, n->x, node_y(n) + PLATFORM_H + n->h, n->z, n->w, n->d);
         shown++;
     }
     sel_rays_shown = shown;
@@ -1108,6 +1186,18 @@ static void end_edit(int accept)
     if (!accept) return;
     if (mode == E_SEARCH) run_search(edit_buf);
     else if (mode == E_RENAME && ops_rename(edit_target, edit_buf)) relayout_soon();
+    else if (mode == E_CONNECT) {
+        char a[600], *s = g_strstrip(edit_buf);
+        if (!*s) return;
+        if (s[0] == '\\' && s[1] == '\\') {             /* \\server\share */
+            snprintf(a, sizeof a, "smb://%s", s + 2);
+            for (char *c = a; *c; c++) if (*c == '\\') *c = '/';
+        } else if (strstr(s, "://")) snprintf(a, sizeof a, "%s", s);
+        else snprintf(a, sizeof a, "smb://%s", s);     /* a bare name or number: Windows-style sharing, as most boxes speak it */
+        if (!strncmp(a, "smb://", 6) && !strchr(a + 6, '/')) strcat(a, "/");
+        sayf("Connecting to %s… (if it asks, type the password in the box that opens)", a);
+        network_add(a);
+    }
 }
 
 /* ---- file actions ------------------------------------------------------------------ */
@@ -1179,6 +1269,8 @@ static void do_restore(uint32_t i)
     if (ops_restore(tmp, m)) { sel_prune(); prune_results(); relayout_soon(); }
 }
 
+static int confirm_net;                         /* what's to go is on the network, where there's no Trash */
+
 static void ask_purge(uint32_t i)
 {
     int n;
@@ -1186,7 +1278,9 @@ static void ask_purge(uint32_t i)
     free(confirm_ids);
     confirm_ids = malloc(((size_t)n + 1) * sizeof *confirm_ids);
     nconfirm = 0;
-    for (int k = 0; k < n; k++) if (in_trash(t[k])) confirm_ids[nconfirm++] = t[k];
+    confirm_net = 0;
+    for (int k = 0; k < n; k++)
+        if (in_trash(t[k]) || tree.n[t[k]].net) { confirm_ids[nconfirm++] = t[k]; confirm_net |= tree.n[t[k]].net; }
     if (nconfirm) confirm = Q_PURGE;
 }
 
@@ -1232,8 +1326,9 @@ static void do_trash(uint32_t i)
     {
         int n, all = 1;
         uint32_t *t = targets_for(i, &n);
-        for (int k = 0; k < n; k++) if (!in_trash(t[k])) all = 0;
-        if (n && all) { ask_purge(i); return; }   /* already in the Trash: delete for good? */
+        int net = 0;
+        for (int k = 0; k < n; k++) { if (!in_trash(t[k])) all = 0; net |= tree.n[t[k]].net; }
+        if (n && (all || net)) { ask_purge(i); return; }   /* already in the Trash, or on the network (no Trash there): delete for good? */
     }
     int n;
     uint32_t *t = targets_for(i, &n);
@@ -1304,6 +1399,7 @@ static void open_menu(uint32_t target, int x, int y)
         if (!tr && (nclip || xshare_has_files())) add_item(A_PASTE, clip_cut && xshare_ours() ? "Move here (paste)" : "Paste here");
         add_item(A_SELALL, "Select everything here");
         add_item(A_NEMO, "Open this folder in Nemo");
+        if (!save_mode) add_item(A_CONNECT, "Connect to a server…");
     } else {
         int n;
         targets_for(target, &n);
@@ -1317,6 +1413,7 @@ static void open_menu(uint32_t target, int x, int y)
         if (dir && !trash_root(target) && (nclip || xshare_has_files())) add_item(A_PASTE, clip_cut && xshare_ours() ? "Move into this folder" : "Paste into this folder");
         if (n == 1 && !top(target) && !trash_top(target)) add_item(A_RENAME, "Rename…");   /* in the Trash its name is its record */
         if (in_trash(target)) add_item(A_PURGE, n > 1 ? "Delete them for good…" : "Delete for good…");
+        else if (!top(target) && tree.n[target].net) add_item(A_TRASH, n > 1 ? "Delete them for good…" : "Delete for good…");   /* no Trash on the network */
         else if (!top(target)) add_item(A_TRASH, n > 1 ? "Move them to the Trash" : "Move to the Trash");
         if (dir && !trash_root(target)) add_item(A_NEWDIR, "New folder inside");
         if (n == 1 && dir && !in_trash(target) && !trash_root(target))
@@ -1407,6 +1504,7 @@ static void menu_do(int k)
     case A_OPEN:   open_node(t); break;
     case A_GOTO:   go_to_location(t); break;
     case A_NEMO:   open_in_nemo(t == NONE ? here() : t); break;
+    case A_CONNECT: start_edit(E_CONNECT, NONE, "", 0); break;
     case A_CUT:    do_copy(t, 1); break;
     case A_COPY:   do_copy(t, 0); break;
     case A_PASTE:  do_paste(t == NONE ? here() : t); break;
@@ -1861,12 +1959,14 @@ static void drive_labels(Mat4 vp, int far)
         const Island *is = &isl[k];
         const Drive *dv = isl_drive[k] >= 0 ? &drv[isl_drive[k]] : NULL;
         float sx, sy, depth;
-        float lx, lz;
-        arm_world(&scene, is->arm, (is->x0 + is->x1) / 2, is->z1, &lx, &lz);
-        if (dv && project(vp, lx, 0, lz, view_w(), win_h, &sx, &sy, &depth) && (far ? depth >= 140 : depth < 140) && depth < 400) {
+        float lx, lz, ly = is->sky ? SKY_Y : 0;
+        if (is->sky) { lx = (is->x0 + is->x1) / 2; lz = is->z1; }   /* the sky's are laid out where they float */
+        else arm_world(&scene, is->arm, (is->x0 + is->x1) / 2, is->z1, &lx, &lz);
+        if (dv && project(vp, lx, ly, lz, view_w(), win_h, &sx, &sy, &depth) && (far ? depth >= 140 : depth < 140) && depth < 400) {
             char h[160], sz[32], dn[128];
             human(dv->size, sz, sizeof sz);
-            snprintf(h, sizeof h, "%s · %s", drive_name(dv, dn, sizeof dn), sz);
+            if (dv->net) snprintf(h, sizeof h, "%s", dv->model);
+            else snprintf(h, sizeof h, "%s · %s", drive_name(dv, dn, sizeof dn), sz);
             float w = text_width(13, h);
             for (int tries = 0; tries < 3; tries++, sy += 21)     /* just below the island's front edge, or lower */
                 if (occupy(sx - w / 2 - 6, sy + 2, sx + w / 2 + 6, sy + 22)) {
@@ -1877,8 +1977,9 @@ static void drive_labels(Mat4 vp, int far)
         }
         for (int p = 0; p < is->nparts && dv && k > 0 && far; p++) {
             if (is->root[p] != NONE || p >= dv->nparts) continue;
-            arm_world(&scene, is->arm, is->base_x[p], is->base_d[p] / 2, &lx, &lz);
-            if (!project(vp, lx, PLATFORM_H, lz, view_w(), win_h, &sx, &sy, &depth) || depth > 320) continue;
+            if (is->sky) { lx = is->base_x[p]; lz = is->base_d[p] / 2 + is->sky_dz; }
+            else arm_world(&scene, is->arm, is->base_x[p], is->base_d[p] / 2, &lx, &lz);
+            if (!project(vp, lx, ly + PLATFORM_H, lz, view_w(), win_h, &sx, &sy, &depth) || depth > 320) continue;
             const char *nm = dv->parts[p].name;
             float w = text_width(13, nm);
             if (!occupy(sx - w / 2 - 4, sy + 4, sx + w / 2 + 4, sy + 23)) continue;
@@ -1907,7 +2008,7 @@ static void draw_labels(Mat4 vp)
         float sx, sy, depth;
         float gx, gz;
         node_front(&scene, g, &gx, &gz);
-        if (project(vp, gx, PLATFORM_H + g->h, gz, view_w(), win_h, &sx, &sy, &depth)) {
+        if (project(vp, gx, node_y(g) + PLATFORM_H + g->h, gz, view_w(), win_h, &sx, &sy, &depth)) {
             char h[PATH_MAX];
             fit_name(tree_name(&tree, ghost), 14, 420, h, sizeof h);
             float w = text_width(14, h);
@@ -1945,7 +2046,7 @@ static void draw_labels(Mat4 vp)
         uint32_t id = scene.dirs[k];
         Node *d = &tree.n[id];
         float sx, sy, depth;
-        if (!project(vp, d->x, PLATFORM_H, d->z, view_w(), win_h, &sx, &sy, &depth)) continue;
+        if (!project(vp, d->x, node_y(d) + PLATFORM_H, d->z, view_w(), win_h, &sx, &sy, &depth)) continue;
         float reach = (d->w > d->d ? d->w : d->d) / 2;
         if (depth - reach > 320 || sx < -win_w || sx > 2 * win_w || sy < -win_h || sy > 2 * win_h) continue;
         cand[n++] = (Cand){sx, sy, depth - reach, id};
@@ -1955,7 +2056,7 @@ static void draw_labels(Mat4 vp)
         const Group *g = &scene.groups[k];
         float sx, sy, depth;
         if (g->count < 2 || g->first >= tree.count ||
-            !project(vp, g->x, PLATFORM_H, g->z, view_w(), win_h, &sx, &sy, &depth) || depth > 45 + g->w * 5) continue;
+            !project(vp, g->x, node_y(&tree.n[g->first]) + PLATFORM_H, g->z, view_w(), win_h, &sx, &sy, &depth) || depth > 45 + g->w * 5) continue;
         const char *type = tree_type(&tree, g->first);
         const Node *f = &tree.n[g->first];
         char h[64];
@@ -1975,14 +2076,14 @@ static void draw_labels(Mat4 vp)
         Node *d = &tree.n[cand[k].id];
         float fx, fz;
         node_front(&scene, d, &fx, &fz);
-        label(vp, cand[k].id, fx, PLATFORM_H, fz, cand[k].depth < 70 ? 14 : 12, 320);
+        label(vp, cand[k].id, fx, node_y(d) + PLATFORM_H, fz, cand[k].depth < 70 ? 14 : 12, 320);
         shown++;
         if (cand[k].depth < 26)
             for (uint32_t c = d->first; c != NONE; c = tree.n[c].next) {
                 Node *f = &tree.n[c];
                 if (f->kind == K_DIR || (!show_hidden && f->hidden)) continue;
                 node_front(&scene, f, &fx, &fz);
-                label(vp, c, fx, PLATFORM_H + f->h, fz, 11, 30);
+                label(vp, c, fx, node_y(f) + PLATFORM_H + f->h, fz, 11, 30);
             }
     }
     drive_labels(vp, 0);
@@ -2036,8 +2137,10 @@ static void draw_hud(void)
             char nm[PATH_MAX];
             if (d != NONE) fit_name(short_name(d), 16, 200, nm, sizeof nm);
             snprintf(what, sizeof what, d != NONE ? "Save in %s as " : "Save as ", d != NONE ? nm : "");
-        } else snprintf(what, sizeof what, "Name ");
+        } else if (editing == E_CONNECT) snprintf(what, sizeof what, "Connect to ");
+        else snprintf(what, sizeof what, "Name ");
         const char *hint = editing == E_SEARCH ? "Enter: find   Esc: cancel" : editing == E_SAVE ? "Enter: save   Esc: cancel"
+                         : editing == E_CONNECT ? "e.g. 192.168.1.20, sftp://me@host   Enter: connect"
                          : "Enter: rename   Esc: cancel";
         text_rect(bx - 1, 45, bw + 2, 46, EDGE);
         text_rect(bx, 46, bw, 44, BG);
@@ -2197,7 +2300,8 @@ static void draw_box(void)
             snprintf(l1, sizeof l1, "Empty the Trash? %d item%s, %s", n, n == 1 ? "" : "s", a);
         } else if (nconfirm == 1) snprintf(l1, sizeof l1, "Delete “%s” for good?", tree_name(&tree, confirm_ids[0]));
         else snprintf(l1, sizeof l1, "Delete %d items for good?", nconfirm);
-        snprintf(l2, sizeof l2, "They can't be brought back after this, not even with Ctrl+Z.");
+        snprintf(l2, sizeof l2, confirm == Q_PURGE && confirm_net ? "On the network there's no Trash: they can't be brought back, not even with Ctrl+Z."
+                                                                   : "They can't be brought back after this, not even with Ctrl+Z.");
         text_draw(bx2, by + 26, 16, l1, PINK);
         text_draw(bx2, by + 48, 12, l2, DIM);
         button_draw(bx2, row, "Enter", confirm == Q_EMPTY ? "Empty it" : "Delete for good", B_YES, 0);
@@ -2336,7 +2440,8 @@ static int street_path(uint32_t b, uint32_t g, float *P, int max)
     if (!nc || max < 2 + 3 * nc) return 0;
     const Node *p = &tree.n[b];
     int a = p->arm;                                 /* worked out in its arm's frame */
-    P[n * 3] = p->x; P[n * 3 + 1] = PLATFORM_H; P[n * 3 + 2] = p->z; n++;
+    float y = node_y(p) + PLATFORM_H;               /* up in the sky, for the network */
+    P[n * 3] = p->x; P[n * 3 + 1] = y; P[n * 3 + 2] = p->z; n++;
     for (int k = nc - 1; k >= 0; k--) {
         const Node *c = &tree.n[chain[k]];
         float px, pz, cx, cz;
@@ -2346,7 +2451,7 @@ static int street_path(uint32_t b, uint32_t g, float *P, int max)
         float pts[3][2] = {{px, mid}, {cx, mid}, {cx, cz}};
         for (int j = 0; j < 3; j++) {
             arm_world(&scene, a, pts[j][0], pts[j][1], &P[n * 3], &P[n * 3 + 2]);
-            P[n * 3 + 1] = PLATFORM_H; n++;
+            P[n * 3 + 1] = y; n++;
         }
         p = c;
     }
@@ -2359,11 +2464,18 @@ static int road_to_hub(uint32_t r, float *P, int max)
     int n = 0;
     if (max < 4) return 0;
     const Node *nr = &tree.n[r];
-    P[0] = nr->x; P[1] = PLATFORM_H; P[2] = nr->z; n = 1;
+    P[0] = nr->x; P[1] = node_y(nr) + PLATFORM_H; P[2] = nr->z; n = 1;
     for (int k = 0; k < nisl; k++)
         for (int p = 0; p < isl[k].nparts; p++) {
             if (isl[k].root[p] != r) continue;
             const Island *is = &isl[k];
+            if (is->sky) {                          /* along its road to the beam, and down it to the computer */
+                if (max < 6) return 0;
+                float pts[4][3] = {{is->base_x[p], SKY_Y + PLATFORM_H, is->road_z}, {is->sky_bx, SKY_Y + PLATFORM_H, is->road_z},
+                                   {scene.hubx + 3.0f, 4.0f, scene.hubz - 0.6f}, {scene.hubx, PLATFORM_H, scene.hubz}};
+                for (int j = 0; j < 4; j++, n++) memcpy(P + n * 3, pts[j], sizeof pts[j]);
+                return n;
+            }
             float pts[2][2] = {{is->base_x[p], is->road_z}, {0, is->road_z}};
             for (int j = 0; j < 2; j++) {
                 arm_world(&scene, is->arm, pts[j][0], pts[j][1], &P[n * 3], &P[n * 3 + 2]);
@@ -2394,7 +2506,7 @@ static int road_path(uint32_t a, uint32_t b, float *P, int max)
     uint32_t ra = top_of(a), rb = top_of(b);
     uint32_t down = c != NONE ? c : ra, up = c != NONE ? c : rb;
     if ((m = street_path(down, a, T, 200)) > 1) { ADD(T, m - 1, -1, -1) }        /* a back down to there */
-    else { if (n >= max) return 0; P[0] = tree.n[a].x; P[1] = PLATFORM_H; P[2] = tree.n[a].z; n = 1; }
+    else { if (n >= max) return 0; P[0] = tree.n[a].x; P[1] = node_y(&tree.n[a]) + PLATFORM_H; P[2] = tree.n[a].z; n = 1; }
     if (c == NONE) {
         if ((m = road_to_hub(ra, T, 200)) > 1) { ADD(T, 1, m, 1) }
         if ((m = road_to_hub(rb, T, 200)) > 1) { ADD(T, m - 2, -1, -1) }
@@ -2404,10 +2516,16 @@ static int road_path(uint32_t a, uint32_t b, float *P, int max)
     return n;
 }
 
+static float seg_len(const float *a, const float *b)   /* up and down count too: the beams to the sky */
+{
+    float dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+    return sqrtf(dx * dx + dy * dy + dz * dz);
+}
+
 static float poly_len(const float *P, int n)
 {
     float L = 0;
-    for (int i = 1; i < n; i++) L += hypotf(P[i * 3] - P[i * 3 - 3], P[i * 3 + 2] - P[i * 3 - 1]);
+    for (int i = 1; i < n; i++) L += seg_len(P + i * 3 - 3, P + i * 3);
     return L;
 }
 
@@ -2416,7 +2534,7 @@ static void poly_at(const float *P, int n, float s, float out[3])
     memcpy(out, P, 3 * sizeof *P);
     for (int i = 1; i < n; i++) {
         const float *a = P + (i - 1) * 3, *b = P + i * 3;
-        float l = hypotf(b[0] - a[0], b[2] - a[2]);
+        float l = seg_len(a, b);
         if (s <= l || i == n - 1) {
             float f = l > 0 ? s / l : 1;
             if (f > 1) f = 1;
@@ -2435,7 +2553,7 @@ static int poly_piece(const float *P, int n, float s0, float s1, float *seg)
     float at = 0;
     for (int i = 1; i < n; i++) {
         const float *a = P + (i - 1) * 3, *b = P + i * 3;
-        float l = hypotf(b[0] - a[0], b[2] - a[2]), lo = s0 > at ? s0 : at, hi = s1 < at + l ? s1 : at + l;
+        float l = seg_len(a, b), lo = s0 > at ? s0 : at, hi = s1 < at + l ? s1 : at + l;
         if (hi > lo && l > 0)
             for (int c = 0; c < 3; c++) {
                 seg[m * 6 + c] = a[c] + (b[c] - a[c]) * (lo - at) / l;
@@ -2509,8 +2627,8 @@ static void draw_transfer(Mat4 vp, int w, int h)
         uint32_t a = shown_folder(xs.from), b = shown_folder(xs.into);
         if (a != NONE && b != NONE) {
             const Node *na = &tree.n[a], *nb = &tree.n[b];
-            A[0] = na->x; A[1] = PLATFORM_H; A[2] = na->z;
-            B[0] = nb->x; B[1] = PLATFORM_H; B[2] = nb->z;
+            A[0] = na->x; A[1] = node_y(na) + PLATFORM_H; A[2] = na->z;
+            B[0] = nb->x; B[1] = node_y(nb) + PLATFORM_H; B[2] = nb->z;
             D = hypotf(B[0] - A[0], B[2] - A[2]);
             nm = a != b ? road_path(a, b, M, 400) : 0;
             if (nm < 2) {                      /* into the same place: a little hop across it */
@@ -2709,7 +2827,7 @@ static void draw_downloads(Mat4 vp, int w, int h)
         if (sl) *(sl == dir ? sl + 1 : sl) = 0;
         uint32_t b = shown_folder(dir);
         if (b == NONE) continue;
-        float B[3] = {tree.n[b].x, PLATFORM_H, tree.n[b].z};
+        float B[3] = {tree.n[b].x, node_y(&tree.n[b]) + PLATFORM_H, tree.n[b].z};
         float head = (float)(fl->clock / ARC_TRAVEL), tail = fl->phase == 2 ? (float)((fl->clock - fl->t_end) / ARC_TRAVEL) : 0;
         if (head > 1) head = 1;
         if (tail > 1) tail = 1;
@@ -2759,7 +2877,7 @@ static void draw_downloads_pct(Mat4 vp)
         if (sl) *(sl == dir ? sl + 1 : sl) = 0;
         uint32_t b = shown_folder(dir);
         float sx, sy, depth;
-        if (b == NONE || !project(vp, tree.n[b].x + tree.n[b].w / 2, PLATFORM_H, tree.n[b].z, view_w(), win_h, &sx, &sy, &depth)) continue;
+        if (b == NONE || !project(vp, tree.n[b].x + tree.n[b].w / 2, node_y(&tree.n[b]) + PLATFORM_H, tree.n[b].z, view_w(), win_h, &sx, &sy, &depth)) continue;
         char l[48];
         if (fl->total > 0) snprintf(l, sizeof l, "%d%%", (int)(100.0 * (fl->phase == 2 ? 1 : (double)fl->have / fl->total)));
         else human((uint64_t)fl->have, l, sizeof l);
@@ -2836,6 +2954,7 @@ static int spot_of(uint32_t id, float *ox, float *oz) { return spots_get(&tree, 
 
 int main(int argc, char **argv)
 {
+    if (argc > 2 && !strncmp(argv[1], "--net-", 6)) return network_helper(argc, argv);   /* connecting, for the window */
     spots_load();                               /* where every folder stood: before anything is laid out */
     layout_spot_get = spot_of;
     /* start at home unless given a folder that exists; given a file, its folder */
@@ -2924,6 +3043,7 @@ int main(int argc, char **argv)
              wake_xfer = wake + 4, wake_share = wake + 5;
     tree_init(&tree);
     orders_load();
+    netscan = scan_start_net(wake, network_path);
     scanner = scan_start(&tree, root, wake);
     ops_init(&tree, scanner, say, wake_xfer);
     if (!save_mode) {                       /* other programs: the clipboard, dragging in and out */
@@ -2941,6 +3061,12 @@ int main(int argc, char **argv)
     preview_init(&tree, wake_thumb);
     if (watch_init(wake_watch)) fprintf(stderr, "filescape: can't watch for changes on disk\n");
     if (drives_init(wake_drives)) fprintf(stderr, "filescape: can't watch for drives coming and going\n");
+    if (!save_mode) {
+        char self[PATH_MAX];
+        ssize_t sl = readlink("/proc/self/exe", self, sizeof self - 1);
+        self[sl > 0 ? sl : 0] = 0;
+        if (network_init(wake_drives, self)) fprintf(stderr, "filescape: can't look round the network\n");
+    }
     refresh_islands();
 
     if (save_mode) start_edit(E_SAVE, NONE, save_name, 0);
@@ -2982,7 +3108,8 @@ int main(int argc, char **argv)
                     int b = button_at(ev.button.x, ev.button.y);   /* the box's buttons */
                     if (b >= 0 && ev.button.button == SDL_BUTTON_LEFT) { button_press(b); button = 0; dirty = 1; break; }
                 }
-                if (editing && editing != E_SEARCH && editing != E_SAVE) end_edit(1);   /* clicking away keeps the new name */
+                if (editing == E_RENAME) end_edit(1);   /* clicking away keeps the new name */
+                else if (editing == E_CONNECT) end_edit(0);
                 button = ev.button.button; dragging = 0;
                 down_x = ev.button.x; down_y = ev.button.y;
                 press_ctrl = (SDL_GetModState() & KMOD_CTRL) != 0;
@@ -3281,7 +3408,7 @@ int main(int argc, char **argv)
                 break;
             }
             default:
-                if (ev.type == wake) { if (scan_merge(scanner, &tree)) tree_changed = 1; }
+                if (ev.type == wake) { if (scan_merge(scanner, &tree) + scan_merge(netscan, &tree)) tree_changed = 1; }
                 else if (ev.type == wake_thumb) { if (preview_take(&scene)) dirty = 1; }
                 else if (ev.type == wake_xfer) dirty = 1;
                 else if (ev.type == wake_share) {
@@ -3300,6 +3427,7 @@ int main(int argc, char **argv)
                     char m[512];
                     refresh_islands();
                     if (drives_note(m, sizeof m)) say(m);
+                    if (network_note(m, sizeof m)) say(m);
                     dirty = 1;
                 }
                 else if (ev.type == wake_watch) {
@@ -3327,6 +3455,7 @@ int main(int argc, char **argv)
         }
         /* new folders found: lay out again, at most a few times a second while scanning */
         if (scan_busy(scanner) && scan_merge(scanner, &tree)) tree_changed = 1;
+        if (scan_busy(netscan) && scan_merge(netscan, &tree)) tree_changed = 1;
         if (save_mode) { save_place(); dirty = 1; }   /* and the square keeps pulsing */
         if (nreveal) reveal_place();
         if (tree_changed && (t - last_layout > 0.4 || !scan_busy(scanner))) {
@@ -3351,6 +3480,7 @@ int main(int argc, char **argv)
             float e = (float)(anim_t < 0.5 ? 4 * anim_t * anim_t * anim_t : 1 - pow(-2 * anim_t + 2, 3) / 2);
             cam.tx = cam_from.tx + (cam_to.tx - cam_from.tx) * e;
             cam.tz = cam_from.tz + (cam_to.tz - cam_from.tz) * e;
+            cam.ty = cam_from.ty + (cam_to.ty - cam_from.ty) * e;
             cam.dist = cam_from.dist * powf(cam_to.dist / cam_from.dist, e);
             cam.yaw = cam_from.yaw + (cam_to.yaw - cam_from.yaw) * e;
             dirty = 1; need_pick = 1;
@@ -3397,7 +3527,7 @@ int main(int argc, char **argv)
         if (!save_mode) draw_downloads(vp, view_w(), win_h);
         if (ghost_shown()) {
             const Node *g = &tree.n[ghost];
-            render_rays(vp, g->x, PLATFORM_H + g->h, g->z, g->w, g->d);
+            render_rays(vp, g->x, node_y(g) + PLATFORM_H + g->h, g->z, g->w, g->d);
         }
         draw_sel_rays(vp);
         if (!save_mode) draw_pins(vp, view_w(), win_h);
