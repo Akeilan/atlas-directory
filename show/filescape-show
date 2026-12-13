@@ -1,0 +1,102 @@
+#!/usr/bin/python3 -I
+"""Filescape for "Show in folder".
+
+Answers org.freedesktop.FileManager1, the name programs such as Firefox call to
+show a file in its folder: Filescape opens on that folder with the file picked
+out. Started by systemd as you log in, before the desktop, so it holds the name
+and Nemo's desktop waits behind it (and answers again if this one stops).
+"""
+import os
+import shutil
+from urllib.parse import urlparse, unquote
+import gi
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib
+
+NAME = "org.freedesktop.FileManager1"
+PATH = "/org/freedesktop/FileManager1"
+FILESCAPE = os.environ.get("FILESCAPE_BIN") or shutil.which("filescape") or os.path.expanduser("~/.local/bin/filescape")
+
+XML = """<node>
+ <interface name="org.freedesktop.FileManager1">
+  <method name="ShowFolders"><arg type="as" direction="in"/><arg type="s" direction="in"/></method>
+  <method name="ShowItems"><arg type="as" direction="in"/><arg type="s" direction="in"/></method>
+  <method name="ShowItemProperties"><arg type="as" direction="in"/><arg type="s" direction="in"/></method>
+ </interface>
+</node>"""
+
+
+def to_path(uri):
+    if uri.startswith("/"):
+        return uri
+    u = urlparse(uri)
+    return unquote(u.path) if u.scheme == "file" else None
+
+
+def environment(bus):
+    """The desktop's own settings (DISPLAY and so on), as they are now: this was
+    started before the desktop, so its own copy may be missing them"""
+    env = dict(os.environ)
+    try:
+        r = bus.call_sync("org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+                          "org.freedesktop.DBus.Properties", "Get",
+                          GLib.Variant("(ss)", ("org.freedesktop.systemd1.Manager", "Environment")),
+                          GLib.VariantType("(v)"), Gio.DBusCallFlags.NONE, 2000, None)
+        for kv in r.unpack()[0]:
+            k, _, v = kv.partition("=")
+            env[k] = v
+    except GLib.Error:
+        pass
+    return env
+
+
+def launch(bus, args, startup_id):
+    env = environment(bus)
+    if startup_id:
+        env["DESKTOP_STARTUP_ID"] = startup_id
+    try:
+        GLib.spawn_async([FILESCAPE] + args, envp=[f"{k}={v}" for k, v in env.items()],
+                         flags=GLib.SpawnFlags.SEARCH_PATH       # reaped for us: nothing left behind
+                         | GLib.SpawnFlags.STDOUT_TO_DEV_NULL | GLib.SpawnFlags.STDERR_TO_DEV_NULL)
+    except GLib.Error as e:
+        print("filescape-show: couldn't start Filescape:", e.message, flush=True)
+        return
+
+
+def on_call(bus, sender, path, iface, method, params, inv):
+    uris, startup_id = params.unpack()
+    paths = [p for p in map(to_path, uris) if p]
+    if method == "ShowFolders":
+        for p in paths:
+            launch(bus, [p], startup_id)
+    else:                                       # ShowItems, ShowItemProperties: each folder once, its files picked out
+        groups = {}
+        for p in paths:
+            groups.setdefault(os.path.dirname(p.rstrip("/")) or "/", []).append(p)
+        for files in groups.values():
+            launch(bus, files, startup_id)
+    inv.return_value(None)
+
+
+def main():
+    loop = GLib.MainLoop()
+    node = Gio.DBusNodeInfo.new_for_xml(XML)
+
+    def acquired(bus, name):
+        print("filescape-show: answering", name, flush=True)
+
+    def bus_up(bus, name):
+        bus.register_object(PATH, node.interfaces[0], on_call, None, None)
+
+    def lost(bus, name):
+        print("filescape-show: waiting for", name, "(another file manager holds it)", flush=True)
+
+    # Nemo can't be pushed off the name (it doesn't allow it), and neither can we:
+    # whoever starts first answers, the other waits in line
+    Gio.bus_own_name(Gio.BusType.SESSION, NAME, Gio.BusNameOwnerFlags.NONE,
+                     bus_up, acquired, lost)
+    loop.run()
+
+
+if __name__ == "__main__":
+    main()

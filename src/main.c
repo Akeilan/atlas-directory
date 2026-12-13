@@ -882,6 +882,48 @@ static void ghost_to(uint32_t dir)              /* into another folder */
     relayout_soon();
 }
 
+/* started on files ("Show in folder"): once they're read in, pick them out and go to them */
+static char **reveal;
+static int nreveal;
+
+static uint32_t find_item(const char *path)    /* a file or a folder */
+{
+    char dir[PATH_MAX];
+    snprintf(dir, sizeof dir, "%s", path);
+    char *sl = strrchr(dir, '/');
+    if (!sl) return NONE;
+    const char *name = path + (sl - dir) + 1;
+    if (sl == dir) dir[1] = 0; else *sl = 0;
+    uint32_t d = tree_find(&tree, dir);
+    if (d == NONE) return NONE;
+    for (uint32_t c = tree.n[d].first; c != NONE; c = tree.n[c].next)
+        if (!strcmp(tree_name(&tree, c), name)) return c;
+    return NONE;
+}
+
+static void reveal_place(void)
+{
+    uint32_t first = NONE;
+    int found = 0;
+    if (!tree.count || !tree.n[0].scanned) return;   /* their folder isn't read yet */
+    for (int k = 0; k < nreveal; k++) if (find_item(reveal[k]) != NONE) found++;
+    if (found < nreveal && scan_busy(scanner)) return;   /* not all read yet */
+    for (int k = 0; k < nreveal; k++) {
+        uint32_t i = find_item(reveal[k]);
+        if (i == NONE) continue;
+        if (first == NONE) { sel_clear(); first = i; }
+        if (tree.n[i].hidden && !show_hidden) show_hidden = 1;   /* e.g. a dot file */
+        sel_add(i);
+    }
+    for (int k = 0; k < nreveal; k++) free(reveal[k]);
+    free(reveal); reveal = NULL; nreveal = 0;
+    if (first == NONE) return;
+    inspect(first);
+    first_fit = 0;
+    pending_fly = first;                         /* once laid out */
+    relayout_soon();
+}
+
 /* the asked-for folder has been read: put the square there and go to it */
 static void save_place(void)
 {
@@ -2636,6 +2678,17 @@ int main(int argc, char **argv)
     struct stat st;
     if (stat(root, &st) == 0 && !S_ISDIR(st.st_mode)) {
         char *slash = strrchr(root, '/');
+        if (!save_mode) {                        /* given files: open their folder, on them */
+            reveal = calloc((size_t)argc, sizeof *reveal);
+            reveal[nreveal++] = strdup(root);
+            for (int a = 2; a < argc; a++) {     /* more of the same folder's files */
+                char r[PATH_MAX], *q = argv[a];
+                if (!strncmp(q, "file://", 7)) q += 7;
+                char *sl = realpath(q, r) ? strrchr(r, '/') : NULL;
+                if (sl && (size_t)(sl - r) == (size_t)(slash - root) && !strncmp(r, root, (size_t)(slash - root)))
+                    reveal[nreveal++] = strdup(r);
+            }
+        }
         if (slash && slash != root) *slash = 0; else snprintf(root, sizeof root, "/");
     }
 
@@ -3075,6 +3128,7 @@ int main(int argc, char **argv)
         /* new folders found: lay out again, at most a few times a second while scanning */
         if (scan_busy(scanner) && scan_merge(scanner, &tree)) tree_changed = 1;
         if (save_mode) { save_place(); dirty = 1; }   /* and the square keeps pulsing */
+        if (nreveal) reveal_place();
         if (tree_changed && (t - last_layout > 0.4 || !scan_busy(scanner))) {
             relayout();
             last_layout = t;

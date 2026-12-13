@@ -94,6 +94,14 @@ it to Put back (Ctrl+Z puts it back in the Trash) or Delete for good; Empty
 clears the lot. Deleting for good always asks first. Drag things onto the button
 to put them in the Trash. Esc, or the button again, brings the list back.
 
+**Show in folder:** `make install-show-in-folder` makes Filescape answer when a
+program asks the desktop to show a file in its folder (Firefox's "Show in
+folder", among others): Filescape opens on that folder with the file picked out
+and its details showing. A small service started as you log in holds the name
+programs ask for (org.freedesktop.FileManager1) before Nemo's desktop does;
+Nemo's waits behind it and answers again if it's removed
+(`make uninstall-show-in-folder`). `filescape FILE...` does the same by hand.
+
 **Downloads:** while Firefox downloads something (Firefox Glass or any Firefox
 profile), blocks fall out of the sky onto the folder it's saving into, the way a
 satellite comes down: level and high at first, then ever steeper. The first one
