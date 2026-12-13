@@ -964,10 +964,11 @@ static void draw_pins(Mat4 vp, int w, int h)
         float x = d->x, y = PLATFORM_H, z = d->z;
         float *q = poles + 6 * np++;             /* the pole */
         q[0] = x; q[1] = y; q[2] = z; q[3] = x; q[4] = y + H; q[5] = z;
-        for (int r = 0; r <= FILL; r++) {        /* the cloth, in close strokes, with a ripple */
-            float yy = y + H - fh * r / FILL;
+        for (int r = 0; r <= FILL; r++) {        /* a pennant, in close strokes, with a ripple */
+            float v = (float)r / FILL, yy = y + H - fh * v;
+            float reach = 1 - fabsf(2 * v - 1);  /* full at the middle, nothing at top and bottom: half a rectangle */
             for (int c = 0; c < CUTS; c++) {
-                float u0 = (float)c / CUTS, u1 = (float)(c + 1) / CUTS;
+                float u0 = reach * c / CUTS, u1 = reach * (c + 1) / CUTS;
                 float s0 = sinf(u0 * 5.0f) * fh * 0.12f * u0, s1 = sinf(u1 * 5.0f) * fh * 0.12f * u1;
                 q = cloth + 6 * nc++;
                 q[0] = x + rx * fw * u0; q[1] = yy + s0; q[2] = z + rz * fw * u0;
