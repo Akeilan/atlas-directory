@@ -104,3 +104,24 @@ no longer ships it). The windows were different sizes, so the dragging numbers a
 not like for like. GPU use was not measured.
 
 Needs: SDL2, libepoxy, FreeType, Fontconfig, OpenGL 3.3.
+
+## As the Save dialog of other programs
+
+`make install-save-dialog` makes Filescape the desktop's Save dialog (through
+xdg-desktop-portal); `make uninstall-save-dialog` puts the usual one back.
+
+A program asking where to save gets Filescape at its suggested folder, with a
+glowing square, light rays at its edges, where the new file will stand (in that
+folder's own arrangement). Type the name; click a folder to save there, or a file
+to replace it (Filescape asks before replacing); Enter saves, Esc cancels.
+Filescape only picks the place: the program writes the file itself.
+
+Opening files, and saving several at once, keep the usual dialog, and so does any
+save Filescape can't show. Programs that ask the portal: Flatpak apps, Firefox
+with `widget.use-xdg-desktop-portal.file-picker = 1`, and apps built on
+GtkFileChooserNative or Qt's portal support. Apps that draw their own GTK dialog
+(Xed, Pix, Xreader, LibreOffice) keep it.
+
+Run by hand: `filescape --save [--folder DIR] [--name NAME] [--title TITLE]`
+prints the chosen path and exits 0, or exits 1 when cancelled.
+

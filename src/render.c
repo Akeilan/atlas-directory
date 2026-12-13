@@ -4,11 +4,13 @@
 #include "preview.h"
 #include "symbol.h"
 #include "thumb.h"
+#include <SDL2/SDL.h>
 #include <epoxy/gl.h>
 #include <stdio.h>
 #include <stdlib.h>
 
-static GLuint box_prog, pick_prog, line_prog, grid_prog;
+static GLuint box_prog, pick_prog, line_prog, grid_prog, ray_prog, ray_vao;
+static GLint ru_vp, ru_c, ru_hs, ru_t;
 static GLuint cube_vbo, inst_vbo, box_vao, pick_vao, line_vao, line_vbo, grid_vao;
 static GLuint pick_fbo, pick_col, pick_depth;
 static int pick_w, pick_h;
@@ -16,7 +18,7 @@ static uint32_t nboxes, nlines;
 static GLuint layer_vbo, tiles, pic_prog, pic_vao, pic_tex;
 static GLint pic_rect, pic_screen;
 static int pic_w, pic_h;
-static GLint bu_vp, bu_eye, bu_hover, bu_focus, pu_vp, lu_vp, lu_eye, gu_vp, gu_eye, bu_fog, lu_fog, gu_fog;
+static GLint bu_time, bu_vp, bu_eye, bu_hover, bu_focus, pu_vp, lu_vp, lu_eye, gu_vp, gu_eye, bu_fog, lu_fog, gu_fog;
 
 GLuint gl_program(const char *vs, const char *fs)
 {
@@ -60,7 +62,7 @@ static const char *BOX_VS =
 static const char *BOX_FS =
     "#version 330 core\n"
     "in vec3 wpos; in vec3 lpos; in vec3 vn; in vec4 col; flat in uint id; in vec3 sz; flat in int layer;\n"
-    "uniform sampler2DArray tiles; uniform uint hover; uniform uint focus; out vec4 o;\n" FOG
+    "uniform sampler2DArray tiles; uniform uint hover; uniform uint focus; uniform float t; out vec4 o;\n" FOG
     "void main(){\n"
     "  bool platform = col.a < 0.75;\n"
     "  vec3 a = abs(vn);\n"
@@ -85,7 +87,40 @@ static const char *BOX_FS =
     "  else if (id == hover && layer >= 0 && !symbol && vn.y > 0.5) c = mix(c*1.1, vec3(1.0), smoothstep(0.35, 1.0, max(line, glow*2.5)));\n"
     "  else if (id == hover) c = mix(c, vec3(1.0), 0.35) + col.rgb*0.3;\n"
     "  if (id == focus && platform) c += vec3(0.08,0.06,0.18);\n"
+    "  if (abs(a255-253.0) < 0.5) {                     /* a file about to be saved: glowing, pulsing */\n"
+    "    float p = 0.6 + 0.4*sin(t*3.2);\n"
+    "    c = mix(vec3(0.35,1.0,0.8), vec3(1.0), line) * (0.55 + 0.6*p) + vec3(0.35,1.0,0.8)*glow*2.0*p; }\n"
     "  o = vec4(mix(c, " BG ", fog(wpos)), 1.0); }\n";
+
+/* Light rays fanning up and out from the edges of the square where a file is
+ * about to be saved: four sheets, made from the vertex number alone. */
+static const char *RAY_VS =
+    "#version 330 core\n"
+    "uniform mat4 vp; uniform vec3 c; uniform float hs; out vec2 uv;\n"
+    "void main(){\n"
+    "  int e = gl_VertexID / 6, k = gl_VertexID % 6;\n"
+    "  int ks[6] = int[6](0,1,2,0,2,3); int q = ks[k];\n"
+    "  float u = (q == 1 || q == 2) ? 1.0 : 0.0, v = (q >= 2) ? 1.0 : 0.0;\n"
+    "  vec2 dirs[4] = vec2[4](vec2(0,1), vec2(1,0), vec2(0,-1), vec2(-1,0));\n"
+    "  vec2 out_ = dirs[e], along = vec2(-out_.y, out_.x);\n"
+    "  float H = 0.55 + hs*0.9, spread = H*0.55;\n"
+    "  vec2 xz = c.xz + out_*hs + along*hs*(u*2.0-1.0)*(1.0 + v*0.35) + out_*spread*v;\n"
+    "  uv = vec2(u + float(e), v);\n"
+    "  gl_Position = vp*vec4(xz.x, c.y + H*v, xz.y, 1.0); }\n";
+
+static const char *RAY_FS =
+    "#version 330 core\n"
+    "in vec2 uv; uniform float t; out vec4 o;\n"
+    "float h(float n){ return fract(sin(n*127.1)*43758.5453); }\n"
+    "void main(){\n"
+    "  float x = uv.x*9.0, i = floor(x), f = fract(x);\n"
+    "  float w = 0.22 + 0.3*h(i), flick = 0.55 + 0.45*sin(t*(2.0 + 2.0*h(i+7.0)) + h(i+3.0)*6.28);\n"
+    "  float ray = smoothstep(w, 0.0, abs(f-0.5)) * flick;\n"
+    "  float edgefade = smoothstep(0.0, 0.08, fract(uv.x)) * smoothstep(1.0, 0.92, fract(uv.x));\n"
+    "  float fade = pow(1.0 - uv.y, 1.6) * edgefade;\n"
+    "  float pulse = 0.7 + 0.3*sin(t*3.2);\n"
+    "  float a = fade * (0.22 + 1.1*ray) * pulse;\n"
+    "  o = vec4(vec3(0.35,1.0,0.8)*a, 1.0); }\n";
 
 static const char *PICK_VS =
     "#version 330 core\n"
@@ -165,9 +200,16 @@ void render_init(void)
     pick_prog = gl_program(PICK_VS, PICK_FS);
     line_prog = gl_program(LINE_VS, LINE_FS);
     grid_prog = gl_program(GRID_VS, GRID_FS);
+    ray_prog = gl_program(RAY_VS, RAY_FS);
+    ru_vp = glGetUniformLocation(ray_prog, "vp");
+    ru_c = glGetUniformLocation(ray_prog, "c");
+    ru_hs = glGetUniformLocation(ray_prog, "hs");
+    ru_t = glGetUniformLocation(ray_prog, "t");
+    glGenVertexArrays(1, &ray_vao);
     bu_vp = glGetUniformLocation(box_prog, "vp");
     bu_eye = glGetUniformLocation(box_prog, "eye");
     bu_hover = glGetUniformLocation(box_prog, "hover");
+    bu_time = glGetUniformLocation(box_prog, "t");
     bu_focus = glGetUniformLocation(box_prog, "focus");
     pu_vp = glGetUniformLocation(pick_prog, "vp");
     lu_vp = glGetUniformLocation(line_prog, "vp");
@@ -257,6 +299,7 @@ void render_scene(Mat4 vp, const float eye[3], float dist, uint32_t hover, uint3
     glUniform3fv(bu_eye, 1, eye);
     glUniform2f(bu_fog, fs, fr);
     glUniform1ui(bu_hover, hover);
+    glUniform1f(bu_time, (float)(SDL_GetTicks() % 1000000) / 1000.0f);
     glUniform1ui(bu_focus, focus);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D_ARRAY, tiles);
@@ -368,4 +411,23 @@ uint32_t render_pick(Mat4 vp, int w, int h, int mx, int my)
     glDisable(GL_SCISSOR_TEST);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     return id ? id - 1 : NONE;
+}
+
+/* rays from the edges of the square at (x, y, z), size wide: drawn after the scene */
+void render_rays(Mat4 vp, float x, float y, float z, float size)
+{
+    glUseProgram(ray_prog);
+    glUniformMatrix4fv(ru_vp, 1, GL_FALSE, vp.m);
+    glUniform3f(ru_c, x, y, z);
+    glUniform1f(ru_hs, size / 2);
+    glUniform1f(ru_t, (float)(SDL_GetTicks() % 1000000) / 1000.0f);
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);                       /* light: adds up, hides nothing */
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE);
+    glDisable(GL_CULL_FACE);
+    glBindVertexArray(ray_vao);
+    glDrawArrays(GL_TRIANGLES, 0, 24);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
 }

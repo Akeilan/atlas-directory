@@ -84,30 +84,6 @@ void orders_load(void)
     g_hash_table_destroy(h);
 }
 
-static uint32_t find_node(const Tree *t, const char *path)
-{
-    char root[PATH_MAX];
-    if (!t->count || tree_path(t, 0, root, sizeof root)) return NONE;
-    size_t l = strlen(root);
-    if (l == 1) l = 0;                               /* "/" */
-    if (strncmp(path, root, l) || (path[l] && path[l] != '/')) return NONE;
-    uint32_t at = 0;
-    for (const char *s = path + l; *s;) {
-        while (*s == '/') s++;
-        size_t n = strcspn(s, "/");
-        if (!n) break;
-        uint32_t c = t->n[at].first;
-        for (; c != NONE; c = t->n[c].next) {
-            const char *nm = tree_name(t, c);
-            if (t->n[c].kind == K_DIR && !strncmp(nm, s, n) && !nm[n]) break;
-        }
-        if (c == NONE) return NONE;
-        at = c;
-        s += n;
-    }
-    return at;
-}
-
 void orders_apply(Tree *t)
 {
     char **gone = NULL;
@@ -116,7 +92,7 @@ void orders_apply(Tree *t)
     for (uint32_t k = 0; k < nknown; k++) {
         Known *a = &known[k];
         if (a->id == NONE || !tree_alive(t, a->id)) {
-            uint32_t id = find_node(t, a->path);
+            uint32_t id = tree_find(t, a->path);
             if (id == NONE) continue;
             a->id = id;
             t->n[id].order = a->order;
