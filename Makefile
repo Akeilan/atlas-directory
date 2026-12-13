@@ -56,3 +56,18 @@ uninstall-save-dialog:
 	systemctl --user daemon-reload
 	systemctl --user restart xdg-desktop-portal
 .PHONY: install-save-dialog uninstall-save-dialog
+
+# Filescape for "Show in folder" (Firefox and other programs that ask the
+# desktop's file manager to show a file). Undo with: make uninstall-show-in-folder
+install-show-in-folder: install
+	install -Dm755 show/filescape-show $(HOME)/.local/libexec/filescape-show
+	install -Dm644 show/filescape-show.service $(HOME)/.config/systemd/user/filescape-show.service
+	systemctl --user daemon-reload
+	systemctl --user enable --now filescape-show.service
+.PHONY: install-show-in-folder
+
+uninstall-show-in-folder:
+	-systemctl --user disable --now filescape-show.service
+	rm -f $(HOME)/.config/systemd/user/filescape-show.service $(HOME)/.local/libexec/filescape-show
+	systemctl --user daemon-reload
+.PHONY: uninstall-show-in-folder
