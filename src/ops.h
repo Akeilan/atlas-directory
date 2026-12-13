@@ -14,6 +14,7 @@ int      ops_trash(const uint32_t *ids, int n);
 int      ops_rename(uint32_t id, const char *name);
 uint32_t ops_new_folder(uint32_t parent);            /* the new folder, or NONE */
 uint32_t ops_make_folder(uint32_t parent, const char *base);
+int ops_rename_many(const uint32_t *ids, char *const *names, int n);   /* all or none; undoable */
 int ops_make_links(const uint32_t *ids, int n, uint32_t dir);   /* symlinks to them, in dir */
 uint32_t ops_new_file(uint32_t parent, const char *tmpl, const char *base);   /* tmpl NULL: empty; NONE if not */
 void     ops_copy(const uint32_t *ids, int n, uint32_t to);   /* runs in the background */

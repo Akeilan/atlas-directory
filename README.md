@@ -108,6 +108,14 @@ up the map. The eject mark disconnects. There's no Trash on the network, so
 Delete there offers Delete for good, and says so before it does. Copies to or
 from the network travel down the beam and along the roads. F shows the sky too.
 
+**Renaming several at once:** select them and press F2 (or right-click →
+Rename them…). Type a name with **#** for a number and **\*** for each one's
+own name: `Trip ##` gives Trip 01.jpg, Trip 02.jpg…, `* small` gives
+IMG_4 small.jpg; the extension stays. Or type **old/new** to replace text in
+every name (`IMG_/Beach-`). The box shows what they'll be called before you
+press Enter. It's all or none (names can trade places), and Ctrl+Z puts every
+name back.
+
 **Links:** right-click → **Make link** puts a link beside it, "Link to X"
 (several at once: Make links). Hold **Ctrl+Shift** while you drop something
 on a folder to make a link there instead of moving it (named as it is, while

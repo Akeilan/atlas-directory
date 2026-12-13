@@ -113,7 +113,7 @@ static char shown_query[256];
 static uint32_t marked = NONE;               /* glows after "go to its location" */
 
 /* the text box: searching, renaming */
-enum { E_NONE, E_SEARCH, E_RENAME, E_SAVE, E_CONNECT, E_GOTO };
+enum { E_NONE, E_SEARCH, E_RENAME, E_SAVE, E_CONNECT, E_GOTO, E_BATCH };
 static int editing = E_NONE, swallow_key = 0;
 static char edit_buf[1024];
 static char edit_tail[NAME_MAX + 1];         /* a new thing's extension, kept aside while its name is typed */
@@ -1749,8 +1749,120 @@ static void do_trash(uint32_t i)
     if (ops_trash(tmp, n)) { sel_prune(); prune_results(); refresh_islands(); }
 }
 
+/* ---- renaming several at once ---------------------------------------------------------
+ * One line, two ways:  a name with # for a number and * for each one's own name
+ * ("Trip ##" → Trip 01.jpg, Trip 02.jpg; "* small" → IMG_4 small.jpg), the extension
+ * kept;  or  old/new  to replace text in every name (a name can't hold a /). */
+static uint32_t *batch_ids;
+static int nbatch;
+
+static int batch_cmp(const void *a, const void *b)   /* the map's own order: folder, then place in it */
+{
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    if (tree.n[x].parent != tree.n[y].parent) return tree.n[x].parent < tree.n[y].parent ? -1 : 1;
+    for (uint32_t c = tree.n[tree.n[x].parent].first; c != NONE; c = tree.n[c].next) {
+        if (c == x) return -1;
+        if (c == y) return 1;
+    }
+    return 0;
+}
+
+/* the new names for what's typed; NULL and why, if it can't be done */
+static char **batch_names(const char *pat, char *why, size_t wl)
+{
+    why[0] = 0;
+    if (!pat[0]) { snprintf(why, wl, "type a name with # for a number, or old/new to replace"); return NULL; }
+    const char *slash = strchr(pat, '/');
+    int count = 0, star = strchr(pat, '*') != NULL;
+    for (const char *c = pat; *c; c++) if (*c == '#') count = 1;
+    if (!slash && !count && !star) { snprintf(why, wl, "they can't all have one name: add # to number them, or * for their own"); return NULL; }
+    char **out = calloc((size_t)nbatch, sizeof *out);
+    int digits = 1;
+    for (int m = nbatch; m >= 10; m /= 10) digits++;
+    for (int k = 0; k < nbatch; k++) {
+        const char *nm = tree_name(&tree, batch_ids[k]);
+        GString *g = g_string_new(NULL);
+        if (slash) {                                  /* old/new: everywhere in the name */
+            size_t fl = (size_t)(slash - pat);
+            const char *rep = slash + 1;
+            if (!fl) { g_string_free(g, TRUE); snprintf(why, wl, "type what to replace before the /"); goto bad; }
+            for (const char *c = nm; *c;) {
+                if (!strncmp(c, pat, fl)) { g_string_append(g, rep); c += fl; }
+                else g_string_append_c(g, *c++);
+            }
+        } else {
+            const char *dot = tree.n[batch_ids[k]].kind == K_DIR ? NULL : strrchr(nm, '.');
+            if (dot == nm) dot = NULL;
+            size_t stem = dot ? (size_t)(dot - nm) : strlen(nm);
+            for (const char *c = pat; *c;) {
+                if (*c == '*') { g_string_append_len(g, nm, (gssize)stem); c++; }
+                else if (*c == '#') {
+                    int run = 0;
+                    while (*c == '#') { run++; c++; }
+                    g_string_append_printf(g, "%0*d", run > digits ? run : (run == 1 ? 1 : digits), k + 1);
+                } else g_string_append_c(g, *c++);
+            }
+            if (dot) g_string_append(g, dot);         /* the extension stays */
+        }
+        out[k] = g_string_free(g, FALSE);
+        if (!out[k][0] || strlen(out[k]) > NAME_MAX) { snprintf(why, wl, "\"%s\" can't be a name", out[k]); k++; for (int q = 0; q < k; q++) g_free(out[q]); free(out); return NULL; }
+        continue;
+    bad:
+        for (int q = 0; q < k; q++) g_free(out[q]);
+        free(out);
+        return NULL;
+    }
+    for (int k = 0; k < nbatch; k++)                  /* two the same in one folder: say so before trying */
+        for (int q = 0; q < k; q++)
+            if (tree.n[batch_ids[q]].parent == tree.n[batch_ids[k]].parent && !strcmp(out[q], out[k])) {
+                snprintf(why, wl, "two would both be called %s", out[k]);
+                for (int z = 0; z < nbatch; z++) g_free(out[z]);
+                free(out);
+                return NULL;
+            }
+    return out;
+}
+
+static void batch_free(char **names) { if (!names) return; for (int k = 0; k < nbatch; k++) g_free(names[k]); free(names); }
+
+static int batch_go(void)                         /* Enter: 1 if done (the box closes) */
+{
+    char why[200];
+    char **names = batch_names(edit_buf, why, sizeof why);
+    if (!names) { say(why); return 0; }
+    int same = 1;
+    for (int k = 0; k < nbatch; k++) if (strcmp(names[k], tree_name(&tree, batch_ids[k]))) same = 0;
+    if (same) { say("That leaves every name as it is"); batch_free(names); return 1; }
+    if (ops_rename_many(batch_ids, names, nbatch)) relayout_soon();
+    batch_free(names);
+    return 1;
+}
+
+static void batch_start(uint32_t *ids, int n)
+{
+    free(batch_ids);
+    batch_ids = malloc((size_t)n * sizeof *batch_ids);
+    memcpy(batch_ids, ids, (size_t)n * sizeof *ids);
+    nbatch = n;
+    qsort(batch_ids, (size_t)n, sizeof *batch_ids, batch_cmp);
+    start_edit(E_BATCH, NONE, "", 0);
+}
+
 static void do_rename(uint32_t i)
 {
+    {
+        int n;
+        uint32_t *ids = targets_for(i, &n);
+        if (n > 1) {                                  /* several: one pattern for them all */
+            uint32_t tmp[n];
+            memcpy(tmp, ids, (size_t)n * sizeof *tmp);
+            for (int k = 0; k < n; k++)
+                if (top(tmp[k]) || trash_top(tmp[k])) { say("Some of these can't be renamed here (a top folder, or in the Trash)"); return; }
+            if (arch_locked(tmp, n, "rename")) return;
+            batch_start(tmp, n);
+            return;
+        }
+    }
     if (i == NONE && nsel == 1) i = sel[0];
     if (i == NONE || top(i)) { say("Point at what to rename (or select one thing), then press F2"); return; }
     if (arch_locked(&i, 1, "rename")) return;
@@ -1899,7 +2011,7 @@ static void open_menu(uint32_t target, int x, int y)
         if (ar) add_item(A_XTO, "Extract to…");
         if (!trash_root(target)) { if (!shut) add_item(A_CUT, "Cut"); add_item(A_COPY, "Copy"); }
         if (dir && !shut && !trash_root(target) && (nclip || xshare_has_files())) add_item(A_PASTE, clip_cut && xshare_ours() ? "Move into this folder" : "Paste into this folder");
-        if (n == 1 && !shut && !top(target) && !trash_top(target)) add_item(A_RENAME, "Rename…");   /* in the Trash its name is its record */
+        if (!shut && !top(target) && !trash_top(target)) add_item(A_RENAME, n > 1 ? "Rename them…" : "Rename…");   /* in the Trash its name is its record */
         if (in_trash(target)) add_item(A_PURGE, n > 1 ? "Delete them for good…" : "Delete for good…");
         else if (shut) ;                                      /* an archive can't be changed from inside */
         else if (!top(target) && tree.n[target].net) add_item(A_TRASH, n > 1 ? "Delete them for good…" : "Delete for good…");   /* no Trash on the network */
@@ -2835,10 +2947,12 @@ static void draw_hud(void)
             snprintf(what, sizeof what, d != NONE ? "Save in %s as " : "Save as ", d != NONE ? nm : "");
         } else if (editing == E_CONNECT) snprintf(what, sizeof what, "Connect to ");
         else if (editing == E_GOTO) snprintf(what, sizeof what, "Go to ");
+        else if (editing == E_BATCH) snprintf(what, sizeof what, "Rename %d as ", nbatch);
         else snprintf(what, sizeof what, "Name ");
         const char *hint = editing == E_SEARCH ? "Enter: find   Esc: cancel" : editing == E_SAVE ? "Enter: save   Esc: cancel"
                          : editing == E_CONNECT ? "e.g. 192.168.1.20, sftp://me@host   Enter: connect"
                          : editing == E_GOTO ? "Tab: finish it   End: add to it   Enter: go"
+                         : editing == E_BATCH ? "#: number  *: its name  a/b: replace"
                          : "Enter: rename   Esc: cancel";
         text_rect(bx - 1, 45, bw + 2, 46, EDGE);
         text_rect(bx, 46, bw, 44, BG);
@@ -2857,6 +2971,28 @@ static void draw_hud(void)
         qx = text_draw(qx + 4, 74, 16, shown, WHITE);
         if ((SDL_GetTicks() / 500) % 2 == 0) text_rect(qx + 2, 58, 2, 22, WHITE);
         if (edit_tail[0]) text_draw(qx + 5, 74, 16, edit_tail, DIM);
+        if (editing == E_BATCH) {                /* what they'd be called: the first few */
+            char why[200];
+            char **names = batch_names(edit_buf, why, sizeof why);
+            int show = nbatch < 6 ? nbatch : 5, rows = names ? show + (nbatch > show) : 1;
+            text_rect(bx - 1, 90, bw + 2, 10 + rows * 20.0f + 1, EDGE);
+            text_rect(bx, 90, bw, 10 + rows * 20.0f, BG);
+            if (!names) text_draw(bx + 14, 112, 13, why, DIM);
+            for (int k = 0; names && k < show; k++) {
+                char a[200], b[200];
+                fit_name(tree_name(&tree, batch_ids[k]), 13, bw / 2 - 40, a, sizeof a);
+                fit_name(names[k], 13, bw / 2 - 20, b, sizeof b);
+                text_draw(bx + 14, 112 + k * 20, 13, a, DIM);
+                text_draw(bx + bw / 2 - 18, 112 + k * 20, 13, "->", DIM);
+                text_draw(bx + bw / 2 + 4, 112 + k * 20, 13, b, strcmp(names[k], tree_name(&tree, batch_ids[k])) ? WHITE : DIM);
+            }
+            if (names && nbatch > show) {
+                char more[48];
+                snprintf(more, sizeof more, "and %d more", nbatch - show);
+                text_draw(bx + 14, 112 + show * 20, 13, more, DIM);
+            }
+            batch_free(names);
+        }
         text_draw(bx + bw - text_width(11, hint) - 12, 74, 11, hint, DIM);
     }
 
@@ -3825,7 +3961,7 @@ int main(int argc, char **argv)
                     if (b >= 0 && ev.button.button == SDL_BUTTON_LEFT) { button_press(b); button = 0; dirty = 1; break; }
                 }
                 if (editing == E_RENAME) end_edit(1);   /* clicking away keeps the new name */
-                else if (editing == E_CONNECT || editing == E_GOTO) end_edit(0);
+                else if (editing == E_CONNECT || editing == E_GOTO || editing == E_BATCH) end_edit(0);
                 if (ev.button.button == SDL_BUTTON_LEFT && panel_on && ev.button.x >= panel_x() && inspected != NONE) {
                     float cy = (float)ev.button.y;          /* the card's rows that can be changed */
                     int on_acc = card_access_y >= 0 && cy >= card_access_y - 14 && cy < card_access_y + 6;
@@ -4068,6 +4204,7 @@ int main(int argc, char **argv)
                 }
                 if (editing) {
                     if (k == SDLK_ESCAPE) end_edit(0);
+                    else if ((k == SDLK_RETURN || k == SDLK_KP_ENTER) && editing == E_BATCH) { if (batch_go()) end_edit(0); }
                     else if (k == SDLK_RETURN || k == SDLK_KP_ENTER) end_edit(1);
                     else if (k == SDLK_BACKSPACE && edit_fresh) { edit_buf[0] = 0; edit_fresh = 0; }
                     else if (k == SDLK_BACKSPACE && !edit_buf[0] && edit_tail[0]) {   /* into the extension */
