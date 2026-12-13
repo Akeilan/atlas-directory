@@ -21,6 +21,7 @@ typedef struct {
     uint8_t  other_fs : 1, order : 2;     /* order: how the files on a folder's platform are arranged */
     uint8_t  ghost : 1;                   /* not on disk: where a file being saved will go */
     uint8_t  island : 1;                  /* a top folder that's in the picture (the start folder, or a drive) */
+    uint8_t  arm : 2;                     /* which arm of the plus it stands on: 0 ahead, 1 right, 2 behind, 3 left */
     uint16_t opened;                      /* order folders were opened in: later = further back */
     /* layout (folders: platform; files: box) */
     float x, z, w, d, h, span;

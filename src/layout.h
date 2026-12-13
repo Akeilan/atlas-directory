@@ -18,6 +18,7 @@ typedef struct { float x, z, w; uint32_t first, count; } Group;   /* files of on
 typedef struct { float x, z, w, d, h; } Spot;     /* where a search result stands */
 
 #define SEARCH_BASE 0xfffffffeu                    /* id of the search neighbourhood's base */
+#define HUB_ID      0xfffffffdu                    /* the computer at the hub: just to look at */
 
 /* The drives: each one an island, its partitions bases on it. What's drawn for
  * them (that isn't a folder) has ids of its own: */
@@ -40,7 +41,14 @@ typedef struct {
     /* out: where things ended up */
     float    base_x[ISLAND_PARTS], base_w[ISLAND_PARTS], base_d[ISLAND_PARTS];
     float    x0, x1, z0, z1;            /* the island's ground */
+    int      arm;                       /* the arm it's on; all of the above is in that arm's own frame */
+    float    road_z;                    /* its road across the front, to the hub */
 } Island;
+
+/* The drives stand in a plus around the computer: each arm is laid out as if it
+ * grew straight ahead (x across, z towards you), then turned to face out from
+ * the hub. world = o + x * r - z * f */
+typedef struct { float ox, oz, fx, fz, rx, rz, yaw, lo, hi, front, D; int used; } Arm;
 
 typedef struct {
     Box      *boxes;  uint32_t nboxes, cap_boxes;
@@ -48,7 +56,34 @@ typedef struct {
     uint32_t *dirs;   uint32_t ndirs, cap_dirs;       /* folders on screen, for labels */
     Group    *groups; uint32_t ngroups, cap_groups;   /* on platforms arranged by type */
     float minx, maxx, minz, maxz;
+    Arm   arm[4];
+    float hubx, hubz;
 } Scene;
+
+static inline void arm_world(const Scene *s, int a, float lx, float lz, float *wx, float *wz)
+{
+    const Arm *m = &s->arm[a & 3];
+    *wx = m->ox + lx * m->rx - lz * m->fx;
+    *wz = m->oz + lx * m->rz - lz * m->fz;
+}
+static inline void arm_local(const Scene *s, int a, float wx, float wz, float *lx, float *lz)
+{
+    const Arm *m = &s->arm[a & 3];
+    float dx = wx - m->ox, dz = wz - m->oz;
+    *lx = dx * m->rx + dz * m->rz;
+    *lz = -(dx * m->fx + dz * m->fz);
+}
+/* a node's size across its arm, and from front to back */
+static inline float node_across(const Node *n) { return n->arm & 1 ? n->d : n->w; }
+static inline float node_depth(const Node *n)  { return n->arm & 1 ? n->w : n->d; }
+/* the middle of its front edge: the side facing the hub */
+static inline void node_front(const Scene *s, const Node *n, float *x, float *z)
+{
+    const Arm *m = &s->arm[n->arm];
+    float half = node_depth(n) / 2;
+    *x = n->x - m->fx * half;
+    *z = n->z - m->fz * half;
+}
 
 void layout_build(Tree *t, Scene *s, int show_hidden, Island *isl, int nisl);   /* isl[0]: the start folder's */
 uint32_t *layout_files(const Tree *t, uint32_t dir, int show_hidden, uint32_t *n);   /* in the folder's order; valid until the next call */

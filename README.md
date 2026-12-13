@@ -38,7 +38,7 @@ filescape [FOLDER]          # default: your home folder
 | Drag empty ground | slide around |
 | Right-drag | turn around |
 | Wheel, + / − | zoom (over the list: scroll it) |
-| / or Ctrl+F | search names; every match gathers on one pink base in front of the tree. Searches everywhere, or only inside the folder you clicked (or the folders Ctrl-selected), subfolders included |
+| / or Ctrl+F | search names; every match gathers on one pink base to the left of your home drive's arm. Searches everywhere, or only inside the folder you clicked (or the folders Ctrl-selected), subfolders included |
 | Tab | back to the search results |
 | Shift+Tab | arrange the folder you clicked (or selected, or are at): by name, newest first, or grouped by type. Remembered (in `~/.local/state/filescape/arrangements`) |
 | Esc | cancel, clear the selection, then clear the search |
@@ -63,26 +63,32 @@ background at low priority, up to 320 at once, nearest first. Every other file
 wears a symbol for its type, with its extension. Clicking a file shows its preview
 in the pane, including PDFs and the first lines of text files.
 
-**Drives:** every drive is an island of its own on the grid, side by side: the
-one holding your home folder first, then the other drives inside the computer,
-then the ones that come out (USB sticks, the disc drive). Each partition is a base
+**Drives:** every drive is an island of its own, and they stand in a plus round
+the computer at the middle, each joined to it by a road. The one holding your
+home folder is straight ahead (Filescape opens at the computer, looking at it);
+the next drive is on the right, the next on the left, the next behind, and any
+more go beside those. Each arm grows outwards, away from the computer, and
+stands just clear of the sides of the arms either side of it, so opening folders
+on one arm only nudges its neighbours. Going to a folder on another arm turns
+the view to look along it. Each partition is a base
 on its drive's island, with its folders growing back from it, a gauge in front
 showing how full it is (pink above 90%), and its marks on the front-right corner:
 **eject** on removable drives (unmounts all of it, then it's safe to pull out),
 a **lock** on encrypted ones (click it and type the password in the system's own
 box; Filescape never sees it), a **crossed-out pencil** on read-only ones. A
 partition that isn't mounted is a dashed outline: double-click it to mount it.
-Islands appear and disappear by themselves as drives come and go, and only ever
-move to the right, so opening folders never sends them back and forth.
+Islands appear and disappear by themselves as drives come and go; drives
+sharing an arm only ever move outwards from each other, so opening folders never
+sends them back and forth.
 
 **Copying and moving:** copies, and moves to another drive, run in the
-background. One that takes a while is drawn as an arc from the folder it comes
-from to the folder it goes to: the first wire-frame block draws the arc as it
-flies, more follow it, and the last one wipes the arc away behind it when it's
-done ("Transfer complete"). When what's copied is a folder with folders in
+background. One that takes a while is drawn on the roads from the folder it
+comes from to the folder it goes to (out to the computer and in again, between
+drives): the first wire-frame block lights the way as it goes, more follow it,
+and the last one wipes the light away behind it when it's done ("Transfer complete"). When what's copied is a folder with folders in
 it, the blocks don't stop where they land: they carry on along the streets,
 lighting them, to whichever of its folders is being filled right now, as deep as
-the picture shows it. How far along it is sits on the top of the arc;
+the picture shows it. How far along it is sits halfway along the way;
 right-click that for Pause / Continue and Cancel (Cancel leaves nothing
 half-copied behind). A move to another drive copies each thing, then removes the
 original once its copy is whole. When a name is already taken, a box at the top
