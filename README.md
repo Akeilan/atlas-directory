@@ -103,6 +103,16 @@ up the map. The eject mark disconnects. There's no Trash on the network, so
 Delete there offers Delete for good, and says so before it does. Copies to or
 from the network travel down the beam and along the roads. F shows the sky too.
 
+**Properties:** the card on the right is the properties. Besides size, dates
+(Modified, Created, Opened), owner and where it is, it shows **Opens with**
+(the program its kind opens in) and **Free space** on its drive. Two rows can
+be clicked: **Access** opens tick boxes for who may read, change and run it
+(its owner, its group, everyone else; for a folder: see in, change and go
+into), applied as you tick. A folder's has **Give everything inside the
+same**: folders inside get the same, files get its read and change ones and
+keep whether they could be run. **Opens with** opens the program list, with
+its "Always use it for this kind" box. Right-click: **Who may use it…** too.
+
 **Terminal:** right-click a folder for **Open in Terminal**, or the ground
 for **Open a terminal here**: the terminal the desktop is set to use (the same
 setting Nemo reads; gnome-terminal here) opens in that folder.
