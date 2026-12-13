@@ -9,7 +9,6 @@
 #define MARGIN    0.55f   /* platform border around its files */
 #define AISLE     0.9f    /* between the patches of different types */
 #define PATCH_H   0.05f
-#define LEVEL_GAP 5.0f    /* distance between a platform and its subfolders */
 #define SIB_GAP   2.5f    /* space between neighbouring subtrees */
 #define LINE_Y    0.12f
 #define MARK_STRIP 1.3f   /* along a drive base's front, for the eject button and marks */

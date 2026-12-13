@@ -76,7 +76,10 @@ move to the right, so opening folders never sends them back and forth.
 background. One that takes a while is drawn as an arc from the folder it comes
 from to the folder it goes to: the first wire-frame block draws the arc as it
 flies, more follow it, and the last one wipes the arc away behind it when it's
-done ("Transfer complete"). How far along it is sits on the top of the arc;
+done ("Transfer complete"). When what's copied is a folder with folders in
+it, the blocks don't stop where they land: they carry on along the streets,
+lighting them, to whichever of its folders is being filled right now, as deep as
+the picture shows it. How far along it is sits on the top of the arc;
 right-click that for Pause / Continue and Cancel (Cancel leaves nothing
 half-copied behind). A move to another drive copies each thing, then removes the
 original once its copy is whole. When a name is already taken, a box at the top

@@ -18,6 +18,7 @@ typedef struct {
     char     now[NAME_MAX + 1];         /* what it's on */
     char     into[PATH_MAX];            /* the folder it's going to */
     char     from[PATH_MAX];            /* and the one it's coming from */
+    char     at[PATH_MAX];              /* the folder the file now being copied goes into, however deep */
     /* a question: this name is taken in ask_dir */
     int      asking, ask_folders;       /* ask_folders: both are folders (merge, not replace) */
     char     ask_name[NAME_MAX + 1], ask_dir[PATH_MAX];
