@@ -80,11 +80,12 @@ whole. When a name is already taken, the box asks: Replace (the old one goes to
 the Trash, so Ctrl+Z brings it back), Merge for two folders, Skip, or Keep both,
 with "Same for the rest" for the remaining clashes.
 
-**The Trash:** an island of its own, to the left of Home: a base for your Trash
-and one for each drive that has its own. Pointing at something in it says where
-it came from and when. Right-click it to Put back (Ctrl+Z puts it back in the
-Trash) or Delete for good; right-click the Trash itself to empty it. Deleting for
-good always asks first.
+**The Trash:** a button in the top bar, with how many things are in it. Click
+it and the list on the right shows everything in the Trash (yours, and each
+drive's own): pointing at something says where it came from and when. Right-click
+it to Put back (Ctrl+Z puts it back in the Trash) or Delete for good; Empty
+clears the lot. Deleting for good always asks first. Drag things onto the button
+to put them in the Trash. Esc, or the button again, brings the list back.
 
 **Other programs:** Ctrl+C / Ctrl+X here can be pasted in Nemo, on the desktop
 or into a chat, and the other way round. Drag files out of the window onto

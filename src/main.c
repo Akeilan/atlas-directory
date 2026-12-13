@@ -61,7 +61,8 @@ static Drive drv[MAX_DRIVES];
 static int ndrv;
 static Island isl[MAX_DRIVES + 1];
 static int nisl, isl_drive[MAX_DRIVES + 1], isl_home_part = -1;
-static int isl_trash = -1;                    /* the Trash's island (left of the start folder) */
+static Island trashes;                        /* the Trash folders: home's, and other drives' own (not drawn) */
+static int trash_on = 0;                      /* the list on the right shows the Trash */
 static char trash_lbl[ISLAND_PARTS][96];      /* "Trash", "Trash on Music" */
 /* other programs: dragging out to them, them dragging in, pasting from them */
 static int ext_drag = 0, dropping = 0;
@@ -74,9 +75,12 @@ enum { Q_NONE, Q_PURGE, Q_EMPTY };
 static int confirm = Q_NONE, ask_all = 0;
 static uint32_t *confirm_ids; static int nconfirm;
 typedef struct { float x, y, w, h; int act; } Btn;
-enum { B_STOP, B_REPLACE, B_SKIP, B_BOTH, B_ALL, B_YES, B_NO };
+enum { B_STOP, B_REPLACE, B_SKIP, B_BOTH, B_ALL, B_YES, B_NO, B_TRASH, B_EMPTY };
 static Btn btns[8]; static int nbtn;
 static float box_x0, box_y0, box_x1 = -1, box_y1;
+static float button_w(const char *key, const char *label);
+static void button_draw(float x, float y, const char *key, const char *label, int act, int on);
+static int button_at(int x, int y);
 static char isl_key[MAX_DRIVES + 1][64];
 static int save_mode;
 static void inspect(uint32_t i);
@@ -193,8 +197,8 @@ static int top(uint32_t i) { return i < tree.count && tree.n[i].parent == NONE; 
 
 static int trash_root(uint32_t i)               /* the top folder of a Trash */
 {
-    if (isl_trash < 0 || i == NONE) return 0;
-    for (int p = 0; p < isl[isl_trash].nparts; p++) if (isl[isl_trash].root[p] == i) return p + 1;
+    if (i == NONE) return 0;
+    for (int p = 0; p < trashes.nparts; p++) if (trashes.root[p] == i) return p + 1;
     return 0;
 }
 
@@ -276,6 +280,7 @@ static void close_dir(uint32_t i)
 static void fly_to_node(uint32_t i)
 {
     if (i == NONE || i >= tree.count || !tree_alive(&tree, i)) return;
+    trash_on = 0;                              /* going somewhere: the list follows */
     Node *n = &tree.n[i];
     if (n->kind == K_DIR && n->collapsed) {
         open_dir(i);
@@ -670,19 +675,15 @@ static void refresh_islands(void)
             nisl++;
         }
     /* the Trash: home's, and that of any other drive that has one */
-    isl_trash = -1;
-    if (nisl <= MAX_DRIVES) {
-        Island *is = &isl[nisl];
+    {
+        Island *is = &trashes;
         memset(is, 0, sizeof *is);
-        is->left = 1; is->eject = -1;
-        isl_drive[nisl] = -1;
-        snprintf(isl_key[nisl], sizeof *isl_key, "trash");
         char td[PATH_MAX], f[PATH_MAX];
         trash_home(td, sizeof td);
         snprintf(f, sizeof f, "%s/files", td);
         trash_ready();
         int np = 0;
-        is->root[np] = root_for(f); is->full[np] = -1; is->mark[np] = DW_BIN;
+        is->root[np] = root_for(f);
         snprintf(trash_lbl[np++], sizeof *trash_lbl, "Trash");
         for (int d = 0; d < ndrv; d++)
             for (int p = 0; p < drv[d].nparts && np < ISLAND_PARTS; p++) {
@@ -693,22 +694,19 @@ static void refresh_islands(void)
                     else snprintf(f, sizeof f, "%s/.Trash/%u/files", q->mount, (unsigned)getuid());
                     struct stat sb;
                     if (stat(f, &sb) || !S_ISDIR(sb.st_mode)) continue;
-                    is->root[np] = root_for(f); is->full[np] = -1; is->mark[np] = DW_BIN;
+                    is->root[np] = root_for(f);
                     snprintf(trash_lbl[np++], sizeof *trash_lbl, "Trash on %s", q->name);
                     break;
                 }
             }
         is->nparts = np;
-        for (int o = 0; o < nold; o++)
-            if (!strcmp(oldkey[o], "trash") && old[o].nparts == np) memcpy(is->part_x, old[o].part_x, sizeof is->part_x);
-        isl_trash = nisl++;
     }
     /* drives that went away: out of the picture */
     uint32_t gone[64];
     int ngone = 0;
     for (uint32_t k = 0; k < tree.nroots; k++) {
         uint32_t r = tree.roots[k];
-        int kept = r == 0;
+        int kept = r == 0 || trash_root(r);
         for (int i = 1; i < nisl && !kept; i++)
             for (int p = 0; p < isl[i].nparts; p++) if (isl[i].root[p] == r) kept = 1;
         if (!kept && ngone < 64) gone[ngone++] = r;
@@ -731,8 +729,8 @@ static int trash_count(uint64_t *bytes)          /* everything in the Trash */
 {
     int n = 0;
     *bytes = 0;
-    for (int p = 0; isl_trash >= 0 && p < isl[isl_trash].nparts; p++) {
-        uint32_t r = isl[isl_trash].root[p];
+    for (int p = 0; p < trashes.nparts; p++) {
+        uint32_t r = trashes.root[p];
         if (r == NONE || r >= tree.count) continue;
         n += (int)(tree.n[r].nfiles + tree.n[r].ndirs);
         *bytes += tree.n[r].size;
@@ -742,11 +740,6 @@ static int trash_count(uint64_t *bytes)          /* everything in the Trash */
 
 static void drive_click(uint32_t id, int twice)
 {
-    if (isl_trash >= 0 && DRV_ISLAND(id) == (uint32_t)isl_trash) {
-        if (DRV_WHAT(id) == DW_BIN) say("Right-click the Trash to empty it; right-click something in it to put it back");
-        else inspect(NONE);
-        return;
-    }
     const Drive *dv = NULL;
     const Part *q = part_of(id, &dv);
     uint32_t what = DRV_WHAT(id);
@@ -788,15 +781,6 @@ static void drive_words(uint32_t id, char *name, size_t nl, char *line, size_t l
     const Part *q = part_of(id, &dv);
     char a[32], b[32], c[32];
     name[0] = line[0] = 0;
-    if (isl_trash >= 0 && DRV_ISLAND(id) == (uint32_t)isl_trash) {
-        uint64_t bytes;
-        int n = trash_count(&bytes);
-        human(bytes, a, sizeof a);
-        snprintf(name, nl, "Trash");
-        if (n) snprintf(line, ll, "%d item%s · %s · right-click: Empty the Trash · right-click one: Put back", n, n == 1 ? "" : "s", a);
-        else snprintf(line, ll, "empty");
-        return;
-    }
     if (!dv) return;
     switch (DRV_WHAT(id)) {
     case DW_SLAB: {
@@ -1046,8 +1030,8 @@ static void do_confirm(int yes)
     } else if (q == Q_EMPTY) {                 /* everything in every Trash, as it is on disk */
         char **src = NULL, dir[PATH_MAX], p[PATH_MAX];
         int n = 0;
-        for (int k = 0; isl_trash >= 0 && k < isl[isl_trash].nparts; k++) {
-            uint32_t r = isl[isl_trash].root[k];
+        for (int k = 0; k < trashes.nparts; k++) {
+            uint32_t r = trashes.root[k];
             if (r == NONE || tree_path(&tree, r, dir, sizeof dir)) continue;
             DIR *d = opendir(dir);
             struct dirent *e;
@@ -1131,7 +1115,7 @@ static void open_menu(uint32_t target, int x, int y)
         int n;
         targets_for(target, &n);
         int dir = tree.n[target].kind == K_DIR;
-        if (n == 1) add_item(A_OPEN, dir ? "Open" : "Open");
+        if (n == 1 && !(dir && in_trash(target))) add_item(A_OPEN, "Open");
         if (trash_top(target)) add_item(A_RESTORE, n > 1 ? "Put them back" : "Put back");
         if (trash_root(target)) add_item(A_EMPTY, "Empty the Trash…");
         if (nresults && n == 1) add_item(A_GOTO, "Go to its location");
@@ -1378,6 +1362,22 @@ static uint32_t list_dir(void)
 static void build_rows(void)
 {
     nrows = 0;
+    if (trash_on) {                            /* everything in every Trash */
+        uint32_t want = 1;
+        for (int p = 0; p < trashes.nparts; p++)
+            if (trashes.root[p] < tree.count) want += tree.n[trashes.root[p]].nfiles + tree.n[trashes.root[p]].ndirs + 1;
+        if (want > caprows) { caprows = want + 64; rows = realloc(rows, caprows * sizeof *rows); }
+        for (int p = 0; p < trashes.nparts; p++) {
+            uint32_t r = trashes.root[p];
+            if (r >= tree.count || !tree_alive(&tree, r)) continue;
+            for (uint32_t c = tree.n[r].first; c != NONE && nrows < caprows; c = tree.n[c].next) rows[nrows++] = c;
+        }
+        panel_dir = NONE;
+        int maxs = (int)nrows - list_rows_fit();
+        if (panel_scroll > maxs) panel_scroll = maxs;
+        if (panel_scroll < 0) panel_scroll = 0;
+        return;
+    }
     uint32_t focus = list_dir();               /* here: the list's folder */
     uint32_t want = focus == NONE ? (nresults ? nresults : 0) : 0;
     if (focus != NONE && tree_alive(&tree, focus)) {
@@ -1476,7 +1476,17 @@ static void draw_panel(void)
     text_rect(x0 + 1, top, PANEL_W - 1, 52, HEAD);
     char title[PATH_MAX], sub[128], a[32], b[32], fitted[PATH_MAX];
     uint32_t focus = list_dir();               /* here: the list's folder */
-    if (focus == NONE) {
+    if (trash_on) {
+        uint64_t tb;
+        int tn = trash_count(&tb);
+        human(tb, a, sizeof a);
+        snprintf(title, sizeof title, "Trash");
+        if (tn) snprintf(sub, sizeof sub, "%d item%s · %s", tn, tn == 1 ? "" : "s", a);
+        else snprintf(sub, sizeof sub, "empty");
+        text_draw(x0 + 14, top + 22, 15, title, PINK);
+        text_draw(x0 + 14, top + 42, 12, sub, DIM);
+        if (tn) button_draw(x0 + PANEL_W - 14 - button_w("", "Empty"), top + 6, "", "Empty", B_EMPTY, 0);
+    } else if (focus == NONE) {
         snprintf(title, sizeof title, "Search: %s", shown_query);
         group(nresults, a, sizeof a);
         snprintf(sub, sizeof sub, "%s result%s", a, nresults == 1 ? "" : "s");
@@ -1489,9 +1499,11 @@ static void draw_panel(void)
         snprintf(sub, sizeof sub, "%s folder%s · %s file%s · %s%s", a, f->ndirs == 1 ? "" : "s", b, f->nfiles == 1 ? "" : "s", sz,
                  f->order == O_NEWEST ? " · newest first" : f->order == O_TYPE ? " · by type" : "");
     }
-    fit_name(title, 15, PANEL_W - 28, fitted, sizeof fitted);
-    text_draw(x0 + 14, top + 22, 15, fitted, focus == NONE ? PINK : WHITE);
-    text_draw(x0 + 14, top + 42, 12, sub, DIM);
+    if (!trash_on) {
+        fit_name(title, 15, PANEL_W - 28, fitted, sizeof fitted);
+        text_draw(x0 + 14, top + 22, 15, fitted, focus == NONE ? PINK : WHITE);
+        text_draw(x0 + 14, top + 42, 12, sub, DIM);
+    }
 
     int fit = list_rows_fit();
     for (int r = 0; r < fit && (uint32_t)(r + panel_scroll) < nrows; r++) {
@@ -1529,7 +1541,7 @@ static void draw_panel(void)
         float y = list_top() + 2 + (track - h) * panel_scroll / (float)(nrows - fit);
         text_rect(x0 + PANEL_W - 5, y, 3, h, EDGE);
     }
-    if (!nrows || (nrows == 1 && rows[0] == UP_ROW))
+    if (!trash_on && (!nrows || (nrows == 1 && rows[0] == UP_ROW)))
         text_draw(x0 + 14, list_top() + (nrows ? ROW_H : 0) + 20, 13, "empty", DIM);
 }
 
@@ -1582,18 +1594,10 @@ static void drive_labels(Mat4 vp, int far)
         const Island *is = &isl[k];
         const Drive *dv = isl_drive[k] >= 0 ? &drv[isl_drive[k]] : NULL;
         float sx, sy, depth;
-        if ((dv || k == isl_trash) && project(vp, (is->x0 + is->x1) / 2, 0, is->z1, view_w(), win_h, &sx, &sy, &depth) && (far ? depth >= 140 : depth < 140) && depth < 400) {
+        if (dv && project(vp, (is->x0 + is->x1) / 2, 0, is->z1, view_w(), win_h, &sx, &sy, &depth) && (far ? depth >= 140 : depth < 140) && depth < 400) {
             char h[160], sz[32], dn[128];
-            if (dv) {
-                human(dv->size, sz, sizeof sz);
-                snprintf(h, sizeof h, "%s · %s", drive_name(dv, dn, sizeof dn), sz);
-            } else {
-                uint64_t bytes;
-                int n = trash_count(&bytes);
-                human(bytes, sz, sizeof sz);
-                if (n) snprintf(h, sizeof h, "Trash · %d item%s · %s", n, n == 1 ? "" : "s", sz);
-                else snprintf(h, sizeof h, "Trash · empty");
-            }
+            human(dv->size, sz, sizeof sz);
+            snprintf(h, sizeof h, "%s · %s", drive_name(dv, dn, sizeof dn), sz);
             float w = text_width(13, h);
             for (int tries = 0; tries < 3; tries++, sy += 21)     /* just below the island's front edge, or lower */
                 if (occupy(sx - w / 2 - 6, sy + 2, sx + w / 2 + 6, sy + 22)) {
@@ -1712,6 +1716,7 @@ static void draw_labels(Mat4 vp)
 static void draw_hud(void)
 {
     char a[PATH_MAX], b[64], c[64], line[PATH_MAX + 128];
+    nbtn = 0;
     /* top: where we are, and the scan */
     text_rect(0, 0, (float)win_w, 34, PANEL);
     float x = text_draw(14, 23, 15, "FILESCAPE", CYAN);
@@ -1733,7 +1738,16 @@ static void draw_hud(void)
     human(tree.bytes, sz, sizeof sz);
     snprintf(line, sizeof line, "%s%s%s files · %s folders · %s", ops_copying() ? "Copying… " : "",
              scan_busy(scanner) ? "Scanning… " : "", b, c, sz);
-    text_draw(win_w - text_width(13, line) - 14, 22, 13, line, scan_busy(scanner) || ops_copying() ? PINK : DIM);
+    float sx = win_w - text_width(13, line) - 14;
+    text_draw(sx, 22, 13, line, scan_busy(scanner) || ops_copying() ? PINK : DIM);
+    if (!save_mode) {                    /* the Trash: a button, its contents in the list */
+        uint64_t tb;
+        int tn = trash_count(&tb);
+        char tl[32];
+        if (tn) snprintf(tl, sizeof tl, "Trash · %d", tn); else snprintf(tl, sizeof tl, "Trash");
+        int drop = carrying != NONE && !ext_drag && mouse_y < 34 && mouse_x >= sx - button_w("", tl) - 16 && mouse_x < sx - 16;
+        button_draw(sx - button_w("", tl) - 16, 3, "", tl, B_TRASH, trash_on || drop);
+    }
 
     if (editing) {                       /* the text box */
         float bw = 560, bx = (win_w - (panel_on ? PANEL_W : 0) - bw) / 2;
@@ -1869,6 +1883,8 @@ static void button_press(int act)
     case B_ALL:     ask_all = !ask_all; break;
     case B_YES:     do_confirm(1); break;
     case B_NO:      do_confirm(0); break;
+    case B_TRASH:   trash_on = !trash_on; if (trash_on) { panel_on = 1; inspect(NONE); panel_scroll = 0; } need_pick = 1; break;
+    case B_EMPTY:   ask_empty(); break;
     }
 }
 
@@ -1883,7 +1899,7 @@ static void when_words(const struct stat *st, char *out, size_t len)
 
 static void draw_box(void)
 {
-    nbtn = 0; box_x1 = -1;
+    box_x1 = -1;
     XferState xs;
     memset(&xs, 0, sizeof xs);
     if (ops_copying()) xfer_state(&xs);
@@ -2019,7 +2035,8 @@ static void draw_carry(void)
     char what[PATH_MAX], line[PATH_MAX + 64];
     if (n > 1) snprintf(what, sizeof what, "%d items", n); else snprintf(what, sizeof what, "%s", tree_name(&tree, carrying));
     const uint8_t *col = PINK;
-    if (to == NONE) snprintf(line, sizeof line, "%s   (drop on a folder; Esc: cancel)", what);
+    if (button_at(mouse_x, mouse_y) == B_TRASH) snprintf(line, sizeof line, "Move %s to the Trash", what);
+    else if (to == NONE) snprintf(line, sizeof line, "%s   (drop on a folder; Esc: cancel)", what);
     else if (n == 1 && to == tree.n[carrying].parent) { snprintf(line, sizeof line, "%s   (already here)", what); col = DIM; }
     else if (tree_within(&tree, to, carrying)) { snprintf(line, sizeof line, "%s   (can't go inside itself)", what); col = DIM; }
     else snprintf(line, sizeof line, "Move %s into %s", what, short_name(to));
@@ -2191,7 +2208,10 @@ int main(int argc, char **argv)
                 int ctrl = press_ctrl;
                 int in_list = over_panel(ev.button.x, ev.button.y);
                 uint32_t row = in_list ? row_at(ev.button.x, ev.button.y) : NONE;
-                if (carrying != NONE) {             /* dropped: move it (or the selection) there */
+                if (carrying != NONE && button_at(ev.button.x, ev.button.y) == B_TRASH) {   /* onto the Trash button */
+                    do_trash(carrying);
+                    carrying = NONE;
+                } else if (carrying != NONE) {             /* dropped: move it (or the selection) there */
                     int n;
                     uint32_t *t = targets_for(carrying, &n);
                     uint32_t to = drop_target();
@@ -2223,6 +2243,7 @@ int main(int argc, char **argv)
                         last_plain = NONE;
                         Node *hn = &tree.n[hover];
                         if (hn->kind != K_DIR) open_node(hover);
+                        else if (in_trash(hover)) say("Put it back to look inside it");
                         else if (in_list) { sel_clear(); fly_to_node(hover); }
                         else if (hn->collapsed) fly_to_node(hover);
                         else if (!top(hover)) { close_dir(hover); relayout_soon(); focus = hover; }
@@ -2402,7 +2423,8 @@ int main(int argc, char **argv)
                 if (k == SDLK_q) running = 0;
                 else if (k == SDLK_ESCAPE) {
                     last_plain = NONE;
-                    if (nsel) sel_clear();
+                    if (trash_on) { trash_on = 0; inspect(NONE); }
+                    else if (nsel) sel_clear();
                     else if (inspected != NONE) inspect(NONE);
                     else { clear_search(); marked = NONE; }
                 }

@@ -35,7 +35,6 @@ typedef struct {
     float    full[ISLAND_PARTS];        /* 0..1 for the gauge; < 0: no gauge */
     uint8_t  mark[ISLAND_PARTS];        /* 0, or DW_LOCK / DW_RO */
     int      eject;                     /* which base wears the eject button; -1: none */
-    int      left;                      /* stands left of the start folder (the Trash), and only ever moves left */
     float    part_x[ISLAND_PARTS];      /* where each stood: they only ever move right */
     /* out: where things ended up */
     float    base_x[ISLAND_PARTS], base_w[ISLAND_PARTS], base_d[ISLAND_PARTS];
