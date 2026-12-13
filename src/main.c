@@ -875,9 +875,21 @@ static void draw_card(float x0, float top)
 static int list_top(void) { return 34 + card_h() + 52; }
 static int list_rows_fit(void) { return (win_h - 66 - list_top()) / ROW_H; }
 
+/* The folder the list shows: the one holding what was clicked (so the list and
+ * the card above it agree), or else the one you're at. Search results stay a list
+ * of results. */
+static uint32_t list_dir(void)
+{
+    if (focus == NONE) return NONE;
+    if (inspected != NONE && inspected != focus && tree_alive(&tree, inspected) && tree.n[inspected].parent != NONE)
+        return tree.n[inspected].parent;
+    return focus;
+}
+
 static void build_rows(void)
 {
     nrows = 0;
+    uint32_t focus = list_dir();               /* here: the list's folder */
     uint32_t want = focus == NONE ? (nresults ? nresults : 0) : 0;
     if (focus != NONE && tree_alive(&tree, focus)) {
         for (uint32_t c = tree.n[focus].first; c != NONE; c = tree.n[c].next) want++;
@@ -903,12 +915,22 @@ static void build_rows(void)
     static int last_card = 0;
     int grew = (card_h() - last_card) / ROW_H;
     last_card = card_h();
+    static uint32_t shown_inspected = NONE;
+    int moved_to = panel_dir != focus || shown_inspected != inspected;
     if (panel_dir != focus) { panel_dir = focus; panel_scroll = 0; }
     else if (grew) {                          /* the card opened or closed: keep the rows still if possible */
         panel_scroll += grew;
         for (uint32_t k = 0; k < nrows; k++)
             if (rows[k] == inspected && (int)k < panel_scroll) panel_scroll = (int)k;
     }
+    if (moved_to && inspected != NONE)        /* bring what was clicked into view */
+        for (uint32_t k = 0; k < nrows; k++)
+            if (rows[k] == inspected) {
+                int fit = list_rows_fit();
+                if ((int)k < panel_scroll || (int)k >= panel_scroll + fit) panel_scroll = (int)k - fit / 3;
+                break;
+            }
+    shown_inspected = inspected;
     int maxs = (int)nrows - list_rows_fit();
     if (panel_scroll > maxs) panel_scroll = maxs;
     if (panel_scroll < 0) panel_scroll = 0;
@@ -962,6 +984,7 @@ static void draw_panel(void)
     text_rect(x0, 34, 1, bottom - 34, EDGE);
     text_rect(x0 + 1, top, PANEL_W - 1, 52, HEAD);
     char title[PATH_MAX], sub[128], a[32], b[32], fitted[PATH_MAX];
+    uint32_t focus = list_dir();               /* here: the list's folder */
     if (focus == NONE) {
         snprintf(title, sizeof title, "Search: %s", shown_query);
         group(nresults, a, sizeof a);
@@ -1350,7 +1373,8 @@ int main(int argc, char **argv)
                         click_top = list_top(); click_scroll = panel_scroll;
                     }
                     if (row == UP_ROW) {
-                        if (focus != NONE && tree.n[focus].parent != NONE) fly_to_node(tree.n[focus].parent);
+                        uint32_t ld = list_dir();
+                        if (ld != NONE && tree.n[ld].parent != NONE) { inspect(NONE); fly_to_node(tree.n[ld].parent); }
                     } else if (twice && hover != NONE && !ctrl) {
                         /* double-click: a file opens in its app; a folder opens (or closes) */
                         last_plain = NONE;
