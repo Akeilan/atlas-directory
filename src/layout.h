@@ -22,7 +22,7 @@ typedef struct { float x, z, w, d, h; } Spot;     /* where a search result stand
  * them (that isn't a folder) has ids of its own: */
 #define DRV_IDS 0xff000000u
 #define DRV_ID(island, part, what) (DRV_IDS + (uint32_t)(island) * 256u + (uint32_t)(part) * 8u + (uint32_t)(what))
-enum { DW_BASE, DW_GAUGE, DW_SLAB, DW_EJECT, DW_LOCK, DW_RO };   /* a base not mounted, ..., the symbols */
+enum { DW_BASE, DW_GAUGE, DW_SLAB, DW_EJECT, DW_LOCK, DW_RO, DW_BIN };   /* a base not mounted, ..., the symbols */
 #define DRV_ISLAND(id) (((id) - DRV_IDS) / 256u)
 #define DRV_PART(id)   ((((id) - DRV_IDS) % 256u) / 8u)
 #define DRV_WHAT(id)   (((id) - DRV_IDS) % 8u)
@@ -35,6 +35,7 @@ typedef struct {
     float    full[ISLAND_PARTS];        /* 0..1 for the gauge; < 0: no gauge */
     uint8_t  mark[ISLAND_PARTS];        /* 0, or DW_LOCK / DW_RO */
     int      eject;                     /* which base wears the eject button; -1: none */
+    int      left;                      /* stands left of the start folder (the Trash), and only ever moves left */
     float    part_x[ISLAND_PARTS];      /* where each stood: they only ever move right */
     /* out: where things ended up */
     float    base_x[ISLAND_PARTS], base_w[ISLAND_PARTS], base_d[ISLAND_PARTS];

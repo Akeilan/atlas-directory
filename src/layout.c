@@ -417,6 +417,7 @@ void layout_build(Tree *t, Scene *s, int show_hidden, Island *isl, int nisl)
      * folder never sends the islands beside it back and forth */
     for (int k = 1; k < nisl; k++) {
         Island *is = &isl[k];
+        if (is->left) continue;
         float cursor = right + ISLAND_GAP;
         Mark all = mark_of(s);
         for (int p = 0; p < is->nparts; p++) {
@@ -444,6 +445,29 @@ void layout_build(Tree *t, Scene *s, int show_hidden, Island *isl, int nisl)
         }
         dress_island(s, is, k);
         extent(s, all, &lo, &right);
+    }
+    /* the Trash: on the other side of the start folder, growing away from it */
+    float leftmost = nisl > 0 ? isl[0].x0 : lo;
+    for (int k = 1; k < nisl; k++) {
+        Island *is = &isl[k];
+        if (!is->left) continue;
+        float cursor = leftmost - ISLAND_GAP;
+        for (int p = 0; p < is->nparts; p++) {
+            uint32_t r = is->root[p];
+            if (r == NONE || r >= t->count || !t->n[r].island) { is->base_w[p] = is->base_d[p] = 0; continue; }
+            float l, h;
+            Mark m = mark_of(s);
+            place_tree(t, s, r, 0, show_hidden);
+            extent(s, m, &l, &h);
+            float x = cursor - h;                             /* its right edge at the cursor */
+            if (is->part_x[p] != 0 && is->part_x[p] < x) x = is->part_x[p];
+            shift(t, s, m, x, show_hidden);
+            cursor = x + l - PART_GAP;
+            is->part_x[p] = x;
+            is->base_x[p] = x; is->base_w[p] = t->n[r].w; is->base_d[p] = t->n[r].d;
+        }
+        dress_island(s, is, k);
+        leftmost = is->x0;
     }
     /* everything there is, for "see everything" */
     s->minx = s->minz = 1e30f;

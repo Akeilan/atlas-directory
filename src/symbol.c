@@ -16,7 +16,7 @@
 #include <strings.h>
 
 enum { S_FILE, S_TEXT, S_CODE, S_SHELL, S_DATA, S_TABLE, S_SLIDES, S_BOOK, S_FONT, S_PICTURE, S_VIDEO,
-       S_MUSIC, S_ARCHIVE, S_DISC, S_PROGRAM, S_LINK, S_EJECT, S_LOCK, S_RO, S_COUNT };
+       S_MUSIC, S_ARCHIVE, S_DISC, S_PROGRAM, S_LINK, S_EJECT, S_LOCK, S_RO, S_BIN, S_COUNT };
 
 static struct { int shape; char ext[12]; } made[SYMBOLS];
 static int nmade = 0;
@@ -176,6 +176,12 @@ static void shape(cairo_t *c, int s)
         line(c, 56, 30, 72, 46);
         line(c, 12, 12, 88, 88);
         break;
+    case S_BIN:                                      /* the Trash: a bin with a lid */
+        line(c, 12, 24, 88, 24);
+        PATH(0, 38, 24, 40, 12, 60, 12, 62, 24);
+        PATH(1, 20, 34, 80, 34, 74, 92, 26, 92);
+        line(c, 38, 46, 40, 80); line(c, 50, 46, 50, 80); line(c, 62, 46, 60, 80);
+        break;
     }
 }
 
@@ -222,10 +228,10 @@ static int add(int s, const char *ext)
     return nmade++;
 }
 
-int symbol_mark(int which)                       /* 0: eject, 1: lock, 2: read-only */
+int symbol_mark(int which)                       /* 0: eject, 1: lock, 2: read-only, 3: the Trash */
 {
     if (!nmade) for (int s = 0; s < S_COUNT; s++) add(s, "");
-    return S_EJECT + (which < 0 || which > 2 ? 0 : which);
+    return S_EJECT + (which < 0 || which > 3 ? 0 : which);
 }
 
 int symbol_for(const Tree *t, uint32_t i)

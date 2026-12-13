@@ -13,6 +13,7 @@
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <ctype.h>
+#include <dirent.h>
 #include <epoxy/gl.h>
 #include <errno.h>
 #include <limits.h>
@@ -29,6 +30,9 @@
 #include <unistd.h>
 
 #include "drives.h"
+#include "trash.h"
+#include "xfer.h"
+#include "xshare.h"
 #include "layout.h"
 #include "math3d.h"
 #include "ops.h"
@@ -57,6 +61,22 @@ static Drive drv[MAX_DRIVES];
 static int ndrv;
 static Island isl[MAX_DRIVES + 1];
 static int nisl, isl_drive[MAX_DRIVES + 1], isl_home_part = -1;
+static int isl_trash = -1;                    /* the Trash's island (left of the start folder) */
+static char trash_lbl[ISLAND_PARTS][96];      /* "Trash", "Trash on Music" */
+/* other programs: dragging out to them, them dragging in, pasting from them */
+static int ext_drag = 0, dropping = 0;
+static uint32_t paste_to = NONE;
+static Atom xa_pos, xa_leave;
+static char **drops; static int ndrops;
+static SDL_Cursor *cur_yes, *cur_no;
+/* the box at the top: a copy going on, a name already taken, or "delete for good?" */
+enum { Q_NONE, Q_PURGE, Q_EMPTY };
+static int confirm = Q_NONE, ask_all = 0;
+static uint32_t *confirm_ids; static int nconfirm;
+typedef struct { float x, y, w, h; int act; } Btn;
+enum { B_STOP, B_REPLACE, B_SKIP, B_BOTH, B_ALL, B_YES, B_NO };
+static Btn btns[8]; static int nbtn;
+static float box_x0, box_y0, box_x1 = -1, box_y1;
 static char isl_key[MAX_DRIVES + 1][64];
 static int save_mode;
 static void inspect(uint32_t i);
@@ -102,7 +122,7 @@ static uint32_t panel_hover = NONE;          /* row under the pointer: a node, o
 #define UP_ROW 0xfffffffdu
 
 /* right-click menu */
-enum { A_OPEN, A_GOTO, A_NEMO, A_CUT, A_COPY, A_PASTE, A_RENAME, A_TRASH, A_NEWDIR, A_PATH, A_SELALL };
+enum { A_OPEN, A_GOTO, A_NEMO, A_CUT, A_COPY, A_PASTE, A_RENAME, A_TRASH, A_NEWDIR, A_PATH, A_SELALL, A_RESTORE, A_PURGE, A_EMPTY };
 typedef struct { int act; char label[64]; } Item;
 static Item menu_items[16];
 static int nmenu = 0, menu_open = 0, menu_x, menu_y, menu_sel = -1;
@@ -171,8 +191,21 @@ static void sayf(const char *fmt, ...)
 
 static int top(uint32_t i) { return i < tree.count && tree.n[i].parent == NONE; }   /* a top folder (start, or a drive) */
 
+static int trash_root(uint32_t i)               /* the top folder of a Trash */
+{
+    if (isl_trash < 0 || i == NONE) return 0;
+    for (int p = 0; p < isl[isl_trash].nparts; p++) if (isl[isl_trash].root[p] == i) return p + 1;
+    return 0;
+}
+
+static uint32_t root_of(uint32_t i) { while (tree.n[i].parent != NONE) i = tree.n[i].parent; return i; }
+static int in_trash(uint32_t i) { return i < tree.count && !top(i) && trash_root(root_of(i)); }
+static int trash_top(uint32_t i) { return i < tree.count && !top(i) && trash_root(tree.n[i].parent); }   /* directly in it */
+
 static const char *short_name(uint32_t i)       /* a top folder shows its last part */
 {
+    int tp = top(i) ? trash_root(i) : 0;
+    if (tp) return trash_lbl[tp - 1];
     const char *nm = tree_name(&tree, i);
     const char *sl = top(i) ? strrchr(nm, '/') : NULL;
     return sl && sl[1] ? sl + 1 : nm;
@@ -636,6 +669,40 @@ static void refresh_islands(void)
                     memcpy(is->part_x, old[o].part_x, sizeof is->part_x);
             nisl++;
         }
+    /* the Trash: home's, and that of any other drive that has one */
+    isl_trash = -1;
+    if (nisl <= MAX_DRIVES) {
+        Island *is = &isl[nisl];
+        memset(is, 0, sizeof *is);
+        is->left = 1; is->eject = -1;
+        isl_drive[nisl] = -1;
+        snprintf(isl_key[nisl], sizeof *isl_key, "trash");
+        char td[PATH_MAX], f[PATH_MAX];
+        trash_home(td, sizeof td);
+        snprintf(f, sizeof f, "%s/files", td);
+        trash_ready();
+        int np = 0;
+        is->root[np] = root_for(f); is->full[np] = -1; is->mark[np] = DW_BIN;
+        snprintf(trash_lbl[np++], sizeof *trash_lbl, "Trash");
+        for (int d = 0; d < ndrv; d++)
+            for (int p = 0; p < drv[d].nparts && np < ISLAND_PARTS; p++) {
+                const Part *q = &drv[d].parts[p];
+                if (!q->mounted || !strcmp(q->mount, "/")) continue;
+                for (int form = 0; form < 2; form++) {
+                    if (form == 0) snprintf(f, sizeof f, "%s/.Trash-%u/files", q->mount, (unsigned)getuid());
+                    else snprintf(f, sizeof f, "%s/.Trash/%u/files", q->mount, (unsigned)getuid());
+                    struct stat sb;
+                    if (stat(f, &sb) || !S_ISDIR(sb.st_mode)) continue;
+                    is->root[np] = root_for(f); is->full[np] = -1; is->mark[np] = DW_BIN;
+                    snprintf(trash_lbl[np++], sizeof *trash_lbl, "Trash on %s", q->name);
+                    break;
+                }
+            }
+        is->nparts = np;
+        for (int o = 0; o < nold; o++)
+            if (!strcmp(oldkey[o], "trash") && old[o].nparts == np) memcpy(is->part_x, old[o].part_x, sizeof is->part_x);
+        isl_trash = nisl++;
+    }
     /* drives that went away: out of the picture */
     uint32_t gone[64];
     int ngone = 0;
@@ -660,8 +727,26 @@ static const Part *part_of(uint32_t id, const Drive **dv)   /* the partition a d
     return p < (uint32_t)(*dv)->nparts ? &(*dv)->parts[p] : NULL;
 }
 
+static int trash_count(uint64_t *bytes)          /* everything in the Trash */
+{
+    int n = 0;
+    *bytes = 0;
+    for (int p = 0; isl_trash >= 0 && p < isl[isl_trash].nparts; p++) {
+        uint32_t r = isl[isl_trash].root[p];
+        if (r == NONE || r >= tree.count) continue;
+        n += (int)(tree.n[r].nfiles + tree.n[r].ndirs);
+        *bytes += tree.n[r].size;
+    }
+    return n;
+}
+
 static void drive_click(uint32_t id, int twice)
 {
+    if (isl_trash >= 0 && DRV_ISLAND(id) == (uint32_t)isl_trash) {
+        if (DRV_WHAT(id) == DW_BIN) say("Right-click the Trash to empty it; right-click something in it to put it back");
+        else inspect(NONE);
+        return;
+    }
     const Drive *dv = NULL;
     const Part *q = part_of(id, &dv);
     uint32_t what = DRV_WHAT(id);
@@ -703,6 +788,15 @@ static void drive_words(uint32_t id, char *name, size_t nl, char *line, size_t l
     const Part *q = part_of(id, &dv);
     char a[32], b[32], c[32];
     name[0] = line[0] = 0;
+    if (isl_trash >= 0 && DRV_ISLAND(id) == (uint32_t)isl_trash) {
+        uint64_t bytes;
+        int n = trash_count(&bytes);
+        human(bytes, a, sizeof a);
+        snprintf(name, nl, "Trash");
+        if (n) snprintf(line, ll, "%d item%s · %s · right-click: Empty the Trash · right-click one: Put back", n, n == 1 ? "" : "s", a);
+        else snprintf(line, ll, "empty");
+        return;
+    }
     if (!dv) return;
     switch (DRV_WHAT(id)) {
     case DW_SLAB: {
@@ -879,16 +973,21 @@ static void do_copy(uint32_t i, int cut)
     if ((uint32_t)n > capclip) { capclip = (uint32_t)n * 2; clip = realloc(clip, capclip * sizeof *clip); }
     memcpy(clip, t, (size_t)n * sizeof *clip);
     nclip = (uint32_t)n; clip_cut = cut;
+    char **paths = calloc((size_t)n, sizeof *paths), p[PATH_MAX];   /* and for other programs too */
+    int np = 0;
+    for (int k = 0; k < n; k++) if (!tree_path(&tree, t[k], p, sizeof p)) paths[np++] = strdup(p);
+    xshare_offer(paths, np, cut);
+    for (int k = 0; k < np; k++) free(paths[k]);
+    free(paths);
     char msg[PATH_MAX + 64];
     if (n == 1) snprintf(msg, sizeof msg, "%s %s: point at a folder and press Ctrl+V", cut ? "Cut" : "Copied", tree_name(&tree, t[0]));
     else snprintf(msg, sizeof msg, "%s %d items: point at a folder and press Ctrl+V", cut ? "Cut" : "Copied", n);
     say(msg);
 }
 
-static void do_paste(uint32_t to)
+static void paste_ours(uint32_t to)
 {
     if (!nclip) { say("Nothing to paste: copy (Ctrl+C) or cut (Ctrl+X) something first"); return; }
-    if (to == NONE) to = here();
     if (clip_cut) {
         if (ops_move(clip, (int)nclip, to)) { nclip = 0; relayout_soon(); }
     } else {
@@ -897,14 +996,89 @@ static void do_paste(uint32_t to)
     }
 }
 
+static void do_paste(uint32_t to)
+{
+    if (to == NONE) to = here();
+    if (save_mode) return;
+    if (!xshare_ours()) { paste_to = to; xshare_ask(); return; }   /* another program's: ask it what */
+    paste_ours(to);
+}
+
+/* ---- the Trash: putting back, deleting for good ------------------------------------- */
+
+static void do_restore(uint32_t i)
+{
+    int n;
+    uint32_t *t = targets_for(i, &n);
+    uint32_t tmp[n > 0 ? n : 1];
+    int m = 0;
+    for (int k = 0; k < n; k++) if (trash_top(t[k])) tmp[m++] = t[k];
+    if (!m) { say("Only what's directly in the Trash can be put back"); return; }
+    if (ops_restore(tmp, m)) { sel_prune(); prune_results(); relayout_soon(); }
+}
+
+static void ask_purge(uint32_t i)
+{
+    int n;
+    uint32_t *t = targets_for(i, &n);
+    free(confirm_ids);
+    confirm_ids = malloc(((size_t)n + 1) * sizeof *confirm_ids);
+    nconfirm = 0;
+    for (int k = 0; k < n; k++) if (in_trash(t[k])) confirm_ids[nconfirm++] = t[k];
+    if (nconfirm) confirm = Q_PURGE;
+}
+
+static void ask_empty(void)
+{
+    uint64_t b;
+    if (!trash_count(&b)) { say("The Trash is empty"); return; }
+    confirm = Q_EMPTY;
+}
+
+static void do_confirm(int yes)
+{
+    int q = confirm;
+    confirm = Q_NONE;
+    if (!yes) { say(q == Q_EMPTY ? "Left the Trash as it was" : "Kept them"); return; }
+    if (q == Q_PURGE) {
+        for (int k = 0; k < nconfirm;) if (!tree_alive(&tree, confirm_ids[k])) confirm_ids[k] = confirm_ids[--nconfirm]; else k++;
+        ops_purge(confirm_ids, nconfirm);
+    } else if (q == Q_EMPTY) {                 /* everything in every Trash, as it is on disk */
+        char **src = NULL, dir[PATH_MAX], p[PATH_MAX];
+        int n = 0;
+        for (int k = 0; isl_trash >= 0 && k < isl[isl_trash].nparts; k++) {
+            uint32_t r = isl[isl_trash].root[k];
+            if (r == NONE || tree_path(&tree, r, dir, sizeof dir)) continue;
+            DIR *d = opendir(dir);
+            struct dirent *e;
+            while (d && (e = readdir(d))) {
+                if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+                if (snprintf(p, sizeof p, "%s/%s", dir, e->d_name) >= (int)sizeof p) continue;
+                src = realloc(src, (size_t)(n + 1) * sizeof *src);
+                src[n++] = strdup(p);
+            }
+            if (d) closedir(d);
+        }
+        ops_purge_paths(src, n);
+        for (int k = 0; k < n; k++) free(src[k]);
+        free(src);
+    }
+}
+
 static void do_trash(uint32_t i)
 {
+    {
+        int n, all = 1;
+        uint32_t *t = targets_for(i, &n);
+        for (int k = 0; k < n; k++) if (!in_trash(t[k])) all = 0;
+        if (n && all) { ask_purge(i); return; }   /* already in the Trash: delete for good? */
+    }
     int n;
     uint32_t *t = targets_for(i, &n);
     if (!n) return;
     uint32_t tmp[n];                          /* the selection changes as they go */
     memcpy(tmp, t, (size_t)n * sizeof *tmp);
-    if (ops_trash(tmp, n)) { sel_prune(); prune_results(); relayout_soon(); }
+    if (ops_trash(tmp, n)) { sel_prune(); prune_results(); refresh_islands(); }
 }
 
 static void do_rename(uint32_t i)
@@ -947,8 +1121,10 @@ static void open_menu(uint32_t target, int x, int y)
     nmenu = 0; menu_target = target; menu_sel = -1;
     menu_x = x + 2; menu_y = y + 2;
     if (target == NONE) {                    /* the ground: the folder you're at */
-        add_item(A_NEWDIR, "New folder here");
-        if (nclip) add_item(A_PASTE, clip_cut ? "Move here (paste)" : "Paste here");
+        int tr = trash_root(here());
+        if (tr) add_item(A_EMPTY, "Empty the Trash…");
+        if (!tr) add_item(A_NEWDIR, "New folder here");
+        if (!tr && (nclip || xshare_has_files())) add_item(A_PASTE, clip_cut && xshare_ours() ? "Move here (paste)" : "Paste here");
         add_item(A_SELALL, "Select everything here");
         add_item(A_NEMO, "Open this folder in Nemo");
     } else {
@@ -956,13 +1132,15 @@ static void open_menu(uint32_t target, int x, int y)
         targets_for(target, &n);
         int dir = tree.n[target].kind == K_DIR;
         if (n == 1) add_item(A_OPEN, dir ? "Open" : "Open");
+        if (trash_top(target)) add_item(A_RESTORE, n > 1 ? "Put them back" : "Put back");
+        if (trash_root(target)) add_item(A_EMPTY, "Empty the Trash…");
         if (nresults && n == 1) add_item(A_GOTO, "Go to its location");
-        add_item(A_CUT, "Cut");
-        add_item(A_COPY, "Copy");
-        if (dir && nclip) add_item(A_PASTE, clip_cut ? "Move into this folder" : "Paste into this folder");
-        if (n == 1 && !top(target)) add_item(A_RENAME, "Rename…");
-        if (!top(target)) add_item(A_TRASH, n > 1 ? "Move them to the Trash" : "Move to the Trash");
-        if (dir) add_item(A_NEWDIR, "New folder inside");
+        if (!trash_root(target)) { add_item(A_CUT, "Cut"); add_item(A_COPY, "Copy"); }
+        if (dir && !trash_root(target) && (nclip || xshare_has_files())) add_item(A_PASTE, clip_cut && xshare_ours() ? "Move into this folder" : "Paste into this folder");
+        if (n == 1 && !top(target) && !trash_top(target)) add_item(A_RENAME, "Rename…");   /* in the Trash its name is its record */
+        if (in_trash(target)) add_item(A_PURGE, n > 1 ? "Delete them for good…" : "Delete for good…");
+        else if (!top(target)) add_item(A_TRASH, n > 1 ? "Move them to the Trash" : "Move to the Trash");
+        if (dir && !trash_root(target)) add_item(A_NEWDIR, "New folder inside");
         if (n == 1) add_item(A_PATH, "Copy its path");
         if (n == 1) add_item(A_NEMO, dir ? "Open in Nemo" : "Show in Nemo");
     }
@@ -1000,6 +1178,9 @@ static void menu_do(int k)
     case A_TRASH:  do_trash(t); break;
     case A_NEWDIR: do_new_folder(t == NONE ? here() : t); break;
     case A_SELALL: select_all_here(); break;
+    case A_RESTORE: do_restore(t); break;
+    case A_PURGE:  ask_purge(t); break;
+    case A_EMPTY:  ask_empty(); break;
     case A_PATH:   if (!tree_path(&tree, t, path, sizeof path)) { SDL_SetClipboardText(path); say("Path copied"); } break;
     }
 }
@@ -1401,10 +1582,18 @@ static void drive_labels(Mat4 vp, int far)
         const Island *is = &isl[k];
         const Drive *dv = isl_drive[k] >= 0 ? &drv[isl_drive[k]] : NULL;
         float sx, sy, depth;
-        if (dv && project(vp, (is->x0 + is->x1) / 2, 0, is->z1, view_w(), win_h, &sx, &sy, &depth) && (far ? depth >= 140 : depth < 140) && depth < 400) {
+        if ((dv || k == isl_trash) && project(vp, (is->x0 + is->x1) / 2, 0, is->z1, view_w(), win_h, &sx, &sy, &depth) && (far ? depth >= 140 : depth < 140) && depth < 400) {
             char h[160], sz[32], dn[128];
-            human(dv->size, sz, sizeof sz);
-            snprintf(h, sizeof h, "%s · %s", drive_name(dv, dn, sizeof dn), sz);
+            if (dv) {
+                human(dv->size, sz, sizeof sz);
+                snprintf(h, sizeof h, "%s · %s", drive_name(dv, dn, sizeof dn), sz);
+            } else {
+                uint64_t bytes;
+                int n = trash_count(&bytes);
+                human(bytes, sz, sizeof sz);
+                if (n) snprintf(h, sizeof h, "Trash · %d item%s · %s", n, n == 1 ? "" : "s", sz);
+                else snprintf(h, sizeof h, "Trash · empty");
+            }
             float w = text_width(13, h);
             for (int tries = 0; tries < 3; tries++, sy += 21)     /* just below the island's front edge, or lower */
                 if (occupy(sx - w / 2 - 6, sy + 2, sx + w / 2 + 6, sy + 22)) {
@@ -1602,6 +1791,17 @@ static void draw_hud(void)
         } else {
             snprintf(line, sizeof line, "%s · modified %s%s", sz, when, save_mode ? " · click to replace it" : "");
         }
+        if (trash_top(hover) && !tree_path(&tree, hover, a, sizeof a)) {   /* where it came from */
+            char from[PATH_MAX];
+            time_t w;
+            if (!trash_origin(a, from, sizeof from, &w)) {
+                char *sl = strrchr(from, '/');
+                if (sl && sl != from) *sl = 0;
+                strftime(when, sizeof when, "%-d %b %Y, %H:%M", localtime(&w));
+                snprintf(line, sizeof line, "%s · was in %s · put in the Trash %s · right-click: Put back",
+                         n->kind == K_DIR ? "folder" : sz, from, when);
+            }
+        }
         if (nresults && n->parent != NONE && !tree_path(&tree, n->parent, a, sizeof a)) {
             size_t l = strlen(line);
             snprintf(line + l, sizeof line - l, " · in %s", a);
@@ -1623,10 +1823,196 @@ static void draw_hud(void)
               "Ctrl+C/X/V: copy, cut, paste   F2: rename   Del: Trash   Ctrl+Z: undo   F9: list   Q: quit", DIM);
 }
 
+/* ---- the box at the top: a copy going on, a name taken, delete for good? ---------- */
+
+static void span(double secs, char *out, size_t len)
+{
+    if (secs < 60) snprintf(out, len, "%d s", (int)secs + 1);
+    else if (secs < 3600) snprintf(out, len, "%d min", (int)(secs / 60 + 0.5));
+    else snprintf(out, len, "%d h %d min", (int)(secs / 3600), (int)(secs / 60) % 60);
+}
+
+static float button_w(const char *key, const char *label)
+{
+    return text_width(13, label) + (key[0] ? text_width(11, key) + 8 : 0) + 24;
+}
+
+static void button_draw(float x, float y, const char *key, const char *label, int act, int on)
+{
+    float w = button_w(key, label);
+    int hot = mouse_x >= x && mouse_x <= x + w && mouse_y >= y && mouse_y <= y + 28;
+    const uint8_t EDGE[4] = {255, 79, 216, 255}, BG[4] = {24, 16, 54, 255}, HOT[4] = {70, 22, 92, 255}, ON[4] = {150, 40, 130, 255};
+    text_rect(x, y, w, 28, EDGE);
+    text_rect(x + 1, y + 1, w - 2, 26, on ? ON : hot ? HOT : BG);
+    float tx = x + 12;
+    if (key[0]) tx = text_draw(tx, y + 19, 11, key, DIM) + 8;
+    text_draw(tx, y + 19, 13, label, WHITE);
+    if (nbtn < 8) btns[nbtn++] = (Btn){x, y, w, 28, act};
+}
+
+static int button_at(int x, int y)
+{
+    for (int k = 0; k < nbtn; k++)
+        if (x >= btns[k].x && x <= btns[k].x + btns[k].w && y >= btns[k].y && y <= btns[k].y + btns[k].h) return btns[k].act;
+    return -1;
+}
+
+static void answer(int ans) { xfer_answer(ans, ask_all); ask_all = 0; }
+
+static void button_press(int act)
+{
+    switch (act) {
+    case B_STOP:    xfer_cancel(); say("Stopping…"); break;
+    case B_REPLACE: answer(ANS_REPLACE); break;
+    case B_SKIP:    answer(ANS_SKIP); break;
+    case B_BOTH:    answer(ANS_BOTH); break;
+    case B_ALL:     ask_all = !ask_all; break;
+    case B_YES:     do_confirm(1); break;
+    case B_NO:      do_confirm(0); break;
+    }
+}
+
+static void when_words(const struct stat *st, char *out, size_t len)
+{
+    char sz[32], w[48];
+    time_t t = st->st_mtime;
+    strftime(w, sizeof w, "%-d %b %Y, %H:%M", localtime(&t));
+    if (S_ISDIR(st->st_mode)) snprintf(out, len, "a folder, %s", w);
+    else { human((uint64_t)st->st_size, sz, sizeof sz); snprintf(out, len, "%s, %s", sz, w); }
+}
+
+static void draw_box(void)
+{
+    nbtn = 0; box_x1 = -1;
+    XferState xs;
+    memset(&xs, 0, sizeof xs);
+    if (ops_copying()) xfer_state(&xs);
+    if (!confirm && !xs.busy && !xs.asking) return;
+    int question = confirm || xs.asking;
+    float bw = 760, bx = (view_w() - bw) / 2, by = editing ? 100 : 45, bh = question ? 104 : 70;
+    if (bx < 8) bx = 8;
+    const uint8_t EDGE[4] = {255, 79, 216, 255}, BG[4] = {18, 14, 44, 245}, TRACK[4] = {40, 36, 90, 255};
+    text_rect(bx - 1, by - 1, bw + 2, bh + 2, EDGE);
+    text_rect(bx, by, bw, bh, BG);
+    box_x0 = bx; box_y0 = by; box_x1 = bx + bw; box_y1 = by + bh;
+    char l1[PATH_MAX + 128], l2[PATH_MAX + 256], a[48], b[48];
+    float bx2 = bx + 14, row = by + bh - 40;
+    if (confirm) {
+        if (confirm == Q_EMPTY) {
+            uint64_t bytes;
+            int n = trash_count(&bytes);
+            human(bytes, a, sizeof a);
+            snprintf(l1, sizeof l1, "Empty the Trash? %d item%s, %s", n, n == 1 ? "" : "s", a);
+        } else if (nconfirm == 1) snprintf(l1, sizeof l1, "Delete “%s” for good?", tree_name(&tree, confirm_ids[0]));
+        else snprintf(l1, sizeof l1, "Delete %d items for good?", nconfirm);
+        snprintf(l2, sizeof l2, "They can't be brought back after this, not even with Ctrl+Z.");
+        text_draw(bx2, by + 26, 16, l1, PINK);
+        text_draw(bx2, by + 48, 12, l2, DIM);
+        button_draw(bx2, row, "Enter", confirm == Q_EMPTY ? "Empty it" : "Delete for good", B_YES, 0);
+        button_draw(bx2 + button_w("Enter", confirm == Q_EMPTY ? "Empty it" : "Delete for good") + 10, row, "Esc", "Keep them", B_NO, 0);
+        return;
+    }
+    if (xs.asking) {
+        const char *in = strrchr(xs.ask_dir, '/');
+        in = in && in[1] ? in + 1 : xs.ask_dir;
+        snprintf(l1, sizeof l1, "There's already a “%s” in %s", xs.ask_name, in);
+        if (xs.ask_folders)
+            snprintf(l2, sizeof l2, "Both are folders. Merge puts what's in yours into it, and asks again about anything in both.");
+        else {
+            when_words(&xs.ask_new, a, sizeof a);
+            when_words(&xs.ask_old, b, sizeof b);
+            snprintf(l2, sizeof l2, "Yours: %s%s   ·   There: %s   ·   Replace puts the old one in the Trash", a,
+                     xs.ask_new.st_mtime > xs.ask_old.st_mtime ? " (newer)" : xs.ask_new.st_mtime < xs.ask_old.st_mtime ? " (older)" : "", b);
+        }
+        text_draw(bx2, by + 26, 16, l1, PINK);
+        text_draw(bx2, by + 48, 12, l2, DIM);
+        float x = bx2;
+        const char *rep = xs.ask_folders ? "Merge" : "Replace";
+        button_draw(x, row, xs.ask_folders ? "M" : "R", rep, B_REPLACE, 0); x += button_w("R", rep) + 8;
+        button_draw(x, row, "S", "Skip", B_SKIP, 0); x += button_w("S", "Skip") + 8;
+        button_draw(x, row, "K", "Keep both", B_BOTH, 0); x += button_w("K", "Keep both") + 8;
+        button_draw(x, row, "A", "Same for the rest", B_ALL, ask_all); x += button_w("A", "Same for the rest") + 8;
+        button_draw(bx + bw - 14 - button_w("Esc", "Stop"), row, "Esc", "Stop", B_STOP, 0);
+        return;
+    }
+    const char *verb = xs.kind == X_COPY ? "Copying" : xs.kind == X_MOVE ? "Moving" : "Deleting";
+    const char *in = strrchr(xs.into, '/');
+    in = in && in[1] ? in + 1 : xs.into;
+    if (xs.measuring) {
+        snprintf(l1, sizeof l1, "%s: seeing how much there is…", verb);
+        l2[0] = 0;
+    } else {
+        if (xs.kind == X_PURGE) snprintf(l1, sizeof l1, "Deleting %u of %u for good", xs.files_done, xs.files_total);
+        else snprintf(l1, sizeof l1, "%s %u of %u into %s", verb, xs.files_done < xs.files_total ? xs.files_done + 1 : xs.files_total, xs.files_total, in);
+        size_t l = 0;
+        l2[0] = 0;
+        if (xs.now[0]) l += (size_t)snprintf(l2 + l, sizeof l2 - l, "%s", xs.now);
+        if (xs.bytes_total) {
+            human(xs.bytes_done, a, sizeof a); human(xs.bytes_total, b, sizeof b);
+            l += (size_t)snprintf(l2 + l, sizeof l2 - l, "%s%s of %s", l ? "   ·   " : "", a, b);
+            if (xs.rate > 1) {
+                char r[32], left[32];
+                human((uint64_t)xs.rate, r, sizeof r);
+                span((double)(xs.bytes_total - xs.bytes_done) / xs.rate, left, sizeof left);
+                l += (size_t)snprintf(l2 + l, sizeof l2 - l, "   ·   %s/s   ·   about %s left", r, left);
+            }
+        }
+        if (xs.queued > 1) snprintf(l2 + l, sizeof l2 - l, "   ·   %d more waiting", xs.queued - 1);
+    }
+    text_draw(bx2, by + 24, 15, l1, PINK);
+    text_draw(bx2, by + 44, 12, l2, DIM);
+    float tw = bw - 28, f = 0;
+    if (xs.bytes_total) f = (float)((double)xs.bytes_done / (double)xs.bytes_total);
+    else if (xs.files_total) f = (float)xs.files_done / (float)xs.files_total;
+    if (f > 1) f = 1;
+    text_rect(bx2, by + 54, tw, 6, TRACK);
+    if (f > 0) text_rect(bx2, by + 54, tw * f, 6, xs.kind == X_PURGE ? PINK : CYAN);
+    button_draw(bx + bw - 14 - button_w("", "Stop"), by + 8, "", "Stop", B_STOP, 0);
+}
+
+/* carrying something: has the pointer left the window, onto another program?
+ * (SDL keeps its own idea of the pointer inside the window: ask X where it is) */
+static SDL_Window *the_win;
+static void carry_check(void)
+{
+    if (carrying == NONE || save_mode || !the_win) return;
+    int gx, gy, wx, wy, ww, wh;
+    SDL_GetGlobalMouseState(&gx, &gy);
+    SDL_GetWindowPosition(the_win, &wx, &wy);
+    SDL_GetWindowSize(the_win, &ww, &wh);
+    int out = gx < wx || gy < wy || gx >= wx + ww || gy >= wy + wh;
+    static int lx = -1, ly = -1;
+    if (out && !ext_drag) {
+        int n;
+        uint32_t *t = targets_for(carrying, &n);
+        char **paths = calloc((size_t)n + 1, sizeof *paths), p[PATH_MAX];
+        int np = 0;
+        for (int k = 0; k < n; k++) if (!tree_path(&tree, t[k], p, sizeof p)) paths[np++] = strdup(p);
+        xshare_drag(paths, np);
+        for (int k = 0; k < np; k++) free(paths[k]);
+        free(paths);
+        ext_drag = 1;
+    } else if (out && (gx != lx || gy != ly)) xshare_drag_at(gx, gy);
+    else if (!out && ext_drag) { xshare_drag_end(0); ext_drag = 0; }      /* back in */
+    lx = gx; ly = gy;
+    if (cur_yes) SDL_SetCursor(!ext_drag ? SDL_GetDefaultCursor() : xshare_drag_ok() ? cur_yes : cur_no);
+}
+
 /* what's being carried, next to the pointer */
 static void draw_carry(void)
 {
-    if (carrying == NONE) return;
+    if (dropping && mouse_in) {
+        uint32_t to = drop_target();
+        if (to == NONE) to = here();
+        char line[PATH_MAX + 64];
+        snprintf(line, sizeof line, "Into %s   (Shift: move instead of copy)", short_name(to));
+        float w = text_width(14, line), x = mouse_x + 18, y = mouse_y + 10;
+        if (x + w + 16 > win_w) x = win_w - w - 16;
+        text_rect(x - 8, y, w + 16, 26, PANEL);
+        text_draw(x, y + 18, 14, line, PINK);
+        return;
+    }
+    if (carrying == NONE || ext_drag) return;
     uint32_t to = drop_target();
     int n;
     targets_for(carrying, &n);
@@ -1720,6 +2106,7 @@ int main(int argc, char **argv)
         }
         SDL_RaiseWindow(win);
     }
+    the_win = win;
     SDL_GLContext gl = SDL_GL_CreateContext(win);
     if (!gl) { fprintf(stderr, "OpenGL 3.3: %s\n", SDL_GetError()); return 1; }
     SDL_GL_SetSwapInterval(1);
@@ -1728,11 +2115,24 @@ int main(int argc, char **argv)
     render_init();
     if (text_init()) return 1;
 
-    unsigned wake = SDL_RegisterEvents(4), wake_watch = wake + 1, wake_thumb = wake + 2, wake_drives = wake + 3;
+    unsigned wake = SDL_RegisterEvents(6), wake_watch = wake + 1, wake_thumb = wake + 2, wake_drives = wake + 3,
+             wake_xfer = wake + 4, wake_share = wake + 5;
     tree_init(&tree);
     orders_load();
     scanner = scan_start(&tree, root, wake);
-    ops_init(&tree, scanner, say);
+    ops_init(&tree, scanner, say, wake_xfer);
+    if (!save_mode) {                       /* other programs: the clipboard, dragging in and out */
+        SDL_SysWMinfo wm;
+        SDL_VERSION(&wm.version);
+        if (SDL_GetWindowWMInfo(win, &wm) && wm.subsystem == SDL_SYSWM_X11) {
+            xshare_init(wake_share, (unsigned long)wm.info.x11.window);
+            xa_pos = XInternAtom(wm.info.x11.display, "XdndPosition", False);
+            xa_leave = XInternAtom(wm.info.x11.display, "XdndLeave", False);
+            SDL_EventState(SDL_SYSWMEVENT, SDL_ENABLE);
+        }
+        cur_yes = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_HAND);
+        cur_no = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_NO);
+    }
     preview_init(&tree, wake_thumb);
     if (watch_init(wake_watch)) fprintf(stderr, "filescape: can't watch for changes on disk\n");
     if (drives_init(wake_drives)) fprintf(stderr, "filescape: can't watch for drives coming and going\n");
@@ -1746,7 +2146,8 @@ int main(int argc, char **argv)
         int animating = anim_t < 1;
         int busy = tree_changed || editing || ops_copying() || nchanged || want_previews;
         int have = animating || dirty ? SDL_PollEvent(&ev)
-                 : SDL_WaitEventTimeout(&ev, busy ? 100 : notice[0] ? 250 : 1000);
+                 : SDL_WaitEventTimeout(&ev, carrying != NONE ? 20 : busy ? 100 : notice[0] ? 250 : 1000);
+        if (carrying != NONE) carry_check();        /* the pointer may be over another program */
         if (notice[0] && now() - notice_at > 6) { notice[0] = 0; dirty = 1; }
         if (editing) dirty = 1;
         for (; have; have = SDL_PollEvent(&ev)) {
@@ -1766,6 +2167,10 @@ int main(int argc, char **argv)
                     dirty = 1; button = 0;
                     break;
                 }
+                {
+                    int b = button_at(ev.button.x, ev.button.y);   /* the box's buttons */
+                    if (b >= 0 && ev.button.button == SDL_BUTTON_LEFT) { button_press(b); button = 0; dirty = 1; break; }
+                }
                 if (editing && editing != E_SEARCH && editing != E_SAVE) end_edit(1);   /* clicking away keeps the new name */
                 button = ev.button.button; dragging = 0;
                 down_x = ev.button.x; down_y = ev.button.y;
@@ -1776,6 +2181,13 @@ int main(int argc, char **argv)
                 break;
             case SDL_MOUSEBUTTONUP: {
                 if (!button) break;     /* the press closed the menu */
+                if (ext_drag) {                     /* let go over another program: it takes them */
+                    xshare_drag_end(1);
+                    ext_drag = 0; carrying = NONE; pressed_on = NONE;
+                    SDL_SetCursor(SDL_GetDefaultCursor());
+                    button = 0; dragging = 0; dirty = 1;
+                    break;
+                }
                 int ctrl = press_ctrl;
                 int in_list = over_panel(ev.button.x, ev.button.y);
                 uint32_t row = in_list ? row_at(ev.button.x, ev.button.y) : NONE;
@@ -1846,6 +2258,7 @@ int main(int argc, char **argv)
                 } else if (dragging && button == SDL_BUTTON_LEFT && pressed_on != NONE && !save_mode) {
                     if (press_ctrl && carrying == NONE) select_also(pressed_on);
                     carrying = pressed_on;          /* carrying it (or the selection) to a new folder */
+                    carry_check();
                 } else if (dragging && button == SDL_BUTTON_LEFT && (!over_panel(down_x, down_y) || save_mode)) {
                     float k = cam.dist * 0.0016f;
                     float rx = cosf(cam.yaw), rz = -sinf(cam.yaw), fx = -sinf(cam.yaw), fz = -cosf(cam.yaw);
@@ -1854,6 +2267,41 @@ int main(int argc, char **argv)
                     anim_t = 1;
                 }
                 need_pick = 1; dirty = 1;
+                break;
+            }
+            case SDL_SYSWMEVENT: {                  /* another program dragging files over us */
+                XEvent *xe = &ev.syswm.msg->msg.x11.event;
+                if (xe->type != ClientMessage) break;
+                if (xe->xclient.message_type == xa_pos) {
+                    int rx = (int)((unsigned long)xe->xclient.data.l[2] >> 16), ry = (int)(xe->xclient.data.l[2] & 0xffff), wx, wy;
+                    SDL_GetWindowPosition(win, &wx, &wy);
+                    mouse_x = rx - wx; mouse_y = ry - wy; mouse_in = 1;
+                    dropping = 1; need_pick = 1; dirty = 1;
+                } else if (xe->xclient.message_type == xa_leave) { dropping = 0; dirty = 1; }
+                break;
+            }
+            case SDL_DROPBEGIN:
+                for (int k = 0; k < ndrops; k++) free(drops[k]);
+                ndrops = 0;
+                break;
+            case SDL_DROPFILE:
+                drops = realloc(drops, (size_t)(ndrops + 1) * sizeof *drops);
+                drops[ndrops++] = strdup(ev.drop.file);
+                SDL_free(ev.drop.file);
+                break;
+            case SDL_DROPTEXT:
+                SDL_free(ev.drop.file);
+                break;
+            case SDL_DROPCOMPLETE: {                 /* dropped: into the folder under the pointer */
+                dropping = 0; dirty = 1;
+                if (!ndrops || save_mode) break;
+                uint32_t to = drop_target();
+                if (to == NONE) to = here();
+                int move = xshare_shift();
+                ops_paths(drops, ndrops, to, move);
+                sayf("%s %d item%s into %s…", move ? "Moving" : "Copying", ndrops, ndrops == 1 ? "" : "s", short_name(to));
+                for (int k = 0; k < ndrops; k++) free(drops[k]);
+                ndrops = 0;
                 break;
             }
             case SDL_MOUSEWHEEL:
@@ -1885,6 +2333,28 @@ int main(int argc, char **argv)
                 SDL_Keycode k = ev.key.keysym.sym;
                 int ctrl = (ev.key.keysym.mod & KMOD_CTRL) != 0, shift = (ev.key.keysym.mod & KMOD_SHIFT) != 0;
                 dirty = 1;
+                if (ext_drag && k == SDLK_ESCAPE) {
+                    xshare_drag_end(0); ext_drag = 0; carrying = NONE; pressed_on = NONE; dragging = 0;
+                    SDL_SetCursor(SDL_GetDefaultCursor());
+                    break;
+                }
+                if (confirm && !menu_open) {        /* delete for good? */
+                    if (k == SDLK_RETURN || k == SDLK_KP_ENTER) do_confirm(1);
+                    else if (k == SDLK_ESCAPE) do_confirm(0);
+                    break;
+                }
+                if (!menu_open && ops_copying()) {   /* a name's taken: the box's keys */
+                    XferState xs;
+                    xfer_state(&xs);
+                    if (xs.asking && !editing) {
+                        if (k == SDLK_r || k == SDLK_m) answer(ANS_REPLACE);
+                        else if (k == SDLK_s) answer(ANS_SKIP);
+                        else if (k == SDLK_k) answer(ANS_BOTH);
+                        else if (k == SDLK_a) ask_all = !ask_all;
+                        else if (k == SDLK_ESCAPE) { xfer_cancel(); say("Stopping…"); }
+                        break;
+                    }
+                }
                 if (menu_open) {
                     if (k == SDLK_ESCAPE) menu_open = 0;
                     else if (k == SDLK_DOWN) menu_sel = (menu_sel + 1) % nmenu;
@@ -1974,6 +2444,19 @@ int main(int argc, char **argv)
             default:
                 if (ev.type == wake) { if (scan_merge(scanner, &tree)) tree_changed = 1; }
                 else if (ev.type == wake_thumb) { if (preview_take(&scene)) dirty = 1; }
+                else if (ev.type == wake_xfer) dirty = 1;
+                else if (ev.type == wake_share) {
+                    char **p = NULL;
+                    int cut = 0, n = xshare_take(&p, &cut);
+                    if (n >= 0 && paste_to != NONE && tree_alive(&tree, paste_to)) {
+                        if (n > 0) { ops_paths(p, n, paste_to, cut); say(cut ? "Moving…" : "Copying…"); }
+                        else if (nclip) paste_ours(paste_to);
+                        else say("Nothing to paste: the clipboard has no files in it");
+                    }
+                    if (n >= 0) { for (int k = 0; k < n; k++) free(p[k]); free(p); paste_to = NONE; }
+                    if (ext_drag && cur_yes) SDL_SetCursor(xshare_drag_ok() ? cur_yes : cur_no);
+                    dirty = 1;
+                }
                 else if (ev.type == wake_drives) {
                     char m[512];
                     refresh_islands();
@@ -2048,7 +2531,8 @@ int main(int argc, char **argv)
         card_update();
         build_rows();
         if (need_pick) {          /* the list, or the landscape (not over the bars) */
-            int over_bar = mouse_y < 34 || mouse_y > win_h - 66;
+            int over_bar = mouse_y < 34 || mouse_y > win_h - 66 ||
+                           (box_x1 > 0 && mouse_x >= box_x0 && mouse_x <= box_x1 && mouse_y >= box_y0 && mouse_y <= box_y1);
             panel_hover = NONE; drv_hover = NONE;
             if (mouse_in && !menu_open && over_panel(mouse_x, mouse_y)) {
                 panel_hover = row_at(mouse_x, mouse_y);
@@ -2060,7 +2544,7 @@ int main(int argc, char **argv)
             if (hover == SEARCH_BASE || (hover != NONE && hover >= tree.count)) hover = NONE;
             need_pick = 0;
         }
-        uint32_t lit = carrying != NONE ? drop_target() : hover != NONE ? hover : drv_hover != NONE ? drv_hover : save_mode ? NONE : marked;
+        uint32_t lit = carrying != NONE || dropping ? drop_target() : hover != NONE ? hover : drv_hover != NONE ? drv_hover : save_mode ? NONE : marked;
         render_scene(vp, eye, cam.dist, lit, focus, view_w(), win_h);
         if (ghost_shown()) {
             const Node *g = &tree.n[ghost];
@@ -2074,6 +2558,7 @@ int main(int argc, char **argv)
             render_picture((float)(panel_x() + 4 + (PANEL_W - 4 - pic_w) / 2), (float)(34 + 12 + (pic_space() - pic_h) / 2), win_w, win_h);
         }
         draw_hud();
+        draw_box();
         draw_menu();
         draw_carry();
         draw_notice();

@@ -7,15 +7,19 @@
 
 typedef void (*SayFn)(const char *msg);
 
-void     ops_init(Tree *t, Scanner *s, SayFn say);
+void     ops_init(Tree *t, Scanner *s, SayFn say, unsigned wake);   /* wake: background jobs report */
 /* each returns 1 if the picture changed */
 int      ops_move(const uint32_t *ids, int n, uint32_t to);
 int      ops_trash(const uint32_t *ids, int n);
 int      ops_rename(uint32_t id, const char *name);
 uint32_t ops_new_folder(uint32_t parent);            /* the new folder, or NONE */
 void     ops_copy(const uint32_t *ids, int n, uint32_t to);   /* runs in the background */
+void     ops_paths(char *const *src, int n, uint32_t to, int move);   /* from other programs */
+int      ops_restore(const uint32_t *ids, int n);     /* out of the Trash, back where they were */
+void     ops_purge(const uint32_t *ids, int n);       /* delete for good, in the background */
+void     ops_purge_paths(char *const *src, int n);
 int      ops_copying(void);
-int      ops_poll(void);                              /* copies finishing */
+int      ops_poll(void);                              /* background jobs finishing */
 int      ops_undo(void);
 int      ops_resync(uint32_t dir);                    /* re-read one folder from disk */
 
