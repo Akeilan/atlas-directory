@@ -60,6 +60,18 @@ background at low priority, up to 320 at once, nearest first. Every other file
 wears a symbol for its type, with its extension. Clicking a file shows its preview
 in the pane, including PDFs and the first lines of text files.
 
+**Drives:** every drive is an island of its own on the grid, side by side: the
+one holding your home folder first, then the other drives inside the computer,
+then the ones that come out (USB sticks, the disc drive). Each partition is a base
+on its drive's island, with its folders growing back from it, a gauge in front
+showing how full it is (pink above 90%), and its marks on the front-right corner:
+**eject** on removable drives (unmounts all of it, then it's safe to pull out),
+a **lock** on encrypted ones (click it and type the password in the system's own
+box; Filescape never sees it), a **crossed-out pencil** on read-only ones. A
+partition that isn't mounted is a dashed outline: double-click it to mount it.
+Islands appear and disappear by themselves as drives come and go, and only ever
+move to the right, so opening folders never sends them back and forth.
+
 **Live updates:** the folders on screen are watched, so files that appear, change
 or disappear (a download finishing, another program saving) show up by themselves.
 

@@ -20,6 +20,7 @@ typedef struct {
     uint8_t  kind, cat, scanned, collapsed, hidden;
     uint8_t  other_fs : 1, order : 2;     /* order: how the files on a folder's platform are arranged */
     uint8_t  ghost : 1;                   /* not on disk: where a file being saved will go */
+    uint8_t  island : 1;                  /* a top folder that's in the picture (the start folder, or a drive) */
     uint16_t opened;                      /* order folders were opened in: later = further back */
     /* layout (folders: platform; files: box) */
     float x, z, w, d, h, span;
@@ -31,6 +32,7 @@ typedef struct {
     char    *names;
     size_t   names_len, names_cap;
     uint64_t files, dirs, bytes;          /* totals so far */
+    uint32_t roots[64], nroots;           /* top folders: node 0 first, then mounted drives */
 } Tree;
 
 void        tree_init(Tree *t);
@@ -51,5 +53,8 @@ const char *tree_type(const Tree *t, uint32_t i);               /* ".jpg", or ""
 int         tree_same_type(const Tree *t, uint32_t a, uint32_t b);
 uint32_t    tree_find(const Tree *t, const char *path);          /* a folder by its full path, or NONE */
 int         tree_within(const Tree *t, uint32_t a, uint32_t b);
+void        tree_add_root(Tree *t, uint32_t i);                 /* a new top folder (a drive) */
+void        tree_drop_root(Tree *t, uint32_t i);                /* its drive went away: out of the picture */
+uint32_t    tree_root_at(const Tree *t, const char *path);      /* the top folder with exactly this path, or NONE */
 
 #endif

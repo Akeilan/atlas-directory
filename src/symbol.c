@@ -16,7 +16,7 @@
 #include <strings.h>
 
 enum { S_FILE, S_TEXT, S_CODE, S_SHELL, S_DATA, S_TABLE, S_SLIDES, S_BOOK, S_FONT, S_PICTURE, S_VIDEO,
-       S_MUSIC, S_ARCHIVE, S_DISC, S_PROGRAM, S_LINK, S_COUNT };
+       S_MUSIC, S_ARCHIVE, S_DISC, S_PROGRAM, S_LINK, S_EJECT, S_LOCK, S_RO, S_COUNT };
 
 static struct { int shape; char ext[12]; } made[SYMBOLS];
 static int nmade = 0;
@@ -158,6 +158,24 @@ static void shape(cairo_t *c, int s)
         line(c, 42, 58, 88, 12);
         PATH(0, 60, 10, 90, 10, 90, 40);
         break;
+    case S_EJECT:                                    /* drives: safe to pull out */
+        cairo_move_to(c, 50, 14); cairo_line_to(c, 90, 58); cairo_line_to(c, 10, 58);
+        cairo_close_path(c); cairo_fill(c);
+        cairo_rectangle(c, 10, 70, 80, 16); cairo_fill(c);
+        break;
+    case S_LOCK:                                     /* needs a password */
+        cairo_arc(c, 50, 42, 22, M_PI, 0); cairo_stroke(c);
+        line(c, 28, 42, 28, 48); line(c, 72, 42, 72, 48);
+        cairo_rectangle(c, 14, 48, 72, 44); cairo_fill(c);
+        cairo_set_source_rgb(c, 0, 0, 0);
+        dot(c, 50, 66, 7); cairo_rectangle(c, 47, 66, 6, 16); cairo_fill(c);
+        cairo_set_source_rgb(c, 1, 1, 1);
+        break;
+    case S_RO:                                       /* read-only: a pencil, crossed out */
+        PATH(1, 18, 84, 24, 62, 64, 22, 80, 38, 40, 78);
+        line(c, 56, 30, 72, 46);
+        line(c, 12, 12, 88, 88);
+        break;
     }
 }
 
@@ -202,6 +220,12 @@ static int add(int s, const char *ext)
     snprintf(made[nmade].ext, sizeof made[nmade].ext, "%s", ext);
     draw(PREVIEWS + nmade, s, ext);
     return nmade++;
+}
+
+int symbol_mark(int which)                       /* 0: eject, 1: lock, 2: read-only */
+{
+    if (!nmade) for (int s = 0; s < S_COUNT; s++) add(s, "");
+    return S_EJECT + (which < 0 || which > 2 ? 0 : which);
 }
 
 int symbol_for(const Tree *t, uint32_t i)

@@ -15,5 +15,6 @@ uint32_t scan_merge(Scanner *s, Tree *t);
 int      scan_busy(Scanner *s);
 void     scan_stop(Scanner *s);
 void     scan_folder(Scanner *s, uint32_t dir, const char *path);
+uint32_t scan_add_root(Scanner *s, Tree *t, const char *path);   /* another top folder (a drive), read in the background */
 
 #endif

@@ -112,7 +112,7 @@ int tree_visible(const Tree *t, uint32_t i, int show_hidden)
 {
     for (uint32_t a = i; a != NONE; a = t->n[a].parent) {
         const Node *n = &t->n[a];
-        if (!show_hidden && n->hidden && a != 0) return 0;
+        if (!show_hidden && n->hidden && n->parent != NONE) return 0;
         if (a != i && n->collapsed) return 0;
     }
     return 1;
@@ -235,8 +235,36 @@ void tree_set_file(Tree *t, uint32_t i, uint64_t size, int64_t mtime)
 /* is i still in the picture (connected to the top folder)? */
 int tree_alive(const Tree *t, uint32_t i)
 {
-    while (i != 0) { if (i == NONE) return 0; i = t->n[i].parent; }
-    return 1;
+    if (i == NONE || i >= t->count) return 0;
+    while (t->n[i].parent != NONE) i = t->n[i].parent;
+    return t->n[i].island;
+}
+
+void tree_add_root(Tree *t, uint32_t i)
+{
+    if (i == NONE || t->nroots >= 64) return;
+    t->n[i].island = 1;
+    t->roots[t->nroots++] = i;
+}
+
+void tree_drop_root(Tree *t, uint32_t i)
+{
+    for (uint32_t k = 0; k < t->nroots; k++)
+        if (t->roots[k] == i) {
+            uint64_t f = 0, d = 0;
+            count_subtree(t, i, &f, &d);
+            t->files -= f; t->dirs -= d; t->bytes -= t->n[i].size;
+            t->n[i].island = 0;
+            t->roots[k] = t->roots[--t->nroots];
+            return;
+        }
+}
+
+uint32_t tree_root_at(const Tree *t, const char *path)
+{
+    for (uint32_t k = 0; k < t->nroots; k++)
+        if (!strcmp(tree_name(t, t->roots[k]), path)) return t->roots[k];
+    return NONE;
 }
 
 /* is a inside b (or b itself)? */
@@ -263,12 +291,16 @@ int tree_same_type(const Tree *t, uint32_t a, uint32_t b)
 /* a folder by its full path (as the scan has found it so far), or NONE */
 uint32_t tree_find(const Tree *t, const char *path)
 {
-    char root[PATH_MAX];
-    if (!t->count || tree_path(t, 0, root, sizeof root)) return NONE;
-    size_t l = strlen(root);
-    if (l == 1) l = 0;                               /* "/" */
-    if (strncmp(path, root, l) || (path[l] && path[l] != '/')) return NONE;
-    uint32_t at = 0;
+    uint32_t at = NONE;                              /* the top folder it's in (the deepest, if nested) */
+    size_t l = 0, best = 0;
+    for (uint32_t k = 0; k < t->nroots; k++) {
+        const char *root = tree_name(t, t->roots[k]);
+        size_t rl = strlen(root);
+        if (rl == 1) rl = 0;                         /* "/" */
+        if (strncmp(path, root, rl) || (path[rl] && path[rl] != '/')) continue;
+        if (at == NONE || rl > best) { at = t->roots[k]; best = rl; l = rl; }
+    }
+    if (at == NONE) return NONE;
     for (const char *s = path + l; *s;) {
         while (*s == '/') s++;
         size_t n = strcspn(s, "/");

@@ -90,6 +90,14 @@ static const char *BOX_FS =
     "  if (abs(a255-253.0) < 0.5) {                     /* a file about to be saved: glowing, pulsing */\n"
     "    float p = 0.6 + 0.4*sin(t*3.2);\n"
     "    c = mix(vec3(0.35,1.0,0.8), vec3(1.0), line) * (0.55 + 0.6*p) + vec3(0.35,1.0,0.8)*glow*2.0*p; }\n"
+    "  if (abs(a255-251.0) < 0.5)                         /* a drive's island: dark ground, a faint rim */\n"
+    "    c = vec3(0.07,0.055,0.19)*light + col.rgb*(line*0.55 + glow*0.35) + (id == hover ? vec3(0.03,0.03,0.08) : vec3(0.0));\n"
+    "  if (abs(a255-250.0) < 0.5) c = col.rgb*0.18*light + col.rgb*line*0.5;   /* a gauge's empty track */\n"
+    "  if (abs(a255-252.0) < 0.5) {                     /* a base not mounted: dashed outline, see-through */\n"
+    "    float dash = step(0.45, fract((uv.x + uv.y)*1.4));\n"
+    "    float l = line*dash;\n"
+    "    if (l < 0.15) discard; c = col.rgb*(0.8 + 0.6*l);\n"
+    "    if (id == hover) c = c*1.5 + vec3(0.04,0.04,0.1); }\n"
     "  o = vec4(mix(c, " BG ", fog(wpos)), 1.0); }\n";
 
 /* Light rays fanning up and out from the edges of the square where a file is
