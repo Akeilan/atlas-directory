@@ -39,6 +39,7 @@
 #include "math3d.h"
 #include "ops.h"
 #include "orders.h"
+#include "spots.h"
 #include "preview.h"
 #include "render.h"
 #include "scan.h"
@@ -2817,8 +2818,12 @@ static void draw_notice(void)
 
 static int ignore_x_error(Display *d, XErrorEvent *e) { (void)d; (void)e; return 0; }
 
+static int spot_of(uint32_t id, float *ox, float *oz) { return spots_get(&tree, id, ox, oz); }
+
 int main(int argc, char **argv)
 {
+    spots_load();                               /* where every folder stood: before anything is laid out */
+    layout_spot_get = spot_of;
     /* start at home unless given a folder that exists; given a file, its folder */
     char root[PATH_MAX];
     const char *home = getenv("HOME");
@@ -2927,7 +2932,12 @@ int main(int argc, char **argv)
     if (save_mode) start_edit(E_SAVE, NONE, save_name, 0);
     int dirty = 1, dragging = 0, button = 0, down_x = 0, down_y = 0;
     double prev = now();
+    double spots_saved = 0;
     while (running) {
+        if (layout_spots_moved && now() - spots_saved > 3) {   /* where folders stand: kept for next time */
+            layout_spots_moved = 0; spots_saved = now();
+            spots_save(&tree);
+        }
         SDL_Event ev;
         int animating = anim_t < 1 || arc_live || dl_live;
         int busy = tree_changed || editing || ops_copying() || nchanged || want_previews;
@@ -3393,6 +3403,7 @@ int main(int argc, char **argv)
         SDL_GL_SwapWindow(win);
         dirty = 0;
     }
+    if (layout_spots_moved) spots_save(&tree);
     preview_stop();
     scan_stop(scanner);
     SDL_GL_DeleteContext(gl);

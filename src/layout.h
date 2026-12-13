@@ -85,7 +85,9 @@ static inline void node_front(const Scene *s, const Node *n, float *x, float *z)
     *z = n->z - m->fz * half;
 }
 
-void layout_build(Tree *t, Scene *s, int show_hidden, Island *isl, int nisl);   /* isl[0]: the start folder's */
+void layout_build(Tree *t, Scene *s, int show_hidden, Island *isl, int nisl);
+extern int (*layout_spot_get)(uint32_t id, float *ox, float *oz);   /* where it stood last run, if known */
+extern int layout_spots_moved;                                      /* set when a folder gets a new spot */   /* isl[0]: the start folder's */
 uint32_t *layout_files(const Tree *t, uint32_t dir, int show_hidden, uint32_t *n);   /* in the folder's order; valid until the next call */
 void layout_colour(const Node *n, uint8_t rgb[3]);
 float file_height(uint64_t size);
