@@ -46,7 +46,7 @@ typedef struct { float tx, tz, yaw, pitch, dist; } Cam;
 static Tree tree;
 static Scene scene;
 static Scanner *scanner;
-static Cam cam = {0, 0, 0, 0.62f, 30}, cam_from, cam_to;
+static Cam cam = {0, 0, 0, 0.873f, 30}, cam_from, cam_to;   /* starts looking down at 50 degrees */
 static double anim_t = 1;                 /* 0..1 while flying */
 static uint32_t hover = NONE, focus = 0;
 static int show_hidden = 0, win_w = 1280, win_h = 800;
