@@ -13,6 +13,7 @@ int      ops_move(const uint32_t *ids, int n, uint32_t to);
 int      ops_trash(const uint32_t *ids, int n);
 int      ops_rename(uint32_t id, const char *name);
 uint32_t ops_new_folder(uint32_t parent);            /* the new folder, or NONE */
+uint32_t ops_make_folder(uint32_t parent, const char *base);   /* named base, or "base (2)"…; NONE */
 void     ops_copy(const uint32_t *ids, int n, uint32_t to);   /* runs in the background */
 void     ops_paths(char *const *src, int n, uint32_t to, int move);   /* from other programs */
 int      ops_restore(const uint32_t *ids, int n);     /* out of the Trash, back where they were */

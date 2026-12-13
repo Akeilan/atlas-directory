@@ -78,14 +78,16 @@ uint32_t tree_add(Tree *t, uint32_t parent, const char *name, int kind, uint64_t
     if (parent != NONE) {
         Node *p = &t->n[parent];
         n->net = p->net;                              /* what's on the network is all on the network */
+        n->inarch = p->inarch || p->arch;
         if (p->last == NONE) p->first = i; else t->n[p->last].next = i;
         p->last = i;
         if (kind == K_DIR) p->ndirs++; else p->nfiles++;
         if (kind != K_DIR) {
-            /* a folder's size includes everything inside it */
-            for (uint32_t a = parent; a != NONE; a = t->n[a].parent) t->n[a].size += size;
+            /* a folder's size includes everything inside it (an archive's stays the size it is on disk) */
+            for (uint32_t a = parent; a != NONE && !t->n[a].arch; a = t->n[a].parent) t->n[a].size += size;
         }
     }
+    if (n->inarch) return i;                          /* not more on the disk */
     if (kind == K_DIR) t->dirs++; else { t->files++; t->bytes += size; }
     return i;
 }
@@ -101,6 +103,13 @@ int tree_path(const Tree *t, uint32_t i, char *buf, size_t len)
     size_t pos = 0;
     buf[0] = 0;
     for (int j = k - 1; j >= 0; j--) {
+        const char *al = j > 0 && t->n[chain[j]].arch ? tree_alias(chain[j]) : NULL;
+        if (al) {                                     /* inside an opened archive: where gvfs shows it */
+            int w = snprintf(buf, len, "%s", al);
+            if (w < 0 || (size_t)w >= len) return -1;
+            pos = (size_t)w;
+            continue;
+        }
         const char *nm = tree_name(t, chain[j]);
         int w = snprintf(buf + pos, len - pos, "%s%s", (j == k - 1 || (pos && buf[pos - 1] == '/')) ? "" : "/", nm);
         if (w < 0 || (size_t)w >= len - pos) return -1;
@@ -153,12 +162,14 @@ static void link_sorted(Tree *t, uint32_t i, uint32_t to)   /* files first, then
 
 static void add_size(Tree *t, uint32_t from, int64_t delta)
 {
-    for (uint32_t a = from; a != NONE; a = t->n[a].parent) t->n[a].size += (uint64_t)delta;
+    for (uint32_t a = from; a != NONE && !t->n[a].arch; a = t->n[a].parent) t->n[a].size += (uint64_t)delta;
 }
 
 static void count_subtree(const Tree *t, uint32_t i, uint64_t *files, uint64_t *dirs)
 {
-    if (t->n[i].kind == K_DIR) (*dirs)++; else (*files)++;
+    const Node *n = &t->n[i];
+    if (n->inarch) return;                            /* never counted: not more on the disk */
+    if (n->kind == K_DIR && !n->arch) (*dirs)++; else (*files)++;
     for (uint32_t c = t->n[i].first; c != NONE; c = t->n[c].next) count_subtree(t, c, files, dirs);
 }
 
@@ -184,7 +195,7 @@ void tree_remove(Tree *t, uint32_t i)
     unlink_node(t, i);
     add_size(t, from, -(int64_t)t->n[i].size);
     t->n[i].parent = NONE;
-    t->files -= f; t->dirs -= d; t->bytes -= t->n[i].size;
+    if (!t->n[i].inarch) { t->files -= f; t->dirs -= d; t->bytes -= t->n[i].size; }
 }
 
 void tree_restore(Tree *t, uint32_t i, uint32_t to)
@@ -289,6 +300,34 @@ int tree_same_type(const Tree *t, uint32_t a, uint32_t b)
     return t->n[a].kind == t->n[b].kind && !strcasecmp(x, tree_type(t, b)) && (*x || t->n[a].cat == t->n[b].cat);
 }
 
+/* opened archives: where their insides really are */
+static struct { uint32_t id; char *path; } alias[64];
+static int nalias;
+
+void tree_set_alias(uint32_t i, const char *path)
+{
+    for (int k = 0; k < nalias; k++)
+        if (alias[k].id == i) { free(alias[k].path); alias[k] = alias[--nalias]; break; }
+    if (path && nalias < 64) { alias[nalias].id = i; alias[nalias++].path = strdup(path); }
+}
+
+const char *tree_alias(uint32_t i)
+{
+    for (int k = 0; k < nalias; k++) if (alias[k].id == i) return alias[k].path;
+    return NULL;
+}
+
+void tree_set_kind(Tree *t, uint32_t i, int kind)
+{
+    Node *n = &t->n[i];
+    if (n->kind == kind) return;
+    uint32_t p = n->parent;
+    if (p == NONE) { n->kind = (uint8_t)kind; return; }
+    unlink_node(t, i);
+    n->kind = (uint8_t)kind;
+    link_sorted(t, i, p);                             /* among the folders now, or the files again */
+}
+
 /* a folder by its full path (as the scan has found it so far), or NONE */
 uint32_t tree_find(const Tree *t, const char *path)
 {
@@ -300,6 +339,10 @@ uint32_t tree_find(const Tree *t, const char *path)
         if (rl == 1) rl = 0;                         /* "/" */
         if (strncmp(path, root, rl) || (path[rl] && path[rl] != '/')) continue;
         if (at == NONE || rl > best) { at = t->roots[k]; best = rl; l = rl; }
+    }
+    for (int k = 0; k < nalias; k++) {               /* inside an opened archive */
+        size_t al = strlen(alias[k].path);
+        if (!strncmp(path, alias[k].path, al) && (path[al] == '/' || !path[al]) && al > l) { at = alias[k].id; l = al; }
     }
     if (at == NONE) return NONE;
     for (const char *s = path + l; *s;) {

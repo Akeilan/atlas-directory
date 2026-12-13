@@ -233,6 +233,7 @@ static int connected_elsewhere(char uris[][512], int max)
     if (!d) return 0;
     const char *e;
     while ((e = g_dir_read_name(d)) && n < max) {
+        if (!strncmp(e, "archive:", 8)) continue;     /* archives opened in place aren't places */
         char *p = g_build_filename(fuse_root, e, NULL);
         GFile *f = g_file_new_for_path(p);
         char *u = g_file_get_uri(f);
@@ -405,7 +406,8 @@ int network_note(char *out, size_t len)
 int network_path(const char *path)
 {
     size_t l = strlen(fuse_root);
-    return l && !strncmp(path, fuse_root, l) && (path[l] == '/' || !path[l]);
+    return l && !strncmp(path, fuse_root, l) && (path[l] == '/' || !path[l]) &&
+           strncmp(path + l, "/archive:", 9);       /* an archive opened in place: that's on this computer */
 }
 
 /* ---- connecting, through the helper ---------------------------------------------------- */

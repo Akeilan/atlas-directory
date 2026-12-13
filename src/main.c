@@ -47,6 +47,7 @@
 #include "tree.h"
 #include "watch.h"
 #include "network.h"
+#include "archive.h"
 #include <glib.h>
 
 extern char **environ;
@@ -132,7 +133,8 @@ static uint32_t panel_hover = NONE;          /* row under the pointer: a node, o
 
 /* right-click menu */
 enum { A_OPEN, A_GOTO, A_NEMO, A_CUT, A_COPY, A_PASTE, A_RENAME, A_TRASH, A_NEWDIR, A_PATH, A_SELALL, A_RESTORE, A_PURGE, A_EMPTY,
-       A_OPENWITH, A_OWUSUAL, A_NOTHING, A_PAUSE, A_CANCEL, A_PIN, A_UNPIN, A_CONNECT, A_APP = 100 };
+       A_OPENWITH, A_OWUSUAL, A_NOTHING, A_PAUSE, A_CANCEL, A_PIN, A_UNPIN, A_CONNECT,
+       A_XHERE, A_XTO, A_COMPRESS, A_ZIP, A_TXZ, A_7Z, A_APP = 100 };
 typedef struct { int act; char label[96]; } Item;
 #define MENU_MAX 24
 static Item menu_items[MENU_MAX];
@@ -319,6 +321,10 @@ static int npins, cappins;
 static void say(const char *msg);
 
 /* a pinned folder stays open, and so does any folder its flag stands inside */
+static void arch_open(uint32_t i, int act);
+static void arch_fold(uint32_t i);
+static int is_archive(uint32_t i);
+
 static int keeps_open(uint32_t i)
 {
     for (int k = 0; k < npins; k++) {
@@ -336,6 +342,7 @@ static int keeps_open(uint32_t i)
 static void close_dir(uint32_t i)
 {
     if (keeps_open(i)) return;
+    if (tree.n[i].arch) { arch_fold(i); return; }   /* an archive: back into a file */
     static uint32_t *stack;
     static uint32_t cap;
     uint32_t sp = 0;
@@ -442,6 +449,7 @@ static void open_node(uint32_t i)
     char path[PATH_MAX];
     if (i == NONE || i >= tree.count || tree_path(&tree, i, path, sizeof path)) return;
     if (tree.n[i].kind == K_DIR) { fly_to_node(i); return; }
+    if (is_archive(i)) { arch_open(i, 0); return; }   /* opens in place, like a folder */
     char *argv[] = {"xdg-open", path, NULL};
     spawn(argv);
 }
@@ -1216,11 +1224,21 @@ static uint32_t here(void)                    /* the folder you're at */
     return focus != NONE ? focus : 0;
 }
 
+static int arch_locked(const uint32_t *ids, int n, const char *doing);
+
+static void clip_set(const uint32_t *t, int n, int cut, const char *what);
+
 static void do_copy(uint32_t i, int cut)
 {
     int n;
     uint32_t *t = targets_for(i, &n);
     if (!n) { say("Nothing to copy: point at something or select it first"); return; }
+    if (cut && arch_locked(t, n, "cut")) return;
+    clip_set(t, n, cut, NULL);
+}
+
+static void clip_set(const uint32_t *t, int n, int cut, const char *what)
+{
     if ((uint32_t)n > capclip) { capclip = (uint32_t)n * 2; clip = realloc(clip, capclip * sizeof *clip); }
     memcpy(clip, t, (size_t)n * sizeof *clip);
     nclip = (uint32_t)n; clip_cut = cut;
@@ -1231,7 +1249,8 @@ static void do_copy(uint32_t i, int cut)
     for (int k = 0; k < np; k++) free(paths[k]);
     free(paths);
     char msg[PATH_MAX + 64];
-    if (n == 1) snprintf(msg, sizeof msg, "%s %s: point at a folder and press Ctrl+V", cut ? "Cut" : "Copied", tree_name(&tree, t[0]));
+    if (what) snprintf(msg, sizeof msg, "Copied what's in %s: point at a folder and press Ctrl+V", what);
+    else if (n == 1) snprintf(msg, sizeof msg, "%s %s: point at a folder and press Ctrl+V", cut ? "Cut" : "Copied", tree_name(&tree, t[0]));
     else snprintf(msg, sizeof msg, "%s %d items: point at a folder and press Ctrl+V", cut ? "Cut" : "Copied", n);
     say(msg);
 }
@@ -1239,6 +1258,7 @@ static void do_copy(uint32_t i, int cut)
 static void paste_ours(uint32_t to)
 {
     if (!nclip) { say("Nothing to paste: copy (Ctrl+C) or cut (Ctrl+X) something first"); return; }
+    if (arch_locked(&to, 1, "paste into")) return;
     open_dest(to);
     if (clip_cut) {
         if (ops_move(clip, (int)nclip, to)) { nclip = 0; relayout_soon(); }
@@ -1252,8 +1272,218 @@ static void do_paste(uint32_t to)
 {
     if (to == NONE) to = here();
     if (save_mode) return;
+    if (arch_locked(&to, 1, "paste into")) return;
     if (!xshare_ours()) { paste_to = to; xshare_ask(); return; }   /* another program's: ask it what */
     paste_ours(to);
+}
+
+/* ---- archives: opened in place (read-only), extracted, made --------------------------- */
+
+enum { AX_LOOK, AX_HERE, AX_TO };
+static struct { uint32_t id; int act, mounted; } awaits[32];   /* opening, and what to do once it's read */
+static int nawait;
+static uint32_t arch_ids[64];                   /* the archives open now */
+static char *arch_file[64];                     /* and where each is, to close it should it vanish */
+static int narch;
+
+static int is_archive(uint32_t i)
+{
+    return i < tree.count && tree.n[i].kind == K_FILE && archive_can_open(tree_name(&tree, i));
+}
+
+/* inside an archive you can look and copy, nothing else; an open one stays as it is till it's closed */
+static int arch_locked(const uint32_t *ids, int n, const char *doing)
+{
+    for (int k = 0; k < n; k++) {
+        if (ids[k] == NONE || ids[k] >= tree.count) continue;
+        const Node *a = &tree.n[ids[k]];
+        if (a->inarch) {
+            (void)doing; say("What's in an archive can't be changed: copy it out, or extract the archive");
+            return 1;
+        }
+        if (a->arch && strcmp(doing, "paste into")) {
+            sayf("Close %s first (double-click it), then you can %s it", tree_name(&tree, ids[k]), doing);
+            return 1;
+        }
+        if (a->arch) { say("An archive is read-only: paste somewhere else, or extract it first"); return 1; }
+    }
+    return 0;
+}
+
+static void arch_await(uint32_t i, int act)
+{
+    for (int k = 0; k < nawait; k++) if (awaits[k].id == i) { if (act) awaits[k].act = act; return; }
+    if (nawait < 32) { awaits[nawait].id = i; awaits[nawait].act = act; awaits[nawait++].mounted = tree.n[i].arch; }
+}
+
+static void arch_open(uint32_t i, int act)
+{
+    if (i == NONE || !tree_alive(&tree, i)) return;
+    Node *n = &tree.n[i];
+    if (n->arch) {                              /* open already */
+        if (act) arch_await(i, act); else fly_to_node(i);
+        return;
+    }
+    for (int k = 0; k < nawait; k++) if (awaits[k].id == i) { if (act) awaits[k].act = act; return; }   /* on its way */
+    char p[PATH_MAX];
+    if (tree_path(&tree, i, p, sizeof p)) return;
+    arch_await(i, act);
+    sayf("Opening %s…", tree_name(&tree, i));
+    archive_mount(i, p);
+}
+
+static void arch_fold(uint32_t i)
+{
+    for (int k = 0; k < narch; k++)              /* archives opened inside it go first */
+        if (arch_ids[k] != i && tree_within(&tree, arch_ids[k], i)) { arch_fold(arch_ids[k]); k = -1; }
+    char p[PATH_MAX];
+    int have = !tree_path(&tree, i, p, sizeof p);   /* its own path: the file itself */
+    Node *n = &tree.n[i];
+    while (n->first != NONE) tree_remove(&tree, n->first);
+    n->arch = 0;
+    tree_set_kind(&tree, i, K_FILE);
+    tree_set_alias(i, NULL);
+    for (int k = 0; k < narch; k++)
+        if (arch_ids[k] == i) { free(arch_file[k]); narch--; arch_ids[k] = arch_ids[narch]; arch_file[k] = arch_file[narch]; break; }
+    for (int k = 0; k < nawait; k++) if (awaits[k].id == i) { awaits[k] = awaits[--nawait]; break; }
+    uint32_t m = 0;                              /* the clipboard: nothing that's gone */
+    for (uint32_t k = 0; k < nclip; k++) if (tree_alive(&tree, clip[k])) clip[m++] = clip[k];
+    nclip = m;
+    for (int k = 0; k < npins;) if (!tree_alive(&tree, pins[k])) pins[k] = pins[--npins]; else k++;
+    if (have) archive_unmount(p);
+    sel_prune(); prune_results();
+    relayout_soon();
+}
+
+static int arch_inside(uint32_t i, uint32_t *ids, int max)   /* what's directly in it */
+{
+    int n = 0;
+    for (uint32_t c = tree.n[i].first; c != NONE && n < max; c = tree.n[c].next) ids[n++] = c;
+    return n;
+}
+
+static void extract_here(uint32_t i)
+{
+    uint32_t par = tree.n[i].parent;
+    if (par == NONE || tree.n[par].inarch || tree.n[par].arch) { say("Extract it somewhere outside the archive: use Extract to…"); return; }
+    char stem[NAME_MAX + 1];
+    archive_stem(tree_name(&tree, i), stem, sizeof stem);
+    uint32_t ids[4096];
+    int n = arch_inside(i, ids, 4096);
+    if (!n) { sayf("%s is empty", tree_name(&tree, i)); return; }
+    uint32_t to = ops_make_folder(par, stem);  /* a folder of its own: nothing spills out loose */
+    if (to == NONE) return;
+    open_dest(to);
+    relayout_soon();
+    ops_copy(ids, n, to);
+    sayf("Extracting %s into %s…", tree_name(&tree, i), tree_name(&tree, to));
+}
+
+static void extract_to(uint32_t i)
+{
+    uint32_t ids[4096];
+    int n = arch_inside(i, ids, 4096);
+    if (!n) { sayf("%s is empty", tree_name(&tree, i)); return; }
+    clip_set(ids, n, 0, tree_name(&tree, i));
+}
+
+/* opened (or not), and what was waiting on it done once it's read */
+static int arch_poll(void)                      /* 1: something happened (redraw) */
+{
+    ArchiveJob j;
+    int did = 0;
+    while (archive_poll(&j)) {
+        did = 1;
+        if (j.kind == AJ_MADE) {
+            const char *nm = strrchr(j.path, '/');
+            nm = nm ? nm + 1 : j.path;
+            if (!j.ok) { sayf("Couldn't make %s: %s", nm, j.err); continue; }
+            char dir[PATH_MAX];
+            snprintf(dir, sizeof dir, "%.*s", (int)(nm - 1 - j.path), j.path);
+            uint32_t d = tree_find(&tree, dir);
+            if (d != NONE) { ops_resync(d); relayout_soon(); }
+            sayf("Made %s", nm);
+            continue;
+        }
+        int w = -1;
+        for (int k = 0; k < nawait; k++) if (awaits[k].id == j.id) w = k;
+        if (w < 0 || !tree_alive(&tree, j.id) || tree.n[j.id].kind != K_FILE) {   /* gone meanwhile */
+            if (j.ok && tree_alive(&tree, j.id) && !tree.n[j.id].arch) { char p[PATH_MAX]; if (!tree_path(&tree, j.id, p, sizeof p)) archive_unmount(p); }
+            if (w >= 0) awaits[w] = awaits[--nawait];
+            continue;
+        }
+        if (!j.ok) {
+            sayf("Couldn't open %s: %s", tree_name(&tree, j.id), j.err);
+            awaits[w] = awaits[--nawait];
+            continue;
+        }
+        Node *n = &tree.n[j.id];
+        n->arch = 1;                             /* first: what's read into it is inside it */
+        tree_set_alias(j.id, j.path);
+        tree_set_kind(&tree, j.id, K_DIR);
+        n->collapsed = 0; n->scanned = 0;
+        if (open_count < 65535) open_count++;
+        n->opened = open_count;
+        if (narch < 64) { char p[PATH_MAX]; arch_file[narch] = strdup(tree_path(&tree, j.id, p, sizeof p) ? "" : p); arch_ids[narch++] = j.id; }
+        awaits[w].mounted = 1;
+        scan_folder(scanner, j.id, j.path);
+        relayout_soon();
+        if (awaits[w].act == AX_LOOK) { pending_fly = j.id; awaits[w] = awaits[--nawait]; }
+    }
+    for (int k = 0; k < narch; k++) {           /* gone some other way (its folder to the Trash, say): let go of it */
+        uint32_t i = arch_ids[k];
+        if (tree_alive(&tree, i) && tree.n[i].arch) continue;
+        tree_set_alias(i, NULL);
+        if (tree.n[i].arch) { tree.n[i].arch = 0; tree_set_kind(&tree, i, K_FILE); }   /* should it ever come back: a file */
+        if (arch_file[k][0]) archive_unmount(arch_file[k]);
+        free(arch_file[k]); narch--; arch_ids[k] = arch_ids[narch]; arch_file[k] = arch_file[narch]; k--;
+    }
+    for (int k = 0; k < nawait; k++) {          /* read now: do what was asked */
+        uint32_t i = awaits[k].id;
+        if (!awaits[k].mounted || !tree_alive(&tree, i) || !tree.n[i].arch || !tree.n[i].scanned) continue;
+        int act = awaits[k].act;
+        awaits[k] = awaits[--nawait]; k--;
+        if (act == AX_HERE) extract_here(i);
+        else if (act == AX_TO) extract_to(i);
+        did = 1;
+    }
+    return did;
+}
+
+static void do_compress(uint32_t i, int fmt)
+{
+    int n;
+    uint32_t *t = targets_for(i, &n);
+    if (!n) return;
+    uint32_t par = tree.n[t[0]].parent;
+    for (int k = 0; k < n; k++) {
+        if (tree.n[t[k]].parent != par) { say("Select things in one folder to put them in one archive"); return; }
+        if (tree.n[t[k]].arch) { sayf("Close %s first (double-click it)", tree_name(&tree, t[k])); return; }
+    }
+    if (par == NONE || tree.n[par].inarch || tree.n[par].arch) { say("An archive is read-only: a new one can't go in it"); return; }
+    char dir[PATH_MAX], base[NAME_MAX + 1], out[NAME_MAX + 1], test[PATH_MAX];
+    if (tree_path(&tree, par, dir, sizeof dir)) return;
+    if (n == 1) {                               /* named after it (a file without its extension) */
+        const char *nm = tree_name(&tree, t[0]), *dot = strrchr(nm, '.');
+        if (tree.n[t[0]].kind == K_DIR || !dot || dot == nm) snprintf(base, sizeof base, "%s", nm);
+        else snprintf(base, sizeof base, "%.*s", (int)(dot - nm), nm);
+    } else {                                    /* named after the folder they're in */
+        const char *sl = strrchr(dir, '/');
+        snprintf(base, sizeof base, "%s", sl && sl[1] ? sl + 1 : "Archive");
+    }
+    const char *ext = archive_ext(fmt);
+    struct stat sb;
+    for (int k = 1; k < 1000; k++) {
+        if (k == 1) snprintf(out, sizeof out, "%.200s%s", base, ext);
+        else snprintf(out, sizeof out, "%.200s (%d)%s", base, k, ext);
+        snprintf(test, sizeof test, "%s/%s", dir, out);
+        if (lstat(test, &sb)) break;
+    }
+    char **names = calloc((size_t)n, sizeof *names);
+    for (int k = 0; k < n; k++) names[k] = (char *)tree_name(&tree, t[k]);
+    archive_compress(names, n, dir, out, fmt);
+    free(names);
+    sayf("Compressing into %s…", out);
 }
 
 /* ---- the Trash: putting back, deleting for good ------------------------------------- */
@@ -1333,6 +1563,7 @@ static void do_trash(uint32_t i)
     int n;
     uint32_t *t = targets_for(i, &n);
     if (!n) return;
+    if (arch_locked(t, n, "delete")) return;
     uint32_t tmp[n];                          /* the selection changes as they go */
     memcpy(tmp, t, (size_t)n * sizeof *tmp);
     if (ops_trash(tmp, n)) { sel_prune(); prune_results(); refresh_islands(); }
@@ -1342,12 +1573,14 @@ static void do_rename(uint32_t i)
 {
     if (i == NONE && nsel == 1) i = sel[0];
     if (i == NONE || top(i)) { say("Point at what to rename (or select one thing), then press F2"); return; }
+    if (arch_locked(&i, 1, "rename")) return;
     start_edit(E_RENAME, i, tree_name(&tree, i), 0);
 }
 
 static void do_new_folder(uint32_t in)
 {
     if (in == NONE) in = here();
+    if (arch_locked(&in, 1, "paste into")) return;
     if (tree.n[in].collapsed) open_dir(in);
     uint32_t f = ops_new_folder(in);
     if (f == NONE) return;
@@ -1395,8 +1628,9 @@ static void open_menu(uint32_t target, int x, int y)
     if (target == NONE) {                    /* the ground: the folder you're at */
         int tr = trash_root(here());
         if (tr) add_item(A_EMPTY, "Empty the Trash…");
-        if (!tr) add_item(A_NEWDIR, "New folder here");
-        if (!tr && (nclip || xshare_has_files())) add_item(A_PASTE, clip_cut && xshare_ours() ? "Move here (paste)" : "Paste here");
+        int ro = tree.n[here()].inarch || tree.n[here()].arch;   /* in an archive: look and copy only */
+        if (!tr && !ro) add_item(A_NEWDIR, "New folder here");
+        if (!tr && !ro && (nclip || xshare_has_files())) add_item(A_PASTE, clip_cut && xshare_ours() ? "Move here (paste)" : "Paste here");
         add_item(A_SELALL, "Select everything here");
         add_item(A_NEMO, "Open this folder in Nemo");
         if (!save_mode) add_item(A_CONNECT, "Connect to a server…");
@@ -1404,18 +1638,24 @@ static void open_menu(uint32_t target, int x, int y)
         int n;
         targets_for(target, &n);
         int dir = tree.n[target].kind == K_DIR;
+        int ro = tree.n[target].inarch, shut = ro || tree.n[target].arch;   /* inside an archive / an archive, open */
+        int ar = n == 1 && !in_trash(target) && (is_archive(target) || tree.n[target].arch);
         if (n == 1 && !(dir && in_trash(target))) add_item(A_OPEN, "Open");
         if (!in_trash(target) && !trash_root(target)) add_item(A_OPENWITH, "Open with…");
         if (trash_top(target)) add_item(A_RESTORE, n > 1 ? "Put them back" : "Put back");
         if (trash_root(target)) add_item(A_EMPTY, "Empty the Trash…");
         if (nresults && n == 1) add_item(A_GOTO, "Go to its location");
-        if (!trash_root(target)) { add_item(A_CUT, "Cut"); add_item(A_COPY, "Copy"); }
-        if (dir && !trash_root(target) && (nclip || xshare_has_files())) add_item(A_PASTE, clip_cut && xshare_ours() ? "Move into this folder" : "Paste into this folder");
-        if (n == 1 && !top(target) && !trash_top(target)) add_item(A_RENAME, "Rename…");   /* in the Trash its name is its record */
+        if (ar && !ro) add_item(A_XHERE, "Extract here");
+        if (ar) add_item(A_XTO, "Extract to…");
+        if (!trash_root(target)) { if (!shut) add_item(A_CUT, "Cut"); add_item(A_COPY, "Copy"); }
+        if (dir && !shut && !trash_root(target) && (nclip || xshare_has_files())) add_item(A_PASTE, clip_cut && xshare_ours() ? "Move into this folder" : "Paste into this folder");
+        if (n == 1 && !shut && !top(target) && !trash_top(target)) add_item(A_RENAME, "Rename…");   /* in the Trash its name is its record */
         if (in_trash(target)) add_item(A_PURGE, n > 1 ? "Delete them for good…" : "Delete for good…");
+        else if (shut) ;                                      /* an archive can't be changed from inside */
         else if (!top(target) && tree.n[target].net) add_item(A_TRASH, n > 1 ? "Delete them for good…" : "Delete for good…");   /* no Trash on the network */
         else if (!top(target)) add_item(A_TRASH, n > 1 ? "Move them to the Trash" : "Move to the Trash");
-        if (dir && !trash_root(target)) add_item(A_NEWDIR, "New folder inside");
+        if (!ro && !in_trash(target) && !trash_root(target) && !top(target)) add_item(A_COMPRESS, "Compress…");
+        if (dir && !shut && !trash_root(target)) add_item(A_NEWDIR, "New folder inside");
         if (n == 1 && dir && !in_trash(target) && !trash_root(target))
             add_item(pinned(target) ? A_UNPIN : A_PIN, pinned(target) ? "Remove the pin" : "Pin location");
         if (n == 1) add_item(A_PATH, "Copy its path");
@@ -1489,6 +1729,14 @@ static void menu_do(int k)
         if (a == A_OPENWITH) { ow_begin(t); return; }
         if (a == A_OWUSUAL) { ow_make_usual = !ow_make_usual; menu_open = 1; return; }
         if (a == A_NOTHING) { menu_open = 1; return; }
+        if (a == A_COMPRESS) {                  /* the menu turns into the kinds to choose from */
+            nmenu = 0; menu_sel = -1;
+            add_item(A_ZIP, ".zip   opens anywhere");
+            add_item(A_TXZ, ".tar.xz   smallest; for Linux");
+            add_item(A_7Z, ".7z   small; Windows needs 7-Zip");
+            menu_open = 1;
+            return;
+        }
         if (a >= A_APP) {
             char msg[512];
             ow_launch(a - A_APP, ow_paths, ow_n, ow_make_usual, msg, sizeof msg);
@@ -1505,6 +1753,11 @@ static void menu_do(int k)
     case A_GOTO:   go_to_location(t); break;
     case A_NEMO:   open_in_nemo(t == NONE ? here() : t); break;
     case A_CONNECT: start_edit(E_CONNECT, NONE, "", 0); break;
+    case A_XHERE:  arch_open(t, AX_HERE); break;
+    case A_XTO:    arch_open(t, AX_TO); break;
+    case A_ZIP:    do_compress(t, AR_ZIP); break;
+    case A_TXZ:    do_compress(t, AR_TXZ); break;
+    case A_7Z:     do_compress(t, AR_7Z); break;
     case A_CUT:    do_copy(t, 1); break;
     case A_COPY:   do_copy(t, 0); break;
     case A_PASTE:  do_paste(t == NONE ? here() : t); break;
@@ -2171,7 +2424,12 @@ static void draw_hud(void)
         char when[64] = "";
         time_t t = (time_t)n->mtime;
         strftime(when, sizeof when, "%-d %b %Y, %H:%M", localtime(&t));
-        if (n->kind == K_DIR) {
+        if (n->arch) {                          /* an archive, open */
+            group(n->nfiles, b, sizeof b);
+            group(n->ndirs, c, sizeof c);
+            snprintf(line, sizeof line, "archive, open (read-only) · %s file%s · %s folder%s at the top · %s · double-click to close",
+                     b, n->nfiles == 1 ? "" : "s", c, n->ndirs == 1 ? "" : "s", sz);
+        } else if (n->kind == K_DIR) {
             group(n->nfiles, b, sizeof b);
             group(n->ndirs, c, sizeof c);
             snprintf(line, sizeof line, "folder · %s file%s · %s subfolder%s · %s inside%s%s",
@@ -2181,7 +2439,8 @@ static void draw_hud(void)
         } else if (n->ghost) {
             snprintf(line, sizeof line, "will be saved here");
         } else {
-            snprintf(line, sizeof line, "%s · modified %s%s", sz, when, save_mode ? " · click to replace it" : "");
+            snprintf(line, sizeof line, "%s · modified %s%s", sz, when, save_mode ? " · click to replace it"
+                     : is_archive(hover) && !in_trash(hover) ? " · double-click to open it here" : "");
         }
         if (trash_top(hover) && !tree_path(&tree, hover, a, sizeof a)) {   /* where it came from */
             char from[PATH_MAX];
@@ -3044,6 +3303,7 @@ int main(int argc, char **argv)
     tree_init(&tree);
     orders_load();
     netscan = scan_start_net(wake, network_path);
+    archive_init(wake);
     scanner = scan_start(&tree, root, wake);
     ops_init(&tree, scanner, say, wake_xfer);
     if (!save_mode) {                       /* other programs: the clipboard, dragging in and out */
@@ -3136,11 +3396,14 @@ int main(int argc, char **argv)
                     int n;
                     uint32_t *t = targets_for(carrying, &n);
                     uint32_t to = drop_target();
-                    if (to != NONE && n) {
+                    if (to != NONE && n && !arch_locked(&to, 1, "paste into")) {
                         uint32_t tmp[n];
                         memcpy(tmp, t, (size_t)n * sizeof *tmp);
+                        int out = 0;                     /* out of an archive: a copy (it can't let go of them) */
+                        for (int k = 0; k < n; k++) out |= tree.n[tmp[k]].inarch;
                         open_dest(to);
-                        if (ops_move(tmp, n, to)) relayout_soon();
+                        if (out) { ops_copy(tmp, n, to); say("Copying out of the archive…"); }
+                        else if (!arch_locked(tmp, n, "move")) { if (ops_move(tmp, n, to)) relayout_soon(); }
                     }
                     carrying = NONE;
                 } else if (!dragging && ev.button.button == SDL_BUTTON_LEFT) {
@@ -3248,6 +3511,7 @@ int main(int argc, char **argv)
                 uint32_t to = drop_target();
                 if (to == NONE) to = here();
                 int move = xshare_shift();
+                if (arch_locked(&to, 1, "paste into")) break;
                 open_dest(to);
                 ops_paths(drops, ndrops, to, move);
                 sayf("%s %d item%s into %s…", move ? "Moving" : "Copying", ndrops, ndrops == 1 ? "" : "s", short_name(to));
@@ -3457,6 +3721,7 @@ int main(int argc, char **argv)
         if (scan_busy(scanner) && scan_merge(scanner, &tree)) tree_changed = 1;
         if (scan_busy(netscan) && scan_merge(netscan, &tree)) tree_changed = 1;
         if (save_mode) { save_place(); dirty = 1; }   /* and the square keeps pulsing */
+        if (arch_poll()) dirty = 1;
         if (nreveal) reveal_place();
         if (tree_changed && (t - last_layout > 0.4 || !scan_busy(scanner))) {
             relayout();
@@ -3473,7 +3738,7 @@ int main(int argc, char **argv)
                 static uint32_t held = NONE;   /* a network folder still being read: wait for what's in it (5 s at most) */
                 static double held_since;
                 uint32_t f = pending_fly;
-                int reading = tree_alive(&tree, f) && tree.n[f].net && !tree.n[f].scanned && !tree.n[f].collapsed;
+                int reading = tree_alive(&tree, f) && (tree.n[f].net || tree.n[f].arch) && !tree.n[f].scanned && !tree.n[f].collapsed;
                 if (reading && held != f) { held = f; held_since = t; }
                 if (!reading || t - held_since > 5) { pending_fly = NONE; held = NONE; fly_to_node(f); }
             }
@@ -3557,6 +3822,7 @@ int main(int argc, char **argv)
         dirty = 0;
     }
     if (layout_spots_moved) spots_save(&tree);
+    for (int k = 0; k < narch; k++) if (arch_file[k][0]) archive_unmount(arch_file[k]);   /* open archives: let go of them */
     preview_stop();
     scan_stop(scanner);
     SDL_GL_DeleteContext(gl);

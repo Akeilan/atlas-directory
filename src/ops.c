@@ -298,13 +298,16 @@ int ops_rename(uint32_t i, const char *name)
     return 1;
 }
 
-uint32_t ops_new_folder(uint32_t parent)
+uint32_t ops_new_folder(uint32_t parent) { return ops_make_folder(parent, NULL); }
+
+uint32_t ops_make_folder(uint32_t parent, const char *base)
 {
-    char dir[PATH_MAX], path[PATH_MAX], name[64];
+    char dir[PATH_MAX], path[PATH_MAX], name[NAME_MAX + 1];
     if (parent == NONE || tree_path(T, parent, dir, sizeof dir)) return NONE;
     for (int k = 1; k < 1000; k++) {
-        if (k == 1) snprintf(name, sizeof name, "New Folder");
-        else snprintf(name, sizeof name, "New Folder %d", k);
+        if (!base) { if (k == 1) snprintf(name, sizeof name, "New Folder"); else snprintf(name, sizeof name, "New Folder %d", k); }
+        else if (k == 1) snprintf(name, sizeof name, "%s", base);
+        else snprintf(name, sizeof name, "%.240s (%d)", base, k);
         if (join(path, sizeof path, dir, name)) return NONE;
         if (mkdir(path, 0755) == 0) {
             struct stat st;
@@ -489,7 +492,7 @@ int ops_resync(uint32_t dir)
         Node *k = &T->n[c];
         if (k->ghost) continue;                  /* the file about to be saved */
         int isdir = f && S_ISDIR(f->st.st_mode);
-        if (!f || isdir != (k->kind == K_DIR)) { tree_remove(T, c); changed = 1; continue; }
+        if (!f || isdir != (k->kind == K_DIR && !k->arch)) { tree_remove(T, c); changed = 1; continue; }   /* an opened archive is still its file */
         f->seen = 1;
         if (!isdir) {
             uint64_t size = S_ISREG(f->st.st_mode) ? (uint64_t)f->st.st_size : 0;
