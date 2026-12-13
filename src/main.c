@@ -263,6 +263,14 @@ static void fly_to(float tx, float tz, float dist)
     anim_t = 0;
 }
 
+/* on the way, turn to look along arm a, unless you're already looking more or less that way */
+static void face_arm(int a)
+{
+    float want = scene.arm[a & 3].yaw, d = want - cam.yaw;
+    d = remainderf(d, 6.2831853f);
+    if (fabsf(d) > 0.785f) cam_to.yaw = cam.yaw + d;
+}
+
 static uint16_t open_count = 0;
 
 static void open_dir(uint32_t i)            /* unfold a folder; its row goes to the back */
@@ -329,22 +337,32 @@ static void fly_to_node(uint32_t i)
     }
     if (n->kind == K_DIR) {
         /* frame the platform together with its row of subfolders, wherever that is */
+        /* in its arm's own frame, where it grows straight ahead */
         focus = i;
-        float width = n->collapsed ? n->w : n->span;
-        float nearz = n->z + n->d / 2, farz = n->z - n->d / 2;
+        int a = n->arm;
+        float lx, lz;
+        arm_local(&scene, a, n->x, n->z, &lx, &lz);
+        float width = n->collapsed ? node_across(n) : n->span;
+        float nearz = lz + node_depth(n) / 2, farz = lz - node_depth(n) / 2;
         if (!n->collapsed)
             for (uint32_t c = n->first; c != NONE; c = tree.n[c].next) {
                 Node *k = &tree.n[c];
-                if (k->kind == K_DIR && (show_hidden || !k->hidden) && k->z - k->d / 2 < farz)
-                    farz = k->z - k->d / 2;
+                if (k->kind != K_DIR || !(show_hidden || !k->hidden)) continue;
+                float kx, kz;
+                arm_local(&scene, a, k->x, k->z, &kx, &kz);
+                if (kz - node_depth(k) / 2 < farz) farz = kz - node_depth(k) / 2;
             }
         float depth = nearz - farz;
         float size = width * 0.62f > depth * 1.1f ? width * 0.62f : depth * 1.1f;
         if (size > 3000) size = 3000;
-        fly_to(n->x, (nearz + farz) / 2, size + 8);
+        float wx, wz;
+        arm_world(&scene, a, lx, (nearz + farz) / 2, &wx, &wz);
+        fly_to(wx, wz, size + 8);
+        face_arm(a);
     } else {
         focus = n->parent;
         fly_to(n->x, n->z, 7 + n->h);
+        face_arm(n->arm);
     }
 }
 
@@ -1828,7 +1846,9 @@ static void drive_labels(Mat4 vp, int far)
         const Island *is = &isl[k];
         const Drive *dv = isl_drive[k] >= 0 ? &drv[isl_drive[k]] : NULL;
         float sx, sy, depth;
-        if (dv && project(vp, (is->x0 + is->x1) / 2, 0, is->z1, view_w(), win_h, &sx, &sy, &depth) && (far ? depth >= 140 : depth < 140) && depth < 400) {
+        float lx, lz;
+        arm_world(&scene, is->arm, (is->x0 + is->x1) / 2, is->z1, &lx, &lz);
+        if (dv && project(vp, lx, 0, lz, view_w(), win_h, &sx, &sy, &depth) && (far ? depth >= 140 : depth < 140) && depth < 400) {
             char h[160], sz[32], dn[128];
             human(dv->size, sz, sizeof sz);
             snprintf(h, sizeof h, "%s · %s", drive_name(dv, dn, sizeof dn), sz);
@@ -1842,7 +1862,8 @@ static void drive_labels(Mat4 vp, int far)
         }
         for (int p = 0; p < is->nparts && dv && k > 0 && far; p++) {
             if (is->root[p] != NONE || p >= dv->nparts) continue;
-            if (!project(vp, is->base_x[p], PLATFORM_H, is->base_d[p] / 2, view_w(), win_h, &sx, &sy, &depth) || depth > 320) continue;
+            arm_world(&scene, is->arm, is->base_x[p], is->base_d[p] / 2, &lx, &lz);
+            if (!project(vp, lx, PLATFORM_H, lz, view_w(), win_h, &sx, &sy, &depth) || depth > 320) continue;
             const char *nm = dv->parts[p].name;
             float w = text_width(13, nm);
             if (!occupy(sx - w / 2 - 4, sy + 4, sx + w / 2 + 4, sy + 23)) continue;
@@ -1869,7 +1890,9 @@ static void draw_labels(Mat4 vp)
     if (ghost_shown()) {
         const Node *g = &tree.n[ghost];
         float sx, sy, depth;
-        if (project(vp, g->x, PLATFORM_H + g->h, g->z + g->d / 2, view_w(), win_h, &sx, &sy, &depth)) {
+        float gx, gz;
+        node_front(&scene, g, &gx, &gz);
+        if (project(vp, gx, PLATFORM_H + g->h, gz, view_w(), win_h, &sx, &sy, &depth)) {
             char h[PATH_MAX];
             fit_name(tree_name(&tree, ghost), 14, 420, h, sizeof h);
             float w = text_width(14, h);
@@ -1935,13 +1958,16 @@ static void draw_labels(Mat4 vp)
     int shown = 0;
     for (uint32_t k = 0; k < n && shown < 400; k++) {
         Node *d = &tree.n[cand[k].id];
-        label(vp, cand[k].id, d->x, PLATFORM_H, d->z + d->d / 2, cand[k].depth < 70 ? 14 : 12, 320);
+        float fx, fz;
+        node_front(&scene, d, &fx, &fz);
+        label(vp, cand[k].id, fx, PLATFORM_H, fz, cand[k].depth < 70 ? 14 : 12, 320);
         shown++;
         if (cand[k].depth < 26)
             for (uint32_t c = d->first; c != NONE; c = tree.n[c].next) {
                 Node *f = &tree.n[c];
                 if (f->kind == K_DIR || (!show_hidden && f->hidden)) continue;
-                label(vp, c, f->x, PLATFORM_H + f->h, f->z + f->d / 2, 11, 30);
+                node_front(&scene, f, &fx, &fz);
+                label(vp, c, fx, PLATFORM_H + f->h, fz, 11, 30);
             }
     }
     drive_labels(vp, 0);
@@ -2279,27 +2305,7 @@ static uint32_t shown_folder(const char *path)
     return best;
 }
 
-static void arc_point(const float A[3], const float B[3], float H, float u, float out[3])
-{
-    for (int c = 0; c < 3; c++) out[c] = A[c] + (B[c] - A[c]) * u;
-    out[1] += H * 4 * u * (1 - u);
-}
-
 /* the arc between u0 and u1, as segments */
-static int arc_piece(const float A[3], const float B[3], float H, float u0, float u1, float *seg)
-{
-    enum { SEGS = 64 };
-    int n = 0;
-    for (int k = 0; k < SEGS; k++) {
-        float a = (float)k / SEGS, b = (float)(k + 1) / SEGS;
-        if (b <= u0 || a >= u1) continue;
-        arc_point(A, B, H, a < u0 ? u0 : a, seg + n * 6);
-        arc_point(A, B, H, b > u1 ? u1 : b, seg + n * 6 + 3);
-        n++;
-    }
-    return n;
-}
-
 /* on from the landing: the way along the streets from folder b down to folder g
  * inside it, as points: off the back of each platform, along the crossbar, up
  * the spur to the next one, to its middle */
@@ -2314,14 +2320,72 @@ static int street_path(uint32_t b, uint32_t g, float *P, int max)
     }
     if (!nc || max < 2 + 3 * nc) return 0;
     const Node *p = &tree.n[b];
+    int a = p->arm;                                 /* worked out in its arm's frame */
     P[n * 3] = p->x; P[n * 3 + 1] = PLATFORM_H; P[n * 3 + 2] = p->z; n++;
     for (int k = nc - 1; k >= 0; k--) {
         const Node *c = &tree.n[chain[k]];
-        float mid = c->z + c->d / 2 + LEVEL_GAP / 2;   /* the crossbar of p's road */
-        float pts[3][2] = {{p->x, mid}, {c->x, mid}, {c->x, c->z}};
-        for (int j = 0; j < 3; j++) { P[n * 3] = pts[j][0]; P[n * 3 + 1] = PLATFORM_H; P[n * 3 + 2] = pts[j][1]; n++; }
+        float px, pz, cx, cz;
+        arm_local(&scene, a, p->x, p->z, &px, &pz);
+        arm_local(&scene, a, c->x, c->z, &cx, &cz);
+        float mid = cz + node_depth(c) / 2 + LEVEL_GAP / 2;   /* the crossbar of p's road */
+        float pts[3][2] = {{px, mid}, {cx, mid}, {cx, cz}};
+        for (int j = 0; j < 3; j++) {
+            arm_world(&scene, a, pts[j][0], pts[j][1], &P[n * 3], &P[n * 3 + 2]);
+            P[n * 3 + 1] = PLATFORM_H; n++;
+        }
         p = c;
     }
+    return n;
+}
+
+/* from a drive's top folder out along its road to the hub */
+static int road_to_hub(uint32_t r, float *P, int max)
+{
+    int n = 0;
+    if (max < 4) return 0;
+    const Node *nr = &tree.n[r];
+    P[0] = nr->x; P[1] = PLATFORM_H; P[2] = nr->z; n = 1;
+    for (int k = 0; k < nisl; k++)
+        for (int p = 0; p < isl[k].nparts; p++) {
+            if (isl[k].root[p] != r) continue;
+            const Island *is = &isl[k];
+            float pts[2][2] = {{is->base_x[p], is->road_z}, {0, is->road_z}};
+            for (int j = 0; j < 2; j++) {
+                arm_world(&scene, is->arm, pts[j][0], pts[j][1], &P[n * 3], &P[n * 3 + 2]);
+                P[n * 3 + 1] = PLATFORM_H; n++;
+            }
+            k = nisl; break;
+        }
+    P[n * 3] = scene.hubx; P[n * 3 + 1] = PLATFORM_H; P[n * 3 + 2] = scene.hubz; n++;
+    return n;
+}
+
+static uint32_t top_of(uint32_t i)
+{
+    while (tree.n[i].parent != NONE) i = tree.n[i].parent;
+    return i;
+}
+
+/* the way by road from folder a to folder b: back down to where their roads
+ * meet (or out to the hub and in again, for another drive), then up to b */
+static int road_path(uint32_t a, uint32_t b, float *P, int max)
+{
+    static float T[3 * 200];
+    int n = 0, m;
+    #define ADD(Q, from, to, step) for (int j = (from); j != (to); j += (step)) { if (n >= max) return 0; memcpy(P + 3 * n, (Q) + 3 * j, 3 * sizeof *P); n++; }
+    uint32_t c = NONE;                              /* their nearest common folder */
+    for (uint32_t x = b; x != NONE && c == NONE; x = tree.n[x].parent)
+        for (uint32_t y = a; y != NONE; y = tree.n[y].parent) if (y == x) { c = x; break; }
+    uint32_t ra = top_of(a), rb = top_of(b);
+    uint32_t down = c != NONE ? c : ra, up = c != NONE ? c : rb;
+    if ((m = street_path(down, a, T, 200)) > 1) { ADD(T, m - 1, -1, -1) }        /* a back down to there */
+    else { if (n >= max) return 0; P[0] = tree.n[a].x; P[1] = PLATFORM_H; P[2] = tree.n[a].z; n = 1; }
+    if (c == NONE) {
+        if ((m = road_to_hub(ra, T, 200)) > 1) { ADD(T, 1, m, 1) }
+        if ((m = road_to_hub(rb, T, 200)) > 1) { ADD(T, m - 2, -1, -1) }
+    }
+    if ((m = street_path(up, b, T, 200)) > 1) { ADD(T, 1, m, 1) }
+    #undef ADD
     return n;
 }
 
@@ -2393,7 +2457,8 @@ static void draw_transfer(Mat4 vp, int w, int h)
 {
     static uint32_t since, last_tick;
     static double clock, t_end;                /* seconds, standing still while paused */
-    static float A[3], B[3], H, D;
+    static float A[3], B[3], D, M[3 * 400], LM;   /* M: the way by road, LM long */
+    static int nm;
     static uint32_t bnode = NONE, rk[32], rg[32], lit_g = NONE;   /* rk/rg: where each block heads on to */
     static char at_path[PATH_MAX];             /* the folder being filled, however deep */
     static float lit;                          /* how far along its street is lit */
@@ -2432,16 +2497,18 @@ static void draw_transfer(Mat4 vp, int w, int h)
             A[0] = na->x; A[1] = PLATFORM_H; A[2] = na->z;
             B[0] = nb->x; B[1] = PLATFORM_H; B[2] = nb->z;
             D = hypotf(B[0] - A[0], B[2] - A[2]);
-            if (D < 1) {                       /* into the same place: a little hop across it */
+            nm = a != b ? road_path(a, b, M, 400) : 0;
+            if (nm < 2) {                      /* into the same place: a little hop across it */
                 float r = na->w / 3 > 2 ? na->w / 3 : 2;
-                A[0] -= r; B[0] += r; D = 2 * r;
+                memcpy(M, A, sizeof A); memcpy(M + 3, B, sizeof B);
+                M[0] -= r; M[3] += r; D = 2 * r; nm = 2;
             }
-            H = D * 0.38f + 3;
+            LM = poly_len(M, nm);
             bnode = b;
         }
         if (xs.at[0]) snprintf(at_path, sizeof at_path, "%s", xs.at);
     }
-    if (D <= 0) return;
+    if (nm < 2 || LM <= 0) return;
     if (!arc_paused) clock += dt;
     arc_live = 1;
 
@@ -2449,7 +2516,7 @@ static void draw_transfer(Mat4 vp, int w, int h)
     if (head > 1) head = 1;
 
     /* the street on from the landing to the folder being filled now */
-    float vs = D / ARC_TRAVEL > 6 ? D / ARC_TRAVEL : 6;   /* street speed: about the arc's */
+    float vs = LM / ARC_TRAVEL > 6 ? LM / ARC_TRAVEL : 6;   /* street speed: about the road's */
     static float route[3 * 200], way[3 * 200];
     uint32_t gnow = at_path[0] ? shown_folder(at_path) : NONE;
     int nnow = street_path(bnode, gnow, route, 200);
@@ -2467,22 +2534,23 @@ static void draw_transfer(Mat4 vp, int w, int h)
                : xs.files_total ? (float)xs.files_done / xs.files_total : 0;
     if (frac > 1) frac = 1;
     arc_pct = (int)(frac * 100);
-    arc_point(A, B, H, 0.5f, arc_top);
+    poly_at(M, nm, LM / 2, arc_top);
+    arc_top[1] += 1.5f;
     arc_top_shown = head >= 0.5f && tail <= 0.5f;
 
-    /* the arc as far as it's drawn; pink as far as the copy has got */
-    static float seg[256 * 6];
+    /* the road lit as far as the first block has got; pink as far as the copy has */
+    static float seg[512 * 6];
     const float CYAN[3] = {0.31f, 0.89f, 1.0f}, PINKF[3] = {1.0f, 0.31f, 0.85f};
-    int n = arc_piece(A, B, H, tail, head, seg);
+    int n = poly_piece(M, nm, tail * LM, head * LM, seg);
     render_glow(vp, w, h, seg, n, CYAN, 0.35f, 6);
     render_glow(vp, w, h, seg, n, CYAN, 0.8f, 1.5f);
-    n = arc_piece(A, B, H, tail, frac < head ? frac : head, seg);
+    n = poly_piece(M, nm, tail * LM, (frac < head ? frac : head) * LM, seg);
     render_glow(vp, w, h, seg, n, PINKF, 0.35f, 10);
     render_glow(vp, w, h, seg, n, PINKF, 1.0f, 2.5f);
 
     /* the blocks: one sets off every ARC_GAP while it's under way, and one more at the end */
     float sz = (D * 0.03f + 0.7f) / 2;      /* half what it was: the user's choice */
-    if (sz > 6) sz = 6;
+    if (sz > 2) sz = 2;                     /* on the roads, not up in the sky */
     static float edges[16 * 12 * 6];
     int ne = 0;
     double stop_at = arc_phase == 2 ? t_end : clock;
@@ -2507,8 +2575,8 @@ static void draw_transfer(Mat4 vp, int w, int h)
         float P[3];
         if (u < 1) {
             float life = np < 2 && u > 0.92f ? (1 - u) / 0.08f : 1;   /* landing: shrinks into the folder */
-            arc_point(A, B, H, u, P);
-            wire_cube(P, sz / 2 * life, u * 3.3f + k * 1.1f, (0.5f - u) * 1.2f, edges, &ne);
+            poly_at(M, nm, u * LM, P);
+            wire_cube(P, sz / 2 * life, u * 3.3f + k * 1.1f, -0.6f, edges, &ne);
         } else if (np > 1) {                   /* on along the streets */
             float L = poly_len(R, np), v = L / vs > STREET_MAX ? L / STREET_MAX : vs;
             float s = (float)(age - ARC_TRAVEL) * v;
@@ -3258,6 +3326,7 @@ int main(int argc, char **argv)
             cam.tx = cam_from.tx + (cam_to.tx - cam_from.tx) * e;
             cam.tz = cam_from.tz + (cam_to.tz - cam_from.tz) * e;
             cam.dist = cam_from.dist * powf(cam_to.dist / cam_from.dist, e);
+            cam.yaw = cam_from.yaw + (cam_to.yaw - cam_from.yaw) * e;
             dirty = 1; need_pick = 1;
         }
         prev = t;
@@ -3291,6 +3360,7 @@ int main(int argc, char **argv)
             } else
                 hover = mouse_in && !over_bar && !menu_open ? render_pick(vp, view_w(), win_h, mouse_x, mouse_y) : NONE;
             drv_hover = NONE;
+            if (hover == HUB_ID) hover = NONE;
             if (hover != NONE && hover >= DRV_IDS && hover < SEARCH_BASE) { drv_hover = hover; hover = NONE; }
             if (hover == SEARCH_BASE || (hover != NONE && hover >= tree.count)) hover = NONE;
             need_pick = 0;

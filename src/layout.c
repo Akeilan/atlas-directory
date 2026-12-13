@@ -497,13 +497,13 @@ static int cmp_hop(const void *a, const void *b)
     return x < y ? -1 : x > y;
 }
 
-static void bridge_crossings(Scene *s)
+static void bridge_crossings(Scene *s, uint32_t from)   /* the lines from this one on */
 {
-    uint32_t n = s->nlines / 2, nacross = 0;
-    if (n < 2) return;
+    uint32_t n = s->nlines / 2, nacross = 0, k0 = from / 2;
+    if (n - k0 < 2) return;
     const float E = 0.01f;
     uint32_t *across = malloc(n * sizeof *across);
-    for (uint32_t k = 0; k < n; k++) {
+    for (uint32_t k = k0; k < n; k++) {
         Vec3 a = s->lines[2 * k], b = s->lines[2 * k + 1];
         if (fabsf(a.z - b.z) < E && fabsf(a.x - b.x) > E) across[nacross++] = k;
     }
@@ -514,7 +514,8 @@ static void bridge_crossings(Scene *s)
 #define PUT(P, Q) do { if (nout + 2 > cap) { cap = cap ? cap * 2 : s->nlines + 256; out = realloc(out, cap * sizeof *out); } \
                        out[nout++] = (P); out[nout++] = (Q); } while (0)
     int total = 0;
-    for (uint32_t k = 0; k < n; k++) {
+    for (uint32_t k = 0; k < k0; k++) PUT(s->lines[2 * k], s->lines[2 * k + 1]);
+    for (uint32_t k = k0; k < n; k++) {
         Vec3 a = s->lines[2 * k], b = s->lines[2 * k + 1];
         int back = fabsf(a.x - b.x) < E && fabsf(a.z - b.z) > E;
         uint32_t nh = 0;
@@ -555,54 +556,185 @@ static void bridge_crossings(Scene *s)
     s->lines = out; s->nlines = nout; s->cap_lines = cap;
 }
 
+/* the plus: which way each arm faces out, its right, and the camera's turn to look along it */
+static const float ARM_F[4][2] = {{0, -1}, {1, 0}, {0, 1}, {-1, 0}};
+static const float ARM_R[4][2] = {{1, 0}, {0, 1}, {-1, 0}, {0, -1}};
+static const float ARM_YAW[4] = {0, -1.5707963f, 3.14159265f, 1.5707963f};
+#define HUB_R   9.0f      /* the least room between the computer and an arm */
+#define ARM_GAP 6.0f      /* between an arm and the side of its neighbour */
+
+static int arm_of(int k)    /* the start folder's drive ahead; then right, left, behind, round again */
+{
+    static const int o[3] = {1, 3, 2};
+    return k == 0 ? 0 : o[(k - 1) % 3];
+}
+
+/* turn an arm's things from its own frame into the world */
+static void turn_arm(Tree *t, Scene *s, Mark m, Mark e, int a, int show_hidden)
+{
+    int odd = a & 1;
+    float wx, wz;
+    for (uint32_t k = m.boxes; k < e.boxes; k++) {
+        Box *b = &s->boxes[k];
+        arm_world(s, a, b->x, b->z, &wx, &wz); b->x = wx; b->z = wz;
+        if (odd) { float w = b->w; b->w = b->d; b->d = w; }
+    }
+    for (uint32_t k = m.lines; k < e.lines; k++) {
+        arm_world(s, a, s->lines[k].x, s->lines[k].z, &wx, &wz); s->lines[k].x = wx; s->lines[k].z = wz;
+    }
+    for (uint32_t k = m.groups; k < e.groups; k++) {
+        arm_world(s, a, s->groups[k].x, s->groups[k].z, &wx, &wz); s->groups[k].x = wx; s->groups[k].z = wz;
+    }
+    for (uint32_t k = m.dirs; k < e.dirs; k++) {
+        uint32_t d = s->dirs[k];
+        for (uint32_t c = d; c != NONE; c = c == d ? t->n[d].first : t->n[c].next) {
+            Node *n = &t->n[c];
+            if (c != d && (n->kind == K_DIR || !shown(n, show_hidden))) continue;
+            arm_world(s, a, n->x, n->z, &wx, &wz); n->x = wx; n->z = wz;
+            if (odd) { float w = n->w; n->w = n->d; n->d = w; }
+            n->arm = (uint8_t)a;
+        }
+    }
+}
+
+/* the computer the drives belong to, at the hub, facing the way you came in */
+static void add_computer(Scene *s, float x, float z)
+{
+    const uint8_t cyan[3] = {79, 227, 255}, pink[3] = {255, 79, 216}, blue[3] = {90, 110, 230};
+    add_box(s, x, 0, z, 9.0f, 0.3f, 7.0f, blue, 128, HUB_ID);                        /* the desk */
+    add_box(s, x + 3.0f, 0.3f, z - 0.6f, 1.6f, 3.6f, 3.4f, cyan, 255, HUB_ID);      /* the tower */
+    add_box(s, x - 0.9f, 0.3f, z - 1.2f, 0.5f, 1.3f, 0.5f, cyan, 255, HUB_ID);      /* the stand */
+    add_box(s, x - 0.9f, 1.6f, z - 1.2f, 4.6f, 2.9f, 0.35f, pink, 255, HUB_ID);     /* the screen */
+    add_box(s, x - 0.9f, 0.3f, z + 1.5f, 3.8f, 0.18f, 1.1f, cyan, 255, HUB_ID);     /* the keyboard */
+}
+
 void layout_build(Tree *t, Scene *s, int show_hidden, Island *isl, int nisl)
 {
     s->nboxes = s->nlines = s->ndirs = s->ngroups = 0;
     s->minx = s->minz = 1e30f;
     s->maxx = s->maxz = -1e30f;
+    for (int a = 0; a < 4; a++) {                       /* each arm in its own frame, until turned */
+        Arm *m = &s->arm[a];
+        memset(m, 0, sizeof *m);
+        m->fx = 0; m->fz = -1; m->rx = 1; m->rz = 0;
+    }
+    s->hubx = s->hubz = 0;
     if (!t->count) return;
-    place_tree(t, s, 0, 0, show_hidden);
-    float lo, right;
-    extent(s, (Mark){0, 0, 0, 0}, &lo, &right);
-    if (nisl > 0) {                                     /* the start folder's own island */
-        Island *is = &isl[0];
-        is->base_x[0] = 0; is->base_w[0] = t->n[0].w; is->base_d[0] = t->n[0].d;
-        dress_island(s, is, 0);
-        if (is->x1 > right) right = is->x1;
-    }
-    /* the other drives, left to right; nothing ever moves left, so opening a
-     * folder never sends the islands beside it back and forth */
-    for (int k = 1; k < nisl; k++) {
-        Island *is = &isl[k];
-        float cursor = right + ISLAND_GAP;
-        Mark all = mark_of(s);
-        for (int p = 0; p < is->nparts; p++) {
-            uint32_t r = is->root[p];
-            float x, w, d, l, h;
-            if (r != NONE && r < t->count && t->n[r].island) {
-                Mark m = mark_of(s);
-                place_tree(t, s, r, 0, show_hidden);
-                extent(s, m, &l, &h);
-                x = cursor - l;                               /* its left edge at the cursor */
-                if (is->part_x[p] > x) x = is->part_x[p];
-                shift(t, s, m, x, show_hidden);
-                w = t->n[r].w; d = t->n[r].d;
-                cursor = x + h + PART_GAP;
-            } else {
-                w = d = BASE_W;
-                x = cursor + w / 2;
-                if (is->part_x[p] > x) x = is->part_x[p];
-                const uint8_t dim[3] = {150, 160, 220};
-                add_box(s, x, 0, 0, w, PLATFORM_H, d, dim, 252, DRV_ID(k, p, DW_BASE));
-                cursor = x + w / 2 + PART_GAP;
+    Mark beg[4], end[4];
+    for (int a = 0; a < 4; a++) {
+        beg[a] = mark_of(s);
+        float lo, right = -1e30f;
+        int any = 0, first = -1;
+        if (a == 0) {                                   /* the start folder, its drive's island round it */
+            place_tree(t, s, 0, 0, show_hidden);
+            extent(s, beg[a], &lo, &right);
+            if (nisl > 0) {
+                Island *is = &isl[0];
+                is->base_x[0] = 0; is->base_w[0] = t->n[0].w; is->base_d[0] = t->n[0].d;
+                dress_island(s, is, 0);
+                if (is->x1 > right) right = is->x1;
+                first = 0;
             }
-            is->part_x[p] = x;
-            is->base_x[p] = x; is->base_w[p] = w; is->base_d[p] = d;
+            any = 1;
         }
-        dress_island(s, is, k);
-        extent(s, all, &lo, &right);
+        /* this arm's drives, left to right; nothing ever moves left, so opening a
+         * folder never sends the ones beside it back and forth */
+        for (int k = 1; k < nisl; k++) {
+            if (arm_of(k) != a) continue;
+            Island *is = &isl[k];
+            float cursor = any ? right + ISLAND_GAP : 0;
+            for (int p = 0; p < is->nparts; p++) {
+                uint32_t r = is->root[p];
+                float x, w, d, l, h;
+                if (r != NONE && r < t->count && t->n[r].island) {
+                    Mark m = mark_of(s);
+                    place_tree(t, s, r, 0, show_hidden);
+                    extent(s, m, &l, &h);
+                    x = cursor - l;                               /* its left edge at the cursor */
+                    if (is->part_x[p] > x) x = is->part_x[p];
+                    shift(t, s, m, x, show_hidden);
+                    w = t->n[r].w; d = t->n[r].d;
+                    cursor = x + h + PART_GAP;
+                } else {
+                    w = d = BASE_W;
+                    x = cursor + w / 2;
+                    if (is->part_x[p] > x) x = is->part_x[p];
+                    const uint8_t dim[3] = {150, 160, 220};
+                    add_box(s, x, 0, 0, w, PLATFORM_H, d, dim, 252, DRV_ID(k, p, DW_BASE));
+                    cursor = x + w / 2 + PART_GAP;
+                }
+                is->part_x[p] = x;
+                is->base_x[p] = x; is->base_w[p] = w; is->base_d[p] = d;
+            }
+            dress_island(s, is, k);
+            extent(s, beg[a], &lo, &right);
+            if (first < 0) first = k;
+            any = 1;
+        }
+        end[a] = mark_of(s);
+        if (!any || (a > 0 && first < 0)) continue;
+        if (a > 0) {                                    /* its first drive square on to the hub */
+            float dx = -(isl[first].x0 + isl[first].x1) / 2;
+            shift(t, s, beg[a], dx, show_hidden);
+            for (int k = 1; k < nisl; k++)
+                if (arm_of(k) == a) {
+                    Island *is = &isl[k];
+                    is->x0 += dx; is->x1 += dx;
+                    for (int p = 0; p < is->nparts; p++) is->base_x[p] += dx;
+                }
+        }
+        /* the road across the front of its drives, and a spur up to each base */
+        float cz = 0, xa = 0, xb = 0;
+        for (int k = 0; k < nisl; k++) {
+            if (arm_of(k) != a) continue;
+            if (isl[k].z1 + 1.0f > cz) cz = isl[k].z1 + 1.0f;
+        }
+        if (cz == 0) cz = t->n[0].d / 2 + 2;            /* no drives known: just in front of the start folder */
+        for (int k = 0; k < nisl; k++) {
+            if (arm_of(k) != a) continue;
+            Island *is = &isl[k];
+            is->arm = a; is->road_z = cz;
+            for (int p = 0; p < is->nparts; p++) {
+                float x = is->base_x[p];
+                add_line(s, x, is->base_d[p] / 2, x, cz);
+                if (x < xa) xa = x;
+                if (x > xb) xb = x;
+            }
+        }
+        if (nisl == 0) add_line(s, 0, t->n[0].d / 2, 0, cz);
+        if (xb > xa) add_line(s, xa, cz, xb, cz);
+        bridge_crossings(s, beg[a].lines);
+        end[a] = mark_of(s);
+        Arm *m = &s->arm[a];
+        m->used = 1;
+        extent(s, beg[a], &m->lo, &m->hi);
+        m->front = cz;
     }
-    bridge_crossings(s);
+    /* how far out each arm stands: clear of the sides of the ones either side */
+    for (int a = 0; a < 4; a++) {
+        Arm *m = &s->arm[a];
+        if (!m->used) continue;
+        const Arm *rn = &s->arm[(a + 1) % 4], *ln = &s->arm[(a + 3) % 4];
+        m->D = HUB_R;
+        if (ln->used && ln->hi + ARM_GAP > m->D) m->D = ln->hi + ARM_GAP;    /* its right side reaches over here */
+        if (rn->used && -rn->lo + ARM_GAP > m->D) m->D = -rn->lo + ARM_GAP;
+    }
+    /* the start folder stays where it is; the hub in front of it, the rest round that */
+    s->hubx = 0; s->hubz = s->arm[0].front + s->arm[0].D;
+    for (int a = 0; a < 4; a++) {
+        Arm *m = &s->arm[a];
+        m->fx = ARM_F[a][0]; m->fz = ARM_F[a][1]; m->rx = ARM_R[a][0]; m->rz = ARM_R[a][1]; m->yaw = ARM_YAW[a];
+        m->ox = s->hubx + (m->D + m->front) * m->fx;
+        m->oz = s->hubz + (m->D + m->front) * m->fz;
+    }
+    for (int a = 0; a < 4; a++) {
+        if (!s->arm[a].used) continue;
+        turn_arm(t, s, beg[a], end[a], a, show_hidden);
+        float wx, wz;                                   /* the road out from the hub */
+        arm_world(s, a, 0, s->arm[a].front, &wx, &wz);
+        add_line(s, s->hubx, s->hubz, wx, wz);
+    }
+    add_computer(s, s->hubx, s->hubz);
     /* everything there is, for "see everything" */
     s->minx = s->minz = 1e30f;
     s->maxx = s->maxz = -1e30f;
@@ -636,8 +768,9 @@ void layout_search(Tree *t, Scene *s, const uint32_t *ids, uint32_t n, Spot *spo
     }
     Node *root = &t->n[0];
     base->w = maxw + 3; base->d = z + rowd + 3; base->h = PLATFORM_H;
-    base->x = root->x;
-    base->z = root->z + root->d / 2 + 14 + base->d / 2;
+    (void)root;                                      /* beside the start folder's arm, on the left, level with its road */
+    base->x = s->arm[0].lo - 6 - base->w / 2;
+    base->z = s->arm[0].front - base->d / 2;
     const uint8_t pink[3] = {255, 79, 216};
     add_box(s, base->x, 0, base->z, base->w, PLATFORM_H, base->d, pink, 128, SEARCH_BASE);
 
