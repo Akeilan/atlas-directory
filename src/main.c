@@ -948,12 +948,17 @@ static void reveal_place(void)
 
 /* the flags on pinned folders: a pole from the middle of the platform and a red
  * flag off it, facing you, the same size on screen near or far */
+static int pins_shown;                         /* flags on screen: they wave, so keep drawing */
+
 static void draw_pins(Mat4 vp, int w, int h)
 {
+    pins_shown = 0;
     enum { FILL = 20, CUTS = 4, MAXP = 512 };
     static float poles[6 * MAXP], cloth[6 * MAXP * (FILL + 1) * CUTS];
     int np = 0, nc = 0;
     float rx = cosf(cam.yaw), rz = -sinf(cam.yaw);   /* the screen's right, on the ground */
+    float bx = -sinf(cam.yaw), bz = -cosf(cam.yaw);   /* and into the screen */
+    float tm = (float)(SDL_GetTicks() % 1000000) / 1000.0f;
     float H = cam.dist * 0.13f;
     if (H < 2.0f) H = 2.0f;
     float fw = H * 0.6f, fh = H * 0.38f;
@@ -969,13 +974,18 @@ static void draw_pins(Mat4 vp, int w, int h)
             float reach = 1 - fabsf(2 * v - 1);  /* full at the middle, nothing at top and bottom: half a rectangle */
             for (int c = 0; c < CUTS; c++) {
                 float u0 = reach * c / CUTS, u1 = reach * (c + 1) / CUTS;
-                float s0 = sinf(u0 * 5.0f) * fh * 0.12f * u0, s1 = sinf(u1 * 5.0f) * fh * 0.12f * u1;
+                /* a gentle wave running out along it, more the further from the pole */
+                float s0 = sinf(u0 * 5.0f - tm * 2.6f + k) * fh * 0.12f * u0;
+                float s1 = sinf(u1 * 5.0f - tm * 2.6f + k) * fh * 0.12f * u1;
+                float d0 = sinf(u0 * 4.0f - tm * 1.9f + k) * fw * 0.10f * u0;
+                float d1 = sinf(u1 * 4.0f - tm * 1.9f + k) * fw * 0.10f * u1;
                 q = cloth + 6 * nc++;
-                q[0] = x + rx * fw * u0; q[1] = yy + s0; q[2] = z + rz * fw * u0;
-                q[3] = x + rx * fw * u1; q[4] = yy + s1; q[5] = z + rz * fw * u1;
+                q[0] = x + rx * fw * u0 + bx * d0; q[1] = yy + s0; q[2] = z + rz * fw * u0 + bz * d0;
+                q[3] = x + rx * fw * u1 + bx * d1; q[4] = yy + s1; q[5] = z + rz * fw * u1 + bz * d1;
             }
         }
     }
+    pins_shown = np;
     if (!np) return;
     const float RED[3] = {1.0f, 0.12f, 0.14f}, POLE[3] = {0.95f, 0.85f, 0.9f};
     render_glow(vp, w, h, poles, np, POLE, 0.9f, 2.2f);
@@ -3262,7 +3272,7 @@ int main(int argc, char **argv)
             static double dl_look;
             if (!save_mode && t - dl_look > 0.5) { dl_look = t; if (dl_live || dl_scan(dls, 16)) dirty = 1; }
         }
-        if (arc_live || dl_live || sel_rays_shown) dirty = 1;   /* moving light */                  /* the transfer's blocks are flying */
+        if (arc_live || dl_live || sel_rays_shown || pins_shown) dirty = 1;   /* things moving: keep drawing */
         if (!dirty) continue;
 
         float eye[3];
