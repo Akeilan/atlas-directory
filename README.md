@@ -73,12 +73,16 @@ Islands appear and disappear by themselves as drives come and go, and only ever
 move to the right, so opening folders never sends them back and forth.
 
 **Copying and moving:** copies, and moves to another drive, run in the
-background with a box at the top showing how far along it is, the speed and the
-time left, and a Stop button (Stop leaves nothing half-copied behind). A move to
-another drive copies each thing, then removes the original once its copy is
-whole. When a name is already taken, the box asks: Replace (the old one goes to
-the Trash, so Ctrl+Z brings it back), Merge for two folders, Skip, or Keep both,
-with "Same for the rest" for the remaining clashes.
+background. One that takes a while is drawn as an arc from the folder it comes
+from to the folder it goes to: the first wire-frame block draws the arc as it
+flies, more follow it, and the last one wipes the arc away behind it when it's
+done ("Transfer complete"). How far along it is sits on the top of the arc;
+right-click that for Pause / Continue and Cancel (Cancel leaves nothing
+half-copied behind). A move to another drive copies each thing, then removes the
+original once its copy is whole. When a name is already taken, a box at the top
+asks: Replace (the old one goes to the Trash, so Ctrl+Z brings it back), Merge
+for two folders, Skip, or Keep both, with "Same for the rest" for the remaining
+clashes.
 
 **The Trash:** a button in the top bar, with how many things are in it. Click
 it and the list on the right shows everything in the Trash (yours, and each

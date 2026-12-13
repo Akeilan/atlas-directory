@@ -11,12 +11,13 @@ enum { X_COPY, X_MOVE, X_PURGE };
 enum { ANS_NONE, ANS_REPLACE, ANS_SKIP, ANS_BOTH, ANS_CANCEL };   /* REPLACE on two folders: merge */
 
 typedef struct {
-    int      busy, kind, measuring, queued;
+    int      busy, kind, measuring, queued, paused;
     uint64_t bytes_done, bytes_total;
     uint32_t files_done, files_total;
     double   rate;                      /* bytes a second, lately */
     char     now[NAME_MAX + 1];         /* what it's on */
     char     into[PATH_MAX];            /* the folder it's going to */
+    char     from[PATH_MAX];            /* and the one it's coming from */
     /* a question: this name is taken in ask_dir */
     int      asking, ask_folders;       /* ask_folders: both are folders (merge, not replace) */
     char     ask_name[NAME_MAX + 1], ask_dir[PATH_MAX];
@@ -40,6 +41,7 @@ void xfer_start(int kind, char *const *src, int n, char *const *dst, int ndst, c
 void xfer_state(XferState *out);
 void xfer_answer(int ans, int for_all);
 void xfer_cancel(void);
+void xfer_pause(int on);               /* 1: hold where it is; 0: go on */
 int  xfer_busy(void);
 XferDone *xfer_take(void);              /* a finished job, or NULL */
 void xfer_free(XferDone *d);

@@ -311,6 +311,8 @@ uint32_t ops_new_folder(uint32_t parent)
 
 /* ---- background jobs finishing -------------------------------------------------- */
 
+int ops_hush, ops_hushed;               /* hush: a clean finish says nothing (the picture shows it); counted */
+
 int ops_poll(void)
 {
     int changed = 0;
@@ -333,6 +335,7 @@ int ops_poll(void)
         else if (!d->n && d->failed) sayf("Couldn't do that: %s", d->err);
         else if (!d->n && d->skipped) sayf("Nothing done: %d left as they were", d->skipped);
         else if (d->kind == X_PURGE) sayf("Deleted %s for good%s", what, extra);
+        else if (d->n && ops_hush && !d->skipped && !d->failed) ops_hushed++;
         else if (d->n) sayf("%s %s%s%s%s%s", verb, what, in[0] ? " into " : "", in, extra, keep ? "   Ctrl+Z: undo" : "");
         if (keep) { Op *o = push_op(U_XFER, 0); o->x = d; }
         else xfer_free(d);

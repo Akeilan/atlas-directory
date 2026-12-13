@@ -128,11 +128,18 @@ static uint32_t panel_hover = NONE;          /* row under the pointer: a node, o
 
 /* right-click menu */
 enum { A_OPEN, A_GOTO, A_NEMO, A_CUT, A_COPY, A_PASTE, A_RENAME, A_TRASH, A_NEWDIR, A_PATH, A_SELALL, A_RESTORE, A_PURGE, A_EMPTY,
-       A_OPENWITH, A_OWUSUAL, A_NOTHING, A_APP = 100 };
+       A_OPENWITH, A_OWUSUAL, A_NOTHING, A_PAUSE, A_CANCEL, A_APP = 100 };
 typedef struct { int act; char label[96]; } Item;
 #define MENU_MAX 24
 static Item menu_items[MENU_MAX];
 /* "Open with…": the menu turns into the list of programs; typing finds others */
+/* a copy or move under way, drawn as an arc */
+static int arc_live;                          /* moving: keep the frames coming */
+static int arc_phase;                         /* 0 none, 1 under way, 2 the last block is on its way */
+static int arc_cancelled;                     /* stopped from its menu: just take it away */
+static float arc_top[3];                      /* the top of the arc, for the percentage */
+static int arc_pct = -1, arc_paused, arc_top_shown;
+static int menu_xfer = 0;                     /* the menu is the transfer's: pause, cancel */
 static int ow_mode = 0, ow_make_usual = 0, ow_n = 0;
 static char ow_query[64];
 static char **ow_paths;
@@ -1135,7 +1142,7 @@ static void open_menu(uint32_t target, int x, int y)
         if (n == 1) add_item(A_PATH, "Copy its path");
         if (n == 1) add_item(A_NEMO, dir ? "Open in Nemo" : "Show in Nemo");
     }
-    menu_open = 1; ow_mode = 0;
+    menu_open = 1; ow_mode = 0; menu_xfer = 0;
 }
 
 /* the menu as a list of programs */
@@ -1228,6 +1235,8 @@ static void menu_do(int k)
     case A_RESTORE: do_restore(t); break;
     case A_PURGE:  ask_purge(t); break;
     case A_EMPTY:  ask_empty(); break;
+    case A_PAUSE:  { XferState xs; xfer_state(&xs); xfer_pause(!xs.paused); } break;
+    case A_CANCEL: arc_cancelled = 1; xfer_cancel(); break;
     case A_PATH:   if (!tree_path(&tree, t, path, sizeof path)) { SDL_SetClipboardText(path); say("Path copied"); } break;
     }
 }
@@ -1245,7 +1254,8 @@ static void draw_menu(void)
     char name[80];
     int n = 0;
     if (menu_target != NONE) targets_for(menu_target, &n);
-    if (ow_mode && ow_query[0]) snprintf(name, sizeof name, "Find a program: %s_", ow_query);
+    if (menu_xfer) { XferState xs; xfer_state(&xs); snprintf(name, sizeof name, "%s %d%%", xs.kind == X_MOVE ? "Moving" : "Copying", arc_pct); }
+    else if (ow_mode && ow_query[0]) snprintf(name, sizeof name, "Find a program: %s_", ow_query);
     else if (ow_mode) snprintf(name, sizeof name, "Open %s with  (type to find another)", ow_n > 1 ? "them" : short_name(menu_target));
     else if (menu_target == NONE) snprintf(name, sizeof name, "%s", short_name(here()));
     else if (n > 1) snprintf(name, sizeof name, "%d selected", n);
@@ -1977,6 +1987,7 @@ static void draw_box(void)
     memset(&xs, 0, sizeof xs);
     if (ops_copying()) xfer_state(&xs);
     if (!confirm && !xs.busy && !xs.asking) return;
+    if (!confirm && !xs.asking && arc_phase) return;     /* the arc shows it */
     int question = confirm || xs.asking;
     float bw = 760, bx = (view_w() - bw) / 2, by = editing ? 100 : 45, bh = question ? 104 : 70;
     if (bx < 8) bx = 8;
@@ -2086,6 +2097,190 @@ static void carry_check(void)
     lx = gx; ly = gy;
     if (cur_yes) SDL_SetCursor(!ext_drag ? SDL_GetDefaultCursor() : xshare_drag_ok() ? cur_yes : cur_no);
 }
+
+/* ---- a copy or move under way: an arc from where it comes from to where it goes,
+ * wire-frame blocks flying along it, and how far along it is at the top ---------- */
+
+static float pct_x0, pct_y0, pct_x1 = -1, pct_y1;   /* where the percentage is, for right-clicks */
+
+#define ARC_TRAVEL 2.4f                       /* seconds for a block to fly the arc */
+#define ARC_GAP    (ARC_TRAVEL / 6)           /* one sets off this often */
+
+/* the folder as it stands on screen: itself, or the closed (or shown) folder it's inside */
+static uint32_t shown_folder(const char *path)
+{
+    char p[PATH_MAX];
+    snprintf(p, sizeof p, "%s", path);
+    uint32_t i = NONE;
+    while (p[0] && (i = tree_find(&tree, p)) == NONE) {   /* not read in: the nearest folder above it that is */
+        char *sl = strrchr(p, '/');
+        if (!sl) break;
+        if (sl == p) { p[1] = 0; i = tree_find(&tree, p); break; }
+        *sl = 0;
+    }
+    if (i == NONE) return NONE;
+    uint32_t best = i;
+    for (uint32_t a = i; a != NONE; a = tree.n[a].parent) {
+        const Node *n = &tree.n[a];
+        if (a != i && n->collapsed) best = a;
+        if (!show_hidden && n->hidden && n->parent != NONE) best = n->parent;
+    }
+    return best;
+}
+
+static void arc_point(const float A[3], const float B[3], float H, float u, float out[3])
+{
+    for (int c = 0; c < 3; c++) out[c] = A[c] + (B[c] - A[c]) * u;
+    out[1] += H * 4 * u * (1 - u);
+}
+
+/* the arc between u0 and u1, as segments */
+static int arc_piece(const float A[3], const float B[3], float H, float u0, float u1, float *seg)
+{
+    enum { SEGS = 64 };
+    int n = 0;
+    for (int k = 0; k < SEGS; k++) {
+        float a = (float)k / SEGS, b = (float)(k + 1) / SEGS;
+        if (b <= u0 || a >= u1) continue;
+        arc_point(A, B, H, a < u0 ? u0 : a, seg + n * 6);
+        arc_point(A, B, H, b > u1 ? u1 : b, seg + n * 6 + 3);
+        n++;
+    }
+    return n;
+}
+
+static void wire_cube(const float P[3], float half, float ang, float tilt, float *edges, int *ne)
+{
+    static const int E[12][2] = {{0,1},{1,3},{3,2},{2,0},{4,5},{5,7},{7,6},{6,4},{0,4},{1,5},{2,6},{3,7}};
+    float ca = cosf(ang), sa = sinf(ang), ct = cosf(tilt), st = sinf(tilt), v[8][3];
+    for (int q = 0; q < 8; q++) {
+        float x = q & 1 ? half : -half, y = q & 2 ? half : -half, z = q & 4 ? half : -half;
+        float y2 = y * ct - z * st, z2 = y * st + z * ct;             /* tipping forward over the top */
+        v[q][0] = P[0] + x * ca - z2 * sa;
+        v[q][1] = P[1] + y2;
+        v[q][2] = P[2] + x * sa + z2 * ca;
+    }
+    for (int e = 0; e < 12; e++, (*ne)++) {
+        memcpy(edges + *ne * 6, v[E[e][0]], 3 * sizeof(float));
+        memcpy(edges + *ne * 6 + 3, v[E[e][1]], 3 * sizeof(float));
+    }
+}
+
+/* a copy or move under way: the first block draws an arc from where it comes from
+ * to where it goes, more follow it, and the last one wipes the arc away behind it */
+static void draw_transfer(Mat4 vp, int w, int h)
+{
+    static uint32_t since, last_tick;
+    static double clock, t_end;                /* seconds, standing still while paused */
+    static float A[3], B[3], H, D;
+    uint32_t t = SDL_GetTicks();
+    double dt = last_tick ? (t - last_tick) / 1000.0 : 0;
+    if (dt > 0.25) dt = 0.25;                 /* a stall: don't jump */
+    last_tick = t;
+    arc_live = 0; arc_pct = -1; arc_top_shown = 0; pct_x1 = -1;
+
+    XferState xs;
+    memset(&xs, 0, sizeof xs);
+    if (ops_copying()) xfer_state(&xs);
+    int busy = xs.busy && xs.kind != X_PURGE;
+    arc_paused = busy && xs.paused;
+
+    if (busy && arc_phase != 1) {              /* under way: worth a picture once it lasts */
+        if (!since) since = t;
+        if (t - since >= 250) { arc_phase = 1; clock = 0; arc_cancelled = 0; }
+        else { arc_live = 1; return; }
+    }
+    if (!busy) since = 0;
+    if (arc_phase == 1 && !busy) {             /* done: the last block sets off */
+        arc_phase = 2; t_end = clock;
+        if (arc_cancelled) arc_phase = 0;
+    }
+    ops_hush = arc_phase != 0;
+    if (!arc_phase) return;
+    if (busy && xs.from[0] && xs.into[0]) {    /* where from, where to (kept for the last block) */
+        uint32_t a = shown_folder(xs.from), b = shown_folder(xs.into);
+        if (a != NONE && b != NONE) {
+            const Node *na = &tree.n[a], *nb = &tree.n[b];
+            A[0] = na->x; A[1] = PLATFORM_H; A[2] = na->z;
+            B[0] = nb->x; B[1] = PLATFORM_H; B[2] = nb->z;
+            D = hypotf(B[0] - A[0], B[2] - A[2]);
+            if (D < 1) {                       /* into the same place: a little hop across it */
+                float r = na->w / 3 > 2 ? na->w / 3 : 2;
+                A[0] -= r; B[0] += r; D = 2 * r;
+            }
+            H = D * 0.38f + 3;
+        }
+    }
+    if (D <= 0) return;
+    if (!arc_paused) clock += dt;
+    arc_live = 1;
+
+    float head = (float)(clock / ARC_TRAVEL), tail = arc_phase == 2 ? (float)((clock - t_end) / ARC_TRAVEL) : 0;
+    if (head > 1) head = 1;
+    if (tail >= 1) {                           /* the last block has landed */
+        arc_phase = 0; arc_live = 0; ops_hush = 0;
+        if (ops_hushed) say("Transfer complete");
+        ops_hushed = 0;
+        return;
+    }
+    float frac = arc_phase == 2 ? 1 : xs.measuring ? 0 : xs.bytes_total ? (float)xs.bytes_done / xs.bytes_total
+               : xs.files_total ? (float)xs.files_done / xs.files_total : 0;
+    if (frac > 1) frac = 1;
+    arc_pct = (int)(frac * 100);
+    arc_point(A, B, H, 0.5f, arc_top);
+    arc_top_shown = head >= 0.5f && tail <= 0.5f;
+
+    /* the arc as far as it's drawn; pink as far as the copy has got */
+    static float seg[64 * 6];
+    const float CYAN[3] = {0.31f, 0.89f, 1.0f}, PINKF[3] = {1.0f, 0.31f, 0.85f};
+    int n = arc_piece(A, B, H, tail, head, seg);
+    render_glow(vp, w, h, seg, n, CYAN, 0.35f, 6);
+    render_glow(vp, w, h, seg, n, CYAN, 0.8f, 1.5f);
+    n = arc_piece(A, B, H, tail, frac < head ? frac : head, seg);
+    render_glow(vp, w, h, seg, n, PINKF, 0.35f, 10);
+    render_glow(vp, w, h, seg, n, PINKF, 1.0f, 2.5f);
+
+    /* the blocks: one sets off every ARC_GAP while it's under way, and one more at the end */
+    float sz = D * 0.03f + 0.7f;
+    if (sz > 12) sz = 12;
+    static float edges[16 * 12 * 6];
+    int ne = 0;
+    double stop_at = arc_phase == 2 ? t_end : clock;
+    for (int k = 0; ; k++) {
+        double s0 = k * ARC_GAP;
+        int last = 0;
+        if (s0 > stop_at) {
+            if (arc_phase != 2) break;
+            s0 = t_end; last = 1;
+        }
+        float u = (float)((clock - s0) / ARC_TRAVEL);
+        if (u >= 0 && u < 1 && ne < 15 * 12) {
+            float life = u > 0.92f ? (1 - u) / 0.08f : 1;           /* landing: shrinks into the folder */
+            float P[3];
+            arc_point(A, B, H, u, P);
+            wire_cube(P, sz / 2 * life, u * 3.3f + k * 1.1f, (0.5f - u) * 1.2f, edges, &ne);
+        }
+        if (last) break;
+    }
+    render_glow(vp, w, h, edges, ne, CYAN, 0.3f, 7);
+    render_glow(vp, w, h, edges, ne, CYAN, 1.0f, 1.6f);
+}
+
+static void draw_transfer_pct(Mat4 vp)
+{
+    float sx, sy, depth;
+    if (!arc_top_shown || !project(vp, arc_top[0], arc_top[1], arc_top[2], view_w(), win_h, &sx, &sy, &depth)) return;
+    char l[32];
+    if (arc_paused) snprintf(l, sizeof l, "%d%%  paused", arc_pct); else snprintf(l, sizeof l, "%d%%", arc_pct);
+    float tw = text_width(22, l);
+    sy -= 14;                                 /* sitting on the top of the arc */
+    pct_x0 = sx - tw / 2 - 8; pct_y0 = sy - 22; pct_x1 = sx + tw / 2 + 8; pct_y1 = sy + 8;
+    text_rect(pct_x0, pct_y0, pct_x1 - pct_x0, 30, (const uint8_t[4]){11, 8, 32, 200});
+    text_rect(pct_x0, sy + 7, pct_x1 - pct_x0, 1, PINK);
+    text_draw(sx - tw / 2, sy, 22, l, arc_paused ? PINK : WHITE);
+}
+
+static int over_pct(int x, int y) { return pct_x1 > 0 && x >= pct_x0 && x < pct_x1 && y >= pct_y0 && y < pct_y1; }
 
 /* what's being carried, next to the pointer */
 static void draw_carry(void)
@@ -2233,7 +2428,7 @@ int main(int argc, char **argv)
     double prev = now();
     while (running) {
         SDL_Event ev;
-        int animating = anim_t < 1;
+        int animating = anim_t < 1 || arc_live;
         int busy = tree_changed || editing || ops_copying() || nchanged || want_previews;
         int have = animating || dirty ? SDL_PollEvent(&ev)
                  : SDL_WaitEventTimeout(&ev, carrying != NONE ? 20 : busy ? 100 : notice[0] ? 250 : 1000);
@@ -2330,8 +2525,15 @@ int main(int argc, char **argv)
                 }
                 if (!dragging && ev.button.button == SDL_BUTTON_RIGHT && !save_mode &&
                     (!in_list || row != UP_ROW)) {
-                    if (ctrl && hover != NONE) select_also(hover);       /* Ctrl+right-click: this one too */
-                    open_menu(hover, ev.button.x, ev.button.y);
+                    if (over_pct(ev.button.x, ev.button.y)) {            /* the transfer's percentage */
+                        open_menu(NONE, ev.button.x, ev.button.y);
+                        nmenu = 0; menu_xfer = 1;
+                        add_item(A_PAUSE, arc_paused ? "Continue" : "Pause");
+                        add_item(A_CANCEL, "Cancel");
+                    } else {
+                        if (ctrl && hover != NONE) select_also(hover);   /* Ctrl+right-click: this one too */
+                        open_menu(hover, ev.button.x, ev.button.y);
+                    }
                 }
                 pressed_on = NONE;
                 dirty = 1; need_pick = 1;
@@ -2632,6 +2834,7 @@ int main(int argc, char **argv)
             preview_update(&scene, view_proj(e), view_w(), win_h);
             want_previews = 0; last_want = t;
         }
+        if (arc_live) dirty = 1;                  /* the transfer's blocks are flying */
         if (!dirty) continue;
 
         float eye[3];
@@ -2656,12 +2859,14 @@ int main(int argc, char **argv)
         }
         uint32_t lit = carrying != NONE || dropping ? drop_target() : hover != NONE ? hover : drv_hover != NONE ? drv_hover : save_mode ? NONE : marked;
         render_scene(vp, eye, cam.dist, lit, focus, view_w(), win_h);
+        draw_transfer(vp, view_w(), win_h);
         if (ghost_shown()) {
             const Node *g = &tree.n[ghost];
             render_rays(vp, g->x, PLATFORM_H + g->h, g->z, g->w);
         }
         glViewport(0, 0, win_w, win_h);
         draw_labels(vp);
+        draw_transfer_pct(vp);
         draw_panel();
         if (pic_state == PV_READY) {            /* over the card, under any menu */
             text_flush(win_w, win_h);
