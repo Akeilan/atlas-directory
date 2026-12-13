@@ -117,20 +117,24 @@ uint32_t *layout_files(const Tree *t, uint32_t dir, int show_hidden, uint32_t *c
 
 /* Pack some files in rows (front-left first), blocks of different widths side by
  * side. Without place: only how much room they take. */
+#define GHOST_FOOT 1.0f
+#define GHOST_H    0.06f
+static float foot_of(const Node *f) { return f->ghost ? GHOST_FOOT : file_foot(f->size); }
+
 static void pack_rows(Tree *t, const uint32_t *ids, uint32_t n, float left, float front, int place, float *w, float *d)
 {
     float area = 0;
-    for (uint32_t k = 0; k < n; k++) { float cell = file_foot(t->n[ids[k]].size) + GAP; area += cell * cell; }
+    for (uint32_t k = 0; k < n; k++) { float cell = foot_of(&t->n[ids[k]]) + GAP; area += cell * cell; }
     float roww = sqrtf(area) * 1.15f, x = 0, z = 0, rowd = 0, maxw = 0;
     for (uint32_t k = 0; k < n; k++) {
         Node *f = &t->n[ids[k]];
-        float s = file_foot(f->size), cell = s + GAP;
+        float s = foot_of(f), cell = s + GAP;
         if (x > 0 && x + cell > roww) { z += rowd; x = 0; rowd = 0; }
         if (place) {
             f->x = left + x + cell / 2;
             f->z = front - z - cell / 2;
             f->w = f->d = s;
-            f->h = file_height(f->size);
+            f->h = f->ghost ? GHOST_H : file_height(f->size);
         }
         x += cell;
         if (cell > rowd) rowd = cell;
@@ -249,7 +253,7 @@ static void place_self(Tree *t, Scene *s, uint32_t i, float x, float z, int show
         Node *fn = &t->n[c];
         if (fn->kind == K_DIR || !shown(fn, show_hidden)) continue;
         layout_colour(fn, rgb);
-        add_box(s, fn->x, PLATFORM_H, fn->z, fn->w, fn->h, fn->d, rgb, 255, c);
+        add_box(s, fn->x, PLATFORM_H, fn->z, fn->w, fn->h, fn->d, rgb, fn->ghost ? 253 : 255, c);   /* 253: the shader makes it glow */
     }
 }
 

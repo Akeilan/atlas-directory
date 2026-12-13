@@ -19,6 +19,7 @@ typedef struct {
     int64_t  mtime;
     uint8_t  kind, cat, scanned, collapsed, hidden;
     uint8_t  other_fs : 1, order : 2;     /* order: how the files on a folder's platform are arranged */
+    uint8_t  ghost : 1;                   /* not on disk: where a file being saved will go */
     uint16_t opened;                      /* order folders were opened in: later = further back */
     /* layout (folders: platform; files: box) */
     float x, z, w, d, h, span;
@@ -48,6 +49,7 @@ void        tree_set_file(Tree *t, uint32_t i, uint64_t size, int64_t mtime);
 int         tree_alive(const Tree *t, uint32_t i);
 const char *tree_type(const Tree *t, uint32_t i);               /* ".jpg", or "" without an extension */
 int         tree_same_type(const Tree *t, uint32_t a, uint32_t b);
+uint32_t    tree_find(const Tree *t, const char *path);          /* a folder by its full path, or NONE */
 int         tree_within(const Tree *t, uint32_t a, uint32_t b);
 
 #endif

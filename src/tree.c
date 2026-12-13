@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "tree.h"
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -258,3 +259,29 @@ int tree_same_type(const Tree *t, uint32_t a, uint32_t b)
     const char *x = tree_type(t, a);
     return t->n[a].kind == t->n[b].kind && !strcasecmp(x, tree_type(t, b)) && (*x || t->n[a].cat == t->n[b].cat);
 }
+
+/* a folder by its full path (as the scan has found it so far), or NONE */
+uint32_t tree_find(const Tree *t, const char *path)
+{
+    char root[PATH_MAX];
+    if (!t->count || tree_path(t, 0, root, sizeof root)) return NONE;
+    size_t l = strlen(root);
+    if (l == 1) l = 0;                               /* "/" */
+    if (strncmp(path, root, l) || (path[l] && path[l] != '/')) return NONE;
+    uint32_t at = 0;
+    for (const char *s = path + l; *s;) {
+        while (*s == '/') s++;
+        size_t n = strcspn(s, "/");
+        if (!n) break;
+        uint32_t c = t->n[at].first;
+        for (; c != NONE; c = t->n[c].next) {
+            const char *nm = tree_name(t, c);
+            if (t->n[c].kind == K_DIR && !strncmp(nm, s, n) && !nm[n]) break;
+        }
+        if (c == NONE) return NONE;
+        at = c;
+        s += n;
+    }
+    return at;
+}
+

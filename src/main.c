@@ -9,11 +9,15 @@
  * watched, so changes on disk show up by themselves. */
 #define _GNU_SOURCE
 #include <SDL2/SDL.h>
+#include <SDL2/SDL_syswm.h>
+#include <X11/Xlib.h>
+#include <X11/Xutil.h>
 #include <ctype.h>
 #include <epoxy/gl.h>
 #include <errno.h>
 #include <limits.h>
 #include <spawn.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -63,7 +67,7 @@ static char shown_query[256];
 static uint32_t marked = NONE;               /* glows after "go to its location" */
 
 /* the text box: searching, renaming */
-enum { E_NONE, E_SEARCH, E_RENAME };
+enum { E_NONE, E_SEARCH, E_RENAME, E_SAVE };
 static int editing = E_NONE, swallow_key = 0;
 static char edit_buf[1024];
 static uint32_t edit_target = NONE;
@@ -141,6 +145,16 @@ static void group(uint64_t v, char *out, size_t n)       /* 1234567 -> 1,234,567
 static void say(const char *msg)
 {
     snprintf(notice, sizeof notice, "%s", msg);
+    notice_at = now();
+}
+
+static void sayf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void sayf(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(notice, sizeof notice, fmt, ap);
+    va_end(ap);
     notice_at = now();
 }
 
@@ -404,6 +418,7 @@ static void apply_marks(void)                /* selected boxes glow pink */
     for (uint32_t k = 0; k < scene.nboxes; k++) {
         Box *b = &scene.boxes[k];
         int file = b->a >= 200, on = b->id < tree.count && is_sel(b->id);
+        if (b->a == 253) continue;               /* the file about to be saved keeps its glow */
         b->a = file ? (on ? 254 : 255) : (on ? 127 : 128);
     }
 }
@@ -535,6 +550,98 @@ static void start_edit(int mode, uint32_t target, const char *initial, int swall
     editing = mode; edit_target = target; swallow_key = swallow;
     snprintf(edit_buf, sizeof edit_buf, "%s", initial ? initial : "");
     SDL_StartTextInput();
+}
+
+/* ---- saving for another program ----------------------------------------------------
+ * filescape --save [--folder DIR] [--name NAME] [--title TITLE]
+ * The file to be saved shows as a glowing square where it will stand; type its
+ * name, click a folder (or a file to replace) to put it there, Enter to save.
+ * Prints the chosen path and exits 0; exits 1 if cancelled. Nothing is written:
+ * the program that asked saves the file itself. */
+static int save_mode = 0, save_confirm = 0, save_status = 1;
+static char save_want[PATH_MAX];               /* the folder asked for */
+static uint32_t ghost = NONE;                  /* the square; it lives in the tree, flagged */
+static int running = 1, first_fit = 1;
+static void save_commit(void);
+static void inspect(uint32_t i);
+
+/* on screen: its folder's platform is (files show even on a folder not opened) */
+static int ghost_shown(void)
+{
+    return ghost != NONE && tree_alive(&tree, ghost) && tree_visible(&tree, tree.n[ghost].parent, show_hidden);
+}
+
+static void ghost_name(void)                    /* the square follows what is typed */
+{
+    if (ghost == NONE) return;
+    const char *nm = edit_buf[0] && !strchr(edit_buf, '/') ? edit_buf : "untitled";
+    if (strcmp(nm, tree_name(&tree, ghost))) { tree_rename(&tree, ghost, nm); relayout_soon(); }
+    save_confirm = 0;
+}
+
+static void ghost_to(uint32_t dir)              /* into another folder */
+{
+    if (ghost == NONE || dir == NONE || tree.n[dir].kind != K_DIR || tree.n[ghost].parent == dir) return;
+    tree_move(&tree, ghost, dir);
+    save_confirm = 0;
+    relayout_soon();
+}
+
+/* the asked-for folder has been read: put the square there and go to it */
+static void save_place(void)
+{
+    if (ghost != NONE) return;
+    uint32_t dir = tree_find(&tree, save_want);
+    if (dir == NONE || !tree.n[dir].scanned) {
+        if (scan_busy(scanner)) return;          /* not read yet */
+        dir = 0;                                 /* it isn't there: start at the top */
+    }
+    if (tree.n[dir].hidden) show_hidden = 1;    /* e.g. somewhere in ~/.config */
+    for (uint32_t a = dir; a != NONE; a = tree.n[a].parent) open_dir(a);
+    ghost = tree_add_sorted(&tree, dir, "untitled", K_FILE, 0, (int64_t)time(NULL), 0);
+    if (ghost == NONE) return;
+    tree.n[ghost].ghost = 1;
+    tree.files--;                                /* not a file yet */
+    ghost_name();
+    inspect(dir);                                /* the list shows where it goes */
+    pending_fly = dir;
+    first_fit = 0;
+    relayout_soon();
+}
+
+/* a click in the landscape or the list: a folder takes the square; a file lends
+ * its folder and its name (to replace it) */
+static void save_pick(uint32_t i, int twice)
+{
+    if (ghost == NONE || i == NONE || i == ghost) return;
+    if (tree.n[i].kind == K_DIR) { ghost_to(i); inspect(i); return; }
+    ghost_to(tree.n[i].parent);
+    snprintf(edit_buf, sizeof edit_buf, "%s", tree_name(&tree, i));
+    ghost_name();
+    inspect(i);
+    if (twice) save_commit();
+}
+
+static void save_commit(void)
+{
+    if (ghost == NONE) { say("Still reading the folders…"); return; }
+    const char *nm = edit_buf;
+    if (!nm[0] || !strcmp(nm, ".") || !strcmp(nm, "..")) { say("Type a name for the file first"); return; }
+    if (strchr(nm, '/')) { say("A name can't contain /"); return; }
+    uint32_t dir = tree.n[ghost].parent;
+    char path[PATH_MAX], full[PATH_MAX];
+    if (tree_path(&tree, dir, path, sizeof path) ||
+        snprintf(full, sizeof full, "%s/%s", strcmp(path, "/") ? path : "", nm) >= (int)sizeof full) { say("That name is too long"); return; }
+    if (access(path, W_OK | X_OK)) { sayf("You can't save in %s: pick another folder", tree_name(&tree, dir)); return; }
+    struct stat st;
+    if (lstat(full, &st) == 0) {
+        if (S_ISDIR(st.st_mode)) { sayf("There's a folder called %s here: choose another name", nm); return; }
+        if (!save_confirm) { sayf("%s is already here. Press Enter again to replace it", nm); save_confirm = 1; return; }
+    }
+    printf("%s\n", full);
+    fflush(stdout);
+    save_status = 0;
+    running = 0;
 }
 
 static void end_edit(int accept)
@@ -1026,10 +1133,12 @@ static void draw_panel(void)
             uint32_t items = n->nfiles + n->ndirs;
             group(items, a, sizeof a);
             snprintf(right, sizeof right, "%s item%s", a, items == 1 ? "" : "s");
-        } else human(n->size, right, sizeof right);
+        } else if (n->ghost) snprintf(right, sizeof right, "new");
+        else human(n->size, right, sizeof right);
         float rw = text_width(12, right);
         fit_name(tree_name(&tree, id), 13, PANEL_W - 52 - rw - 14, fitted, sizeof fitted);
-        text_draw(x0 + 32, y + 17, 13, fitted, n->kind == K_DIR ? WHITE : (const uint8_t[4]){216, 212, 240, 255});
+        text_draw(x0 + 32, y + 17, 13, fitted, n->kind == K_DIR ? WHITE : n->ghost ? (const uint8_t[4]){120, 255, 210, 255}
+                                                                  : (const uint8_t[4]){216, 212, 240, 255});
         text_draw(x0 + PANEL_W - 14 - rw, y + 17, 12, right, DIM);
     }
     if ((int)nrows > fit) {                    /* scroll bar */
@@ -1094,6 +1203,20 @@ static void draw_labels(Mat4 vp)
     if (panel_on)
         for (int y = 0; y < occ_h; y++)
             for (int x = panel_x() / OCC_CELL - 1; x < occ_w; x++) if (x >= 0) occ[y * occ_w + x] = 1;
+
+    /* the file about to be saved: its name always shows, first */
+    if (ghost_shown()) {
+        const Node *g = &tree.n[ghost];
+        float sx, sy, depth;
+        if (project(vp, g->x, PLATFORM_H + g->h, g->z + g->d / 2, view_w(), win_h, &sx, &sy, &depth)) {
+            char h[PATH_MAX];
+            fit_name(tree_name(&tree, ghost), 14, 420, h, sizeof h);
+            float w = text_width(14, h);
+            occupy(sx - w / 2 - 6, sy + 4, sx + w / 2 + 6, sy + 27);
+            text_rect(sx - w / 2 - 6, sy + 4, w + 12, 23, (const uint8_t[4]){12, 40, 34, 235});
+            text_draw(sx - w / 2, sy + 21, 14, h, (const uint8_t[4]){120, 255, 210, 255});
+        }
+    }
 
     /* the search neighbourhood: its heading, then every result's name */
     if (nresults) {
@@ -1193,12 +1316,25 @@ static void draw_hud(void)
         scope_words(scope, nscope, where, sizeof where);
         char what[320];
         if (editing == E_SEARCH) snprintf(what, sizeof what, "Search %s ", where);
-        else snprintf(what, sizeof what, "Name ");
-        const char *hint = editing == E_SEARCH ? "Enter: find   Esc: cancel" : "Enter: rename   Esc: cancel";
+        else if (editing == E_SAVE) {
+            uint32_t d = ghost != NONE ? tree.n[ghost].parent : NONE;
+            char nm[PATH_MAX];
+            if (d != NONE) fit_name(short_name(d), 16, 200, nm, sizeof nm);
+            snprintf(what, sizeof what, d != NONE ? "Save in %s as " : "Save as ", d != NONE ? nm : "");
+        } else snprintf(what, sizeof what, "Name ");
+        const char *hint = editing == E_SEARCH ? "Enter: find   Esc: cancel" : editing == E_SAVE ? "Enter: save   Esc: cancel"
+                         : "Enter: rename   Esc: cancel";
         text_rect(bx - 1, 45, bw + 2, 46, EDGE);
         text_rect(bx, 46, bw, 44, BG);
         float qx = text_draw(bx + 14, 74, 16, what, PINK);
-        qx = text_draw(qx + 4, 74, 16, edit_buf, WHITE);
+        float room = bx + bw - text_width(11, hint) - 24 - (qx + 4);
+        const char *shown = edit_buf;            /* too long: its end, where you're typing */
+        while (*shown && text_width(16, shown) > room - text_width(16, "…")) {
+            shown++;
+            while (((unsigned char)*shown & 0xC0) == 0x80) shown++;
+        }
+        if (shown != edit_buf) qx = text_draw(qx + 4, 74, 16, "…", WHITE) - 4;
+        qx = text_draw(qx + 4, 74, 16, shown, WHITE);
         if ((SDL_GetTicks() / 500) % 2 == 0) text_rect(qx + 2, 58, 2, 22, WHITE);
         text_draw(bx + bw - text_width(11, hint) - 12, 74, 11, hint, DIM);
     }
@@ -1218,8 +1354,10 @@ static void draw_hud(void)
                      b, n->nfiles == 1 ? "" : "s", c, n->ndirs == 1 ? "" : "s", sz,
                      n->collapsed && n->ndirs ? " · double-click to open" : "",
                      n->other_fs ? " · on another drive (not scanned)" : "");
+        } else if (n->ghost) {
+            snprintf(line, sizeof line, "will be saved here");
         } else {
-            snprintf(line, sizeof line, "%s · modified %s", sz, when);
+            snprintf(line, sizeof line, "%s · modified %s%s", sz, when, save_mode ? " · click to replace it" : "");
         }
         if (nresults && n->parent != NONE && !tree_path(&tree, n->parent, a, sizeof a)) {
             size_t l = strlen(line);
@@ -1233,7 +1371,11 @@ static void draw_hud(void)
         text_rect(0, (float)win_h - 96, text_width(14, line) + 28, 30, PANEL);
         text_draw(14, (float)win_h - 76, 14, line, PINK);
     }
-    text_draw(14, (float)win_h - 16, 12,
+    if (save_mode)
+        text_draw(14, (float)win_h - 16, 12,
+                  "Type the name   Click a folder: save there   Double-click a folder: go in   Click a file: replace it   "
+                  "Drag: look around   Wheel: zoom   Enter: save   Esc: cancel", DIM);
+    else text_draw(14, (float)win_h - 16, 12,
               "Click: details   Double-click: open / close   Ctrl+click: select   Drag: move it   Right-click: menu   /: search   "
               "Ctrl+C/X/V: copy, cut, paste   F2: rename   Del: Trash   Ctrl+Z: undo   F9: list   Q: quit", DIM);
 }
@@ -1270,6 +1412,8 @@ static void draw_notice(void)
 
 /* ---- main --------------------------------------------------------------------- */
 
+static int ignore_x_error(Display *d, XErrorEvent *e) { (void)d; (void)e; return 0; }
+
 int main(int argc, char **argv)
 {
     /* start at home unless given a folder that exists; given a file, its folder */
@@ -1277,6 +1421,26 @@ int main(int argc, char **argv)
     const char *home = getenv("HOME");
     if (!home || !*home) home = "/";
     const char *start = argc > 1 && argv[1][0] ? argv[1] : home;
+    const char *save_name = "", *save_title = "Save";
+    unsigned long save_parent = 0;              /* the asking program's window: stay above it */
+    if (argc > 1 && !strcmp(argv[1], "--save")) {
+        save_mode = 1;
+        start = home;
+        snprintf(save_want, sizeof save_want, "%s", home);
+        for (int a = 2; a + 1 < argc; a += 2) {
+            if (!strcmp(argv[a], "--folder") && argv[a + 1][0]) snprintf(save_want, sizeof save_want, "%s", argv[a + 1]);
+            else if (!strcmp(argv[a], "--name")) save_name = argv[a + 1];
+            else if (!strcmp(argv[a], "--title") && argv[a + 1][0]) save_title = argv[a + 1];
+            else if (!strcmp(argv[a], "--parent") && !strncmp(argv[a + 1], "x11:", 4)) save_parent = strtoul(argv[a + 1] + 4, NULL, 16);
+        }
+        char real[PATH_MAX], h[PATH_MAX];
+        if (realpath(save_want, real)) snprintf(save_want, sizeof save_want, "%s", real);
+        /* show the whole home folder if it's in there, otherwise just that folder */
+        if (realpath(home, h) && strncmp(save_want, h, strlen(h)) == 0 &&
+            (save_want[strlen(h)] == '/' || !save_want[strlen(h)]))
+            start = home;
+        else start = save_want;
+    }
     if (!strncmp(start, "file://", 7)) start += 7;
     if (!realpath(start, root)) {
         fprintf(stderr, "filescape: can't open %s, showing your home folder\n", start);
@@ -1295,10 +1459,24 @@ int main(int argc, char **argv)
     SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 1);
     SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 4);
     char title[PATH_MAX + 16];
-    snprintf(title, sizeof title, "Filescape - %s", root);
+    if (save_mode) snprintf(title, sizeof title, "%s - Filescape", save_title);
+    else snprintf(title, sizeof title, "Filescape - %s", root);
     SDL_Window *win = SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, win_w, win_h,
                                        SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
     if (!win) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
+    if (save_mode) {
+        SDL_SysWMinfo wm;
+        SDL_VERSION(&wm.version);
+        if (save_parent && SDL_GetWindowWMInfo(win, &wm) && wm.subsystem == SDL_SYSWM_X11) {
+            /* a window that isn't there (or on another screen) must not end us */
+            XSync(wm.info.x11.display, False);
+            int (*old)(Display *, XErrorEvent *) = XSetErrorHandler(ignore_x_error);
+            XSetTransientForHint(wm.info.x11.display, wm.info.x11.window, (Window)save_parent);
+            XSync(wm.info.x11.display, False);
+            XSetErrorHandler(old);
+        }
+        SDL_RaiseWindow(win);
+    }
     SDL_GLContext gl = SDL_GL_CreateContext(win);
     if (!gl) { fprintf(stderr, "OpenGL 3.3: %s\n", SDL_GetError()); return 1; }
     SDL_GL_SetSwapInterval(1);
@@ -1315,9 +1493,9 @@ int main(int argc, char **argv)
     preview_init(&tree, wake_thumb);
     if (watch_init(wake_watch)) fprintf(stderr, "filescape: can't watch for changes on disk\n");
 
-    int running = 1, dirty = 1, dragging = 0, button = 0, down_x = 0, down_y = 0;
+    if (save_mode) start_edit(E_SAVE, NONE, save_name, 0);
+    int dirty = 1, dragging = 0, button = 0, down_x = 0, down_y = 0;
     double prev = now();
-    int first_fit = 1;
     while (running) {
         SDL_Event ev;
         int animating = anim_t < 1;
@@ -1328,7 +1506,7 @@ int main(int argc, char **argv)
         if (editing) dirty = 1;
         for (; have; have = SDL_PollEvent(&ev)) {
             switch (ev.type) {
-            case SDL_QUIT: running = 0; break;
+            case SDL_QUIT: running = 0; break;   /* in save mode: cancelled */
             case SDL_WINDOWEVENT:
                 if (ev.window.event == SDL_WINDOWEVENT_LEAVE) { mouse_in = 0; need_pick = 1; }
                 if (ev.window.event == SDL_WINDOWEVENT_SIZE_CHANGED)
@@ -1343,7 +1521,7 @@ int main(int argc, char **argv)
                     dirty = 1; button = 0;
                     break;
                 }
-                if (editing && editing != E_SEARCH) end_edit(1);   /* clicking away keeps the new name */
+                if (editing && editing != E_SEARCH && editing != E_SAVE) end_edit(1);   /* clicking away keeps the new name */
                 button = ev.button.button; dragging = 0;
                 down_x = ev.button.x; down_y = ev.button.y;
                 press_ctrl = (SDL_GetModState() & KMOD_CTRL) != 0;
@@ -1374,7 +1552,11 @@ int main(int argc, char **argv)
                         click_id = row == UP_ROW ? NONE : row;
                         click_top = list_top(); click_scroll = panel_scroll;
                     }
-                    if (row == UP_ROW) {
+                    if (save_mode && row != UP_ROW) {      /* choosing where to save; nothing is moved or opened */
+                        if (hover == NONE && !in_list) inspect(NONE);
+                        else if (twice && hover != NONE && tree.n[hover].kind == K_DIR) { save_pick(hover, 0); fly_to_node(hover); }
+                        else save_pick(hover, twice);
+                    } else if (row == UP_ROW) {
                         uint32_t ld = list_dir();
                         if (ld != NONE && tree.n[ld].parent != NONE) { inspect(NONE); fly_to_node(tree.n[ld].parent); }
                     } else if (twice && hover != NONE && !ctrl) {
@@ -1391,7 +1573,7 @@ int main(int argc, char **argv)
                     } else if (hover != NONE) { last_plain = hover; inspect(hover); }   /* its details, on the right */
                     else if (!in_list && hover == NONE) { sel_clear(); last_plain = NONE; inspect(NONE); }   /* empty ground */
                 }
-                if (!dragging && ev.button.button == SDL_BUTTON_RIGHT &&
+                if (!dragging && ev.button.button == SDL_BUTTON_RIGHT && !save_mode &&
                     (!in_list || row != UP_ROW)) {
                     if (ctrl && hover != NONE) select_also(hover);       /* Ctrl+right-click: this one too */
                     open_menu(hover, ev.button.x, ev.button.y);
@@ -1413,10 +1595,10 @@ int main(int argc, char **argv)
                     if (cam.pitch < 0.08f) cam.pitch = 0.08f;
                     if (cam.pitch > 1.5f) cam.pitch = 1.5f;
                     anim_t = 1;
-                } else if (dragging && button == SDL_BUTTON_LEFT && pressed_on != NONE) {
+                } else if (dragging && button == SDL_BUTTON_LEFT && pressed_on != NONE && !save_mode) {
                     if (press_ctrl && carrying == NONE) select_also(pressed_on);
                     carrying = pressed_on;          /* carrying it (or the selection) to a new folder */
-                } else if (dragging && button == SDL_BUTTON_LEFT && !over_panel(down_x, down_y)) {
+                } else if (dragging && button == SDL_BUTTON_LEFT && (!over_panel(down_x, down_y) || save_mode)) {
                     float k = cam.dist * 0.0016f;
                     float rx = cosf(cam.yaw), rz = -sinf(cam.yaw), fx = -sinf(cam.yaw), fz = -cosf(cam.yaw);
                     cam.tx -= (rx * ev.motion.xrel - fx * ev.motion.yrel) * k;
@@ -1443,7 +1625,10 @@ int main(int argc, char **argv)
                     if (swallow_key && !strcmp(ev.text.text, "/")) { swallow_key = 0; break; }
                     swallow_key = 0;
                     size_t l = strlen(edit_buf);
-                    if (l + strlen(ev.text.text) < sizeof edit_buf - 1) strcat(edit_buf, ev.text.text);
+                    size_t most = editing == E_SAVE || editing == E_RENAME ? NAME_MAX : sizeof edit_buf - 1;
+                    if (most > sizeof edit_buf - 1) most = sizeof edit_buf - 1;
+                    if (l + strlen(ev.text.text) <= most) strcat(edit_buf, ev.text.text);
+                    if (editing == E_SAVE) ghost_name();
                     dirty = 1;
                 }
                 break;
@@ -1458,6 +1643,10 @@ int main(int argc, char **argv)
                     else if ((k == SDLK_RETURN || k == SDLK_KP_ENTER) && menu_sel >= 0) menu_do(menu_sel);
                     break;
                 }
+                if (editing == E_SAVE && (k == SDLK_ESCAPE || k == SDLK_RETURN || k == SDLK_KP_ENTER)) {
+                    if (k == SDLK_ESCAPE) running = 0; else save_commit();
+                    break;
+                }
                 if (editing) {
                     if (k == SDLK_ESCAPE) end_edit(0);
                     else if (k == SDLK_RETURN || k == SDLK_KP_ENTER) end_edit(1);
@@ -1466,6 +1655,7 @@ int main(int argc, char **argv)
                         do l--; while (l > 0 && ((unsigned char)edit_buf[l] & 0xC0) == 0x80);   /* whole UTF-8 letter */
                         edit_buf[l] = 0;
                     } else if (k == SDLK_u && ctrl) edit_buf[0] = 0;
+                    if (editing == E_SAVE) ghost_name();
                     break;
                 }
                 uint32_t at = hover != NONE ? hover : NONE;   /* what the keys act on */
@@ -1560,6 +1750,7 @@ int main(int argc, char **argv)
         }
         /* new folders found: lay out again, at most a few times a second while scanning */
         if (scan_busy(scanner) && scan_merge(scanner, &tree)) tree_changed = 1;
+        if (save_mode) { save_place(); dirty = 1; }   /* and the square keeps pulsing */
         if (tree_changed && (t - last_layout > 0.4 || !scan_busy(scanner))) {
             relayout();
             last_layout = t;
@@ -1612,8 +1803,12 @@ int main(int argc, char **argv)
             if (hover == SEARCH_BASE || (hover != NONE && hover >= tree.count)) hover = NONE;
             need_pick = 0;
         }
-        uint32_t lit = carrying != NONE ? drop_target() : hover != NONE ? hover : marked;
+        uint32_t lit = carrying != NONE ? drop_target() : hover != NONE ? hover : save_mode ? NONE : marked;
         render_scene(vp, eye, cam.dist, lit, focus, view_w(), win_h);
+        if (ghost_shown()) {
+            const Node *g = &tree.n[ghost];
+            render_rays(vp, g->x, PLATFORM_H + g->h, g->z, g->w);
+        }
         glViewport(0, 0, win_w, win_h);
         draw_labels(vp);
         draw_panel();
@@ -1634,5 +1829,5 @@ int main(int argc, char **argv)
     SDL_GL_DeleteContext(gl);
     SDL_DestroyWindow(win);
     SDL_Quit();
-    return 0;
+    return save_mode ? save_status : 0;
 }

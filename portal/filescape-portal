@@ -1,0 +1,158 @@
+#!/usr/bin/python3 -I
+"""Filescape as the desktop's Save dialog.
+
+A backend for xdg-desktop-portal's FileChooser: programs that ask the portal where
+to save (Flatpak apps, Firefox, GTK and Qt apps set to use it) get Filescape in
+save mode. Opening files, and saving several at once, go to the usual GTK dialog,
+and so does any save that Filescape can't show (it isn't installed, or it fails).
+Filescape only picks the place: the program saves the file itself.
+"""
+import os
+import shutil
+import gi
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib
+
+NAME = "org.freedesktop.impl.portal.desktop.filescape"
+PATH = "/org/freedesktop/portal/desktop"
+GTK = "org.freedesktop.impl.portal.desktop.gtk"
+FC = "org.freedesktop.impl.portal.FileChooser"
+REQ = "org.freedesktop.impl.portal.Request"
+FILESCAPE = os.environ.get('FILESCAPE_BIN') or shutil.which('filescape') or os.path.expanduser('~/.local/bin/filescape')
+
+XML = """<node>
+ <interface name="org.freedesktop.impl.portal.FileChooser">
+  <method name="OpenFile"><arg type="o" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/>
+   <arg type="s" direction="in"/><arg type="a{sv}" direction="in"/><arg type="u" direction="out"/><arg type="a{sv}" direction="out"/></method>
+  <method name="SaveFile"><arg type="o" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/>
+   <arg type="s" direction="in"/><arg type="a{sv}" direction="in"/><arg type="u" direction="out"/><arg type="a{sv}" direction="out"/></method>
+  <method name="SaveFiles"><arg type="o" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/>
+   <arg type="s" direction="in"/><arg type="a{sv}" direction="in"/><arg type="u" direction="out"/><arg type="a{sv}" direction="out"/></method>
+ </interface>
+ <interface name="org.freedesktop.impl.portal.Request"><method name="Close"/></interface>
+</node>"""
+NODE = Gio.DBusNodeInfo.new_for_xml(XML)
+
+bus = None
+requests = {}          # handle -> {"proc": Gio.Subprocess} or {"forwarded": True}, and "reg": its Close object
+
+
+def track(handle, what):
+    """the portal may close the request (the program gave up): answer Close at its handle"""
+    what["reg"] = bus.register_object(handle, NODE.interfaces[1], on_call, None, None)
+    requests[handle] = what
+
+
+def untrack(handle):
+    r = requests.pop(handle, None)
+    if r and r.get("reg"):
+        bus.unregister_object(r["reg"])
+    return r
+
+
+def text(opt, key):
+    """a path given as bytes (with its closing NUL), or a string"""
+    v = opt.get(key)
+    if v is None:
+        return ""
+    if isinstance(v, (bytes, bytearray, list)):
+        return bytes(v).rstrip(b"\0").decode("utf-8", "surrogateescape")
+    return str(v)
+
+
+def forward(method, params, inv):
+    """the usual GTK dialog does it"""
+    handle = params.unpack()[0]
+    if handle not in requests:
+        track(handle, {"forwarded": True})
+    else:
+        requests[handle]["forwarded"] = True; requests[handle].pop("proc", None)
+
+    def done(conn, res):
+        untrack(handle)
+        try:
+            inv.return_value(conn.call_finish(res))
+        except GLib.Error as e:
+            inv.return_dbus_error("org.freedesktop.DBus.Error.Failed", e.message)
+
+    bus.call(GTK, PATH, FC, method, params, GLib.VariantType("(ua{sv})"),
+             Gio.DBusCallFlags.NONE, GLib.MAXINT, None, done)
+
+
+def save_file(params, inv):
+    handle, app_id, parent, title, options = params.unpack()
+    opt = {k: params.get_child_value(4).lookup_value(k, None) for k in options}   # kept as variants
+    current_file = text(options, "current_file")
+    folder = text(options, "current_folder")
+    name = options.get("current_name") or ""
+    if current_file:
+        folder, name = os.path.dirname(current_file), os.path.basename(current_file)
+    if not folder:
+        folder = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOCUMENTS) or GLib.get_home_dir()
+    argv = [FILESCAPE, "--save", "--folder", folder, "--name", name, "--title", title or "Save"]
+    if parent.startswith("x11:"):
+        argv += ["--parent", parent]
+    try:
+        proc = Gio.Subprocess.new(argv, Gio.SubprocessFlags.STDOUT_PIPE)
+    except GLib.Error:
+        return forward("SaveFile", params, inv)
+    track(handle, {"proc": proc})
+
+    def done(p, res):
+        try:
+            _, out, _ = p.communicate_utf8_finish(res)
+        except GLib.Error:
+            out = ""
+        cancelled = handle not in requests
+        if not cancelled and status_failed(p):
+            return forward("SaveFile", params, inv)        # it failed: never leave the program without a dialog
+        untrack(handle)
+        path = (out or "").strip()
+        if cancelled or p.get_exit_status() != 0 or not path.startswith("/"):
+            inv.return_value(GLib.Variant("(ua{sv})", (1, {})))
+            return
+        results = {"uris": GLib.Variant("as", [Gio.File.new_for_path(path).get_uri()])}
+        if opt.get("current_filter") is not None:
+            results["current_filter"] = opt["current_filter"]
+        elif opt.get("filters") is not None and opt["filters"].n_children():
+            results["current_filter"] = opt["filters"].get_child_value(0)
+        if opt.get("choices") is not None:                 # unchanged: the program's own defaults
+            results["choices"] = GLib.Variant("a(ss)", [(c[0], c[3]) for c in opt["choices"].unpack()])
+        inv.return_value(GLib.Variant("(ua{sv})", (0, results)))
+
+    proc.communicate_utf8_async(None, None, done)
+
+
+def status_failed(p):
+    """not a choice or a cancel: a crash, or Filescape missing"""
+    return not p.get_if_exited() or p.get_exit_status() not in (0, 1)
+
+
+def on_call(conn, sender, path, iface, method, params, inv):
+    if iface == REQ and method == "Close":
+        r = untrack(path)
+        if r and r.get("proc"):
+            r["proc"].send_signal(15)
+        elif r and r.get("forwarded"):
+            bus.call(GTK, path, REQ, "Close", None, None, Gio.DBusCallFlags.NONE, -1, None, None)
+        inv.return_value(None)
+    elif method == "SaveFile":
+        save_file(params, inv)
+    else:                                                   # OpenFile, SaveFiles
+        forward(method, params, inv)
+
+
+def on_bus(conn, name):
+    global bus
+    bus = conn
+    conn.register_object(PATH, NODE.interfaces[0], on_call, None, None)
+
+
+def main():
+    Gio.bus_own_name(Gio.BusType.SESSION, NAME, Gio.BusNameOwnerFlags.NONE, on_bus, None, lambda *a: loop.quit())
+    loop.run()
+
+
+loop = GLib.MainLoop()
+if __name__ == "__main__":
+    main()

@@ -485,6 +485,7 @@ int ops_resync(uint32_t dir)
         Disk key = {(char *)tree_name(T, c), {0}, 0};
         Disk *f = n ? bsearch(&key, e, n, sizeof *e, cmp_disk) : NULL;
         Node *k = &T->n[c];
+        if (k->ghost) continue;                  /* the file about to be saved */
         int isdir = f && S_ISDIR(f->st.st_mode);
         if (!f || isdir != (k->kind == K_DIR)) { tree_remove(T, c); changed = 1; continue; }
         f->seen = 1;

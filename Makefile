@@ -1,5 +1,5 @@
 # Filescape: make && ./filescape [FOLDER]
-PKGS    = sdl2 epoxy freetype2 fontconfig gdk-pixbuf-2.0 gio-2.0 cairo
+PKGS    = sdl2 epoxy freetype2 fontconfig gdk-pixbuf-2.0 gio-2.0 cairo x11
 CFLAGS ?= -O2 -g
 CFLAGS += -std=c11 -Wall -Wextra -Wno-unused-parameter -Wno-format-truncation $(shell pkg-config --cflags $(PKGS))
 LDLIBS  = $(shell pkg-config --libs $(PKGS)) -lm -lpthread
@@ -21,3 +21,30 @@ install: filescape
 		$(HOME)/.local/share/icons/hicolor/scalable/apps/filescape.svg
 	-update-desktop-database $(HOME)/.local/share/applications
 .PHONY: install
+
+# Filescape as the Save dialog of other programs (through xdg-desktop-portal).
+# Opening files keeps the usual dialog. Undo with: make uninstall-save-dialog
+PORTAL_CONF = $(HOME)/.config/xdg-desktop-portal/x-cinnamon-portals.conf
+PORTALS     = $(HOME)/.local/share/xdg-desktop-portal/portals
+DROPIN      = $(HOME)/.config/systemd/user/xdg-desktop-portal.service.d/filescape.conf
+install-save-dialog: install
+	install -Dm755 portal/filescape-portal $(HOME)/.local/libexec/filescape-portal
+	install -Dm644 portal/filescape.portal $(PORTALS)/filescape.portal
+	# this portal version reads backends from one folder only: ours, with the system's linked in
+	for f in /usr/share/xdg-desktop-portal/portals/*.portal; do ln -sfn $$f $(PORTALS)/; done
+	install -Dm644 portal/portal-dir.conf $(DROPIN)
+	systemctl --user daemon-reload
+	mkdir -p $(HOME)/.local/share/dbus-1/services
+	sed 's|@LIBEXEC@|$(HOME)/.local/libexec|' portal/org.freedesktop.impl.portal.desktop.filescape.service.in \
+		> $(HOME)/.local/share/dbus-1/services/org.freedesktop.impl.portal.desktop.filescape.service
+	mkdir -p $(dir $(PORTAL_CONF))
+	{ cat /usr/share/xdg-desktop-portal/x-cinnamon-portals.conf; \
+	  echo 'org.freedesktop.impl.portal.FileChooser=filescape;gtk;'; } > $(PORTAL_CONF)
+	systemctl --user restart xdg-desktop-portal
+uninstall-save-dialog:
+	rm -f $(PORTAL_CONF) $(DROPIN) $(HOME)/.local/libexec/filescape-portal \
+		$(HOME)/.local/share/dbus-1/services/org.freedesktop.impl.portal.desktop.filescape.service
+	rm -rf $(PORTALS)
+	systemctl --user daemon-reload
+	systemctl --user restart xdg-desktop-portal
+.PHONY: install-save-dialog uninstall-save-dialog
