@@ -10,6 +10,12 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <sys/socket.h>
+#include <netdb.h>
+#include <poll.h>
+#include <fcntl.h>
+#include <errno.h>
+#include <time.h>
 #include <unistd.h>
 
 extern char **environ;
@@ -246,6 +252,133 @@ static int connected_elsewhere(char uris[][512], int max)
     return n;
 }
 
+/* ---- is it there? --------------------------------------------------------------------
+ * Every 30 s each computer is knocked on: a connection to the port its sharing
+ * listens on (the address's own port, else the usual one for how it's reached),
+ * all at once, a second to answer. Nothing is sent, nothing mounted. A computer
+ * that doesn't answer on any is offline. Until first asked, it's taken as there. */
+
+#define MAX_PROBES MAX_PLACES
+typedef struct { char host[128]; int port[6], nport; int state, seen; } Probe;   /* state: 0 not asked, 1 there, 2 offline */
+static Probe probes[MAX_PROBES]; static int nprobes;
+static pthread_cond_t probe_kick = PTHREAD_COND_INITIALIZER;
+static int probe_new;
+static void look_again(void);
+
+static int port_of(const char *uri, const char *sch)
+{
+    const char *c = strstr(uri, "://");
+    if (c) {
+        const char *h = c + 3, *e = h + strcspn(h, "/");
+        const char *at = memchr(h, '@', (size_t)(e - h));
+        if (at) h = at + 1;
+        const char *colon = h[0] != '[' ? memchr(h, ':', (size_t)(e - h)) : NULL;
+        if (colon && colon + 1 < e) { int p = atoi(colon + 1); if (p > 0 && p < 65536) return p; }
+    }
+    static const struct { const char *s; int p; } usual[] = {
+        {"smb", 445}, {"sftp", 22}, {"ssh", 22}, {"ftp", 21}, {"ftps", 990}, {"dav", 80}, {"davs", 443},
+        {"http", 80}, {"https", 443}, {"nfs", 2049}, {"afp", 548}};
+    for (size_t k = 0; k < sizeof usual / sizeof *usual; k++) if (!strcmp(sch, usual[k].s)) return usual[k].p;
+    return 0;                                     /* USB and the like: not knocked on */
+}
+
+static void want_probe(const char *host, int port)   /* lock held */
+{
+    if (!port) return;
+    Probe *p = NULL;
+    for (int k = 0; k < nprobes; k++) if (!strcmp(probes[k].host, host)) p = &probes[k];
+    if (!p) {
+        if (nprobes == MAX_PROBES) return;
+        p = &probes[nprobes++];
+        memset(p, 0, sizeof *p);
+        snprintf(p->host, sizeof p->host, "%s", host);
+        probe_new = 1;
+        pthread_cond_signal(&probe_kick);
+    }
+    p->seen = 1;
+    for (int k = 0; k < p->nport; k++) if (p->port[k] == port) return;
+    if (p->nport < 6) p->port[p->nport++] = port;
+    if (port == 445 && p->nport < 6) p->port[p->nport++] = 139;   /* older Windows sharing */
+}
+
+static int probe_state(const char *host)        /* lock held */
+{
+    for (int k = 0; k < nprobes; k++) if (!strcmp(probes[k].host, host)) return probes[k].state;
+    return 0;
+}
+
+static int knock(const char *host, const int *ports, int nport)   /* 1 if anything answers within a second */
+{
+    struct addrinfo hints = {0}, *res = NULL;
+    hints.ai_socktype = SOCK_STREAM;
+    char h[128];
+    snprintf(h, sizeof h, "%s", host);
+    if (h[0] == '[') { memmove(h, h + 1, strlen(h)); char *e = strchr(h, ']'); if (e) *e = 0; }
+    if (getaddrinfo(h, NULL, &hints, &res) || !res) return 0;
+    struct pollfd fds[32];
+    int n = 0;
+    for (struct addrinfo *a = res; a && n < 32; a = a->ai_next)
+        for (int k = 0; k < nport && n < 32; k++) {
+            int fd = socket(a->ai_family, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+            if (fd < 0) continue;
+            struct sockaddr_storage sa;
+            memcpy(&sa, a->ai_addr, a->ai_addrlen);
+            if (sa.ss_family == AF_INET) ((struct sockaddr_in *)&sa)->sin_port = htons((uint16_t)ports[k]);
+            else if (sa.ss_family == AF_INET6) ((struct sockaddr_in6 *)&sa)->sin6_port = htons((uint16_t)ports[k]);
+            else { close(fd); continue; }
+            if (connect(fd, (struct sockaddr *)&sa, a->ai_addrlen) == 0) { close(fd); for (int q = 0; q < n; q++) close(fds[q].fd); freeaddrinfo(res); return 1; }
+            if (errno != EINPROGRESS) { close(fd); continue; }
+            fds[n].fd = fd; fds[n].events = POLLOUT; fds[n].revents = 0; n++;
+        }
+    freeaddrinfo(res);
+    int up = 0;
+    gint64 end = g_get_monotonic_time() + G_USEC_PER_SEC;
+    while (n && !up) {
+        int left = (int)((end - g_get_monotonic_time()) / 1000);
+        if (left <= 0 || poll(fds, (nfds_t)n, left) <= 0) break;
+        for (int q = 0; q < n; q++) {
+            if (!fds[q].revents) continue;
+            int err = 1; socklen_t l = sizeof err;
+            if (!getsockopt(fds[q].fd, SOL_SOCKET, SO_ERROR, &err, &l) && err == 0) up = 1;
+            close(fds[q].fd);
+            fds[q--] = fds[--n];                  /* done with it */
+        }
+    }
+    for (int q = 0; q < n; q++) close(fds[q].fd);
+    return up;
+}
+
+static void *prober(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        pthread_mutex_lock(&lock);
+        Probe snap[MAX_PROBES]; int ns = nprobes;
+        memcpy(snap, probes, sizeof snap);
+        probe_new = 0;
+        pthread_mutex_unlock(&lock);
+        int changed = 0;
+        for (int k = 0; k < ns; k++) {
+            if (!snap[k].seen) continue;          /* not on the map any more */
+            int st = knock(snap[k].host, snap[k].port, snap[k].nport) ? 1 : 2;
+            pthread_mutex_lock(&lock);
+            for (int q = 0; q < nprobes; q++)
+                if (!strcmp(probes[q].host, snap[k].host) && probes[q].state != st) { probes[q].state = st; changed = 1; }
+            pthread_mutex_unlock(&lock);
+        }
+        if (changed) look_again();
+        pthread_mutex_lock(&lock);
+        if (!probe_new) {
+            struct timespec ts;
+            clock_gettime(CLOCK_REALTIME, &ts);
+            ts.tv_sec += 30;
+            pthread_cond_timedwait(&probe_kick, &lock, &ts);
+        }
+        pthread_mutex_unlock(&lock);
+    }
+    return NULL;
+}
+
 typedef struct { char key[128], name[128]; Drive d; } Host;
 
 static void rebuild(void)
@@ -257,6 +390,7 @@ static void rebuild(void)
     int nother = connected_elsewhere(other, 32);
 
     pthread_mutex_lock(&lock);
+    for (int k = 0; k < nprobes; k++) probes[k].seen = 0;   /* marked again below, if still wanted */
     Place snap[MAX_PLACES]; int np = nplaces;
     memcpy(snap, places, sizeof snap);
     Share sh[MAX_SHARES]; int ns = nshares;
@@ -284,6 +418,11 @@ static void rebuild(void)
             snprintf(h->key, sizeof h->key, "%s", host);
             snprintf(h->d.dev, sizeof h->d.dev, "net:%s", host);
             h->d.net = 1; h->d.removable = 1;
+        }
+        if (w < nw - nusb - nother || w >= nw - nother) {   /* knock on it (not USB things) */
+            pthread_mutex_lock(&lock);
+            want_probe(host, port_of(want[w].uri, sch));
+            pthread_mutex_unlock(&lock);
         }
         /* a name with small letters in it reads better than one shouted */
         const char *nm = want[w].name;
@@ -332,6 +471,9 @@ static void rebuild(void)
         Host *h = &hosts[k];
         if (!h->d.nparts) continue;
         out[n] = h->d;
+        pthread_mutex_lock(&lock);
+        out[n].offline = probe_state(h->key) == 2;
+        pthread_mutex_unlock(&lock);
         snprintf(out[n].model, sizeof out[n].model, "%s", h->name[0] ? h->name : h->key);
         n++;
     }
@@ -382,6 +524,7 @@ int network_init(unsigned wake_event, const char *self)
     pthread_t th;
     if (pthread_create(&th, NULL, watcher, NULL)) return -1;
     pthread_detach(th);
+    if (!pthread_create(&th, NULL, prober, NULL)) pthread_detach(th);
     return 0;
 }
 
