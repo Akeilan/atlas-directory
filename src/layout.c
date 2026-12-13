@@ -384,16 +384,16 @@ static void dress_island(Scene *s, Island *is, int k)
             if (f > 0.004f)
                 add_box(s, x - w / 2 + w * f / 2, 0, gz, w * f, 0.18f, 0.6f, f > 0.9f ? pink : cyan, 255, DRV_ID(k, p, DW_GAUGE));
         }
-        float y = is->root[p] != NONE ? PLATFORM_H : 0.02f;    /* its mark on the front-right corner */
-        if (is->mark[p]) add_box(s, x + w / 2 - 0.7f, y, d / 2 - 0.7f, 0.95f, 0.22f, 0.95f, cyan, 255, DRV_ID(k, p, is->mark[p]));
+        float y = is->root[p] != NONE ? PLATFORM_H : 0.02f, cx = x + w / 2 - 0.7f;   /* front-right corner */
+        if (is->eject == p) {
+            add_box(s, cx, y, d / 2 - 0.7f, 0.95f, 0.22f, 0.95f, cyan, 255, DRV_ID(k, p, DW_EJECT));
+            cx -= 1.2f;                                         /* a mark too: beside it */
+        }
+        if (is->mark[p]) add_box(s, cx, y, d / 2 - 0.7f, 0.95f, 0.22f, 0.95f, cyan, 255, DRV_ID(k, p, is->mark[p]));
     }
     is->x0 -= 1.6f; is->x1 += 1.6f;
     is->z1 = front + 3.3f;                  /* room for the base's name, its gauge and the drive's name */
     is->z0 = back - 1.2f;
-    if (is->eject > 0) {                    /* the whole drive's: on its own ground, front-right */
-        if (is->x1 - is->x0 < 6) is->x1 = is->x0 + 6;
-        add_box(s, is->x1 - 1.0f, 0.02f, is->z1 - 1.0f, 1.2f, 0.26f, 1.2f, cyan, 255, DRV_ID(k, 0, DW_EJECT));
-    }
     add_box(s, (is->x0 + is->x1) / 2, GROUND_Y, (is->z0 + is->z1) / 2, is->x1 - is->x0, -GROUND_Y + 0.02f,
             is->z1 - is->z0, ground, 251, DRV_ID(k, SLAB_PART, DW_SLAB));
 }
