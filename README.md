@@ -50,7 +50,7 @@ filescape [FOLDER]          # default: your home folder
 | Home | back to the top folder |
 | Q | quit |
 
-**The list** on the right shows the folder holding what you clicked, with it highlighted (with nothing clicked: the folder you're at; while searching: the results):
+**The list** on the right shows what's in the folder you clicked, or the folder holding the file you clicked, with the file highlighted (with nothing clicked: the folder you're at; while searching: the results):
 names, sizes, item counts. Click a row for its details, double-click to open it,
 drag a row onto a folder to move it.
 
