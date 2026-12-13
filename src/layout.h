@@ -47,6 +47,7 @@ typedef struct {
     int      arm;                       /* the arm it's on; all of the above is in that arm's own frame */
     float    road_z;                    /* its road across the front, to the hub */
     int      sky;                       /* on the network: up in the sky, in sight of the computer */
+    int      offline;                   /* sky: didn't answer: drawn dim */
     float    sky_dz;                    /* sky: how far it was moved from where it was laid out, front to back */
     float    sky_bx;                    /* sky: where its beam meets its road (across) */
 } Island;
@@ -60,6 +61,7 @@ typedef struct {
     Box      *boxes;  uint32_t nboxes, cap_boxes;
     Vec3     *lines;  uint32_t nlines, cap_lines;     /* pairs of points */
     Vec3     *beams;  uint32_t nbeams, cap_beams;     /* up to the network: pairs too, dashed, neon blue */
+    Vec3     *dbeams; uint32_t ndbeams, cap_dbeams;   /* the same, to places that are offline: faded */
     uint32_t *dirs;   uint32_t ndirs, cap_dirs;       /* folders on screen, for labels */
     Group    *groups; uint32_t ngroups, cap_groups;   /* on platforms arranged by type */
     float minx, maxx, minz, maxz;

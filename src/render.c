@@ -16,7 +16,7 @@ static GLint ru_vp, ru_c, ru_hs, ru_t;
 static GLuint cube_vbo, inst_vbo, box_vao, pick_vao, line_vao, line_vbo, grid_vao;
 static GLuint pick_fbo, pick_col, pick_depth;
 static int pick_w, pick_h;
-static uint32_t nboxes, nlines, nbeams;
+static uint32_t nboxes, nlines, nbeams, ndbeams;
 static GLuint layer_vbo, tiles, pic_prog, pic_vao, pic_tex;
 static GLint pic_rect, pic_screen;
 static int pic_w, pic_h;
@@ -363,14 +363,18 @@ void render_upload(const Scene *s)
     glBindBuffer(GL_ARRAY_BUFFER, inst_vbo);
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)s->nboxes * (GLsizeiptr)sizeof(Box), s->boxes, GL_STATIC_DRAW);
     glBindBuffer(GL_ARRAY_BUFFER, line_vbo);
-    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(s->nlines + s->nbeams) * (GLsizeiptr)sizeof(Vec3), NULL, GL_STATIC_DRAW);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(s->nlines + s->nbeams + s->ndbeams) * (GLsizeiptr)sizeof(Vec3), NULL, GL_STATIC_DRAW);
     glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)s->nlines * (GLsizeiptr)sizeof(Vec3), s->lines);
     if (s->nbeams)                               /* the beams after the roads, in the same buffer */
         glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)s->nlines * (GLintptr)sizeof(Vec3),
                         (GLsizeiptr)s->nbeams * (GLsizeiptr)sizeof(Vec3), s->beams);
+    if (s->ndbeams)
+        glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)(s->nlines + s->nbeams) * (GLintptr)sizeof(Vec3),
+                        (GLsizeiptr)s->ndbeams * (GLsizeiptr)sizeof(Vec3), s->dbeams);
     nboxes = s->nboxes;
     nlines = s->nlines;
     nbeams = s->nbeams;
+    ndbeams = s->ndbeams;
 }
 
 void render_scene(Mat4 vp, const float eye[3], float dist, uint32_t hover, uint32_t focus, int w, int h)
@@ -400,6 +404,10 @@ void render_scene(Mat4 vp, const float eye[3], float dist, uint32_t hover, uint3
     if (nbeams) {                                    /* up to the network: neon blue, dashed */
         glUniform3f(lu_col, 0.31f, 0.89f, 1.0f);
         glDrawArrays(GL_LINES, (GLint)nlines, (GLsizei)nbeams);
+    }
+    if (ndbeams) {                                   /* to places that are offline: faded */
+        glUniform3f(lu_col, 0.16f, 0.32f, 0.42f);
+        glDrawArrays(GL_LINES, (GLint)(nlines + nbeams), (GLsizei)ndbeams);
     }
 
     glUseProgram(box_prog);

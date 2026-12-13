@@ -26,6 +26,7 @@ typedef struct {
     uint64_t size;
     uint8_t  removable, rom;
     uint8_t  net;                /* a computer on the network: its parts are shared folders, dev their address */
+    uint8_t  offline;            /* net: didn't answer when last knocked on */
     int      nparts;
     Part     parts[MAX_PARTS];
 } Drive;

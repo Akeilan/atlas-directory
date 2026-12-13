@@ -836,6 +836,7 @@ static void refresh_islands(void)
             Island *is = &isl[nisl];
             memset(is, 0, sizeof *is);
             is->sky = dv->net;
+            is->offline = dv->net && dv->offline;
             isl_drive[nisl] = d;
             snprintf(isl_key[nisl], sizeof *isl_key, "%s", dv->dev);
             is->nparts = dv->nparts < ISLAND_PARTS ? dv->nparts : ISLAND_PARTS;
@@ -985,7 +986,8 @@ static void drive_words(uint32_t id, char *name, size_t nl, char *line, size_t l
         switch (DRV_WHAT(id)) {
         case DW_SLAB:
             snprintf(name, nl, "%s", dv->model);
-            snprintf(line, ll, "%s · %d of %d connected", phone ? "on USB" : "on the network", on, n);
+            if (dv->offline) snprintf(line, ll, "on the network · offline: didn't answer just now (asked every 30 s)");
+            else snprintf(line, ll, "%s · %d of %d connected", phone ? "on USB" : "on the network", on, n);
             break;
         case DW_EJECT:
             snprintf(name, nl, "Disconnect %s", dv->model);
@@ -994,7 +996,8 @@ static void drive_words(uint32_t id, char *name, size_t nl, char *line, size_t l
         default:
             if (!q) break;
             snprintf(name, nl, "%s", q->name);
-            snprintf(line, ll, "%s · %s", q->fstype, q->mounted ? "connected" : "not connected · double-click to connect");
+            snprintf(line, ll, "%s · %s", q->fstype, dv->offline ? "offline: didn't answer just now · double-click to try anyway"
+                                                   : q->mounted ? "connected" : "not connected · double-click to connect");
             break;
         }
         return;
@@ -2658,13 +2661,13 @@ static void drive_labels(Mat4 vp, int far)
         if (dv && project(vp, lx, ly, lz, view_w(), win_h, &sx, &sy, &depth) && (far ? depth >= 140 : depth < 140) && depth < 400) {
             char h[160], sz[32], dn[128];
             human(dv->size, sz, sizeof sz);
-            if (dv->net) snprintf(h, sizeof h, "%s", dv->model);
+            if (dv->net) snprintf(h, sizeof h, "%s%s", dv->model, dv->offline ? " · offline" : "");
             else snprintf(h, sizeof h, "%s · %s", drive_name(dv, dn, sizeof dn), sz);
             float w = text_width(13, h);
             for (int tries = 0; tries < 3; tries++, sy += 21)     /* just below the island's front edge, or lower */
                 if (occupy(sx - w / 2 - 6, sy + 2, sx + w / 2 + 6, sy + 22)) {
                     text_rect(sx - w / 2 - 6, sy + 2, w + 12, 20, LABEL_BG);
-                    text_draw(sx - w / 2, sy + 17, 13, h, CYAN);
+                    text_draw(sx - w / 2, sy + 17, 13, h, dv->net && dv->offline ? DIM : CYAN);
                     break;
                 }
         }

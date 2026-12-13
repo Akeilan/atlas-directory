@@ -798,7 +798,8 @@ static void place_tree(Tree *t, Scene *s, uint32_t r, float x, int show_hidden)
 /* the gauge along a base's front edge, the symbol on its corner, its ground */
 static void dress_island(Scene *s, Island *is, int k)
 {
-    const uint8_t cyan[3] = {79, 227, 255}, pink[3] = {255, 79, 216}, ground[3] = {79, 227, 255};
+    const uint8_t cyan[3] = {79, 227, 255}, pink[3] = {255, 79, 216};
+    const uint8_t *ground = is->offline ? (const uint8_t[3]){60, 70, 110} : cyan;   /* offline: faded */
     float front = -1e30f, back = 1e30f;
     is->x0 = 1e30f; is->x1 = -1e30f;
     for (int p = 0; p < is->nparts; p++) {
@@ -1048,8 +1049,8 @@ static void place_sky(Tree *t, Scene *s, Island *isl, int nisl, Rect **placed, u
                 w = d = BASE_W;
                 x = cursor + w / 2;
                 if (is->part_x[p] > x) x = is->part_x[p];
-                const uint8_t dim[3] = {150, 160, 220};
-                add_box(s, x, 0, 0, w, PLATFORM_H, d, dim, 252, DRV_ID(k, p, DW_BASE));
+                const uint8_t dim[3] = {150, 160, 220}, off[3] = {70, 72, 115};
+                add_box(s, x, 0, 0, w, PLATFORM_H, d, is->offline ? off : dim, 252, DRV_ID(k, p, DW_BASE));
                 cursor = x + w / 2 + PART_GAP;
             }
             is->part_x[p] = x;
@@ -1108,9 +1109,11 @@ static void place_sky(Tree *t, Scene *s, Island *isl, int nisl, Rect **placed, u
             const float DASH = 1.2f, SPACE = 0.8f;
             for (float u = 0; u < len; u += DASH + SPACE) {
                 float u1 = u + DASH < len ? u + DASH : len;
-                grow((void **)&s->beams, &s->cap_beams, s->nbeams + 2, sizeof(Vec3));
-                s->beams[s->nbeams++] = (Vec3){a.x + dx3 * u / len, a.y + dy3 * u / len, a.z + dz3 * u / len};
-                s->beams[s->nbeams++] = (Vec3){a.x + dx3 * u1 / len, a.y + dy3 * u1 / len, a.z + dz3 * u1 / len};
+                Vec3 **arr = is->offline ? &s->dbeams : &s->beams;
+                uint32_t *cnt = is->offline ? &s->ndbeams : &s->nbeams, *cap = is->offline ? &s->cap_dbeams : &s->cap_beams;
+                grow((void **)arr, cap, *cnt + 2, sizeof(Vec3));
+                (*arr)[(*cnt)++] = (Vec3){a.x + dx3 * u / len, a.y + dy3 * u / len, a.z + dz3 * u / len};
+                (*arr)[(*cnt)++] = (Vec3){a.x + dx3 * u1 / len, a.y + dy3 * u1 / len, a.z + dz3 * u1 / len};
             }
         }
     }
@@ -1118,7 +1121,7 @@ static void place_sky(Tree *t, Scene *s, Island *isl, int nisl, Rect **placed, u
 
 void layout_build(Tree *t, Scene *s, int show_hidden, Island *isl, int nisl)
 {
-    s->nboxes = s->nlines = s->ndirs = s->ngroups = s->nbeams = 0;
+    s->nboxes = s->nlines = s->ndirs = s->ngroups = s->nbeams = s->ndbeams = 0;
     s->minx = s->minz = 1e30f;
     s->maxx = s->maxz = -1e30f;
     for (int a = 0; a < 4; a++) {                       /* each arm in its own frame, until turned */

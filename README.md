@@ -89,7 +89,12 @@ sends them back and forth.
 
 **Network places:** computers on the network float in the sky, well above the
 roads and pushed out past the corners of the map, each with a beam straight down
-to the computer at the hub, so they never get between you and the ground. They
+to the computer at the hub, so they never get between you and the ground. Every
+30 seconds Atlas knocks on each one's sharing port (445 for Windows sharing,
+22 for SSH, 21 for FTP, or the port in its address; a second to answer,
+nothing sent, nothing mounted): one that doesn't answer is drawn faded, its
+beam dim and "offline" by its name. It can still be double-clicked, to try
+anyway. They
 turn up by themselves when the network announces them (Windows/Samba shares,
 SSH, and the like); right-click the ground and choose **Connect to a server…**
 for one that doesn't: type an address (`192.168.1.20`, `\\server\share`,
