@@ -1,11 +1,11 @@
 #!/usr/bin/python3 -I
-"""Filescape as the desktop's Save dialog.
+"""Atlas as the desktop's Save dialog.
 
 A backend for xdg-desktop-portal's FileChooser: programs that ask the portal where
-to save (Flatpak apps, Firefox, GTK and Qt apps set to use it) get Filescape in
+to save (Flatpak apps, Firefox, GTK and Qt apps set to use it) get Atlas in
 save mode. Opening files, and saving several at once, go to the usual GTK dialog,
-and so does any save that Filescape can't show (it isn't installed, or it fails).
-Filescape only picks the place: the program saves the file itself.
+and so does any save that Atlas can't show (it isn't installed, or it fails).
+Atlas only picks the place: the program saves the file itself.
 """
 import os
 import shutil
@@ -13,12 +13,12 @@ import gi
 gi.require_version("Gio", "2.0")
 from gi.repository import Gio, GLib
 
-NAME = "org.freedesktop.impl.portal.desktop.filescape"
+NAME = "org.freedesktop.impl.portal.desktop.atlas"
 PATH = "/org/freedesktop/portal/desktop"
 GTK = "org.freedesktop.impl.portal.desktop.gtk"
 FC = "org.freedesktop.impl.portal.FileChooser"
 REQ = "org.freedesktop.impl.portal.Request"
-FILESCAPE = os.environ.get('FILESCAPE_BIN') or shutil.which('filescape') or os.path.expanduser('~/.local/bin/filescape')
+ATLAS = os.environ.get('ATLAS_BIN') or shutil.which('atlas') or os.path.expanduser('~/.local/bin/atlas')
 
 XML = """<node>
  <interface name="org.freedesktop.impl.portal.FileChooser">
@@ -89,7 +89,7 @@ def save_file(params, inv):
         folder, name = os.path.dirname(current_file), os.path.basename(current_file)
     if not folder:
         folder = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOCUMENTS) or GLib.get_home_dir()
-    argv = [FILESCAPE, "--save", "--folder", folder, "--name", name, "--title", title or "Save"]
+    argv = [ATLAS, "--save", "--folder", folder, "--name", name, "--title", title or "Save"]
     if parent.startswith("x11:"):
         argv += ["--parent", parent]
     try:
@@ -124,7 +124,7 @@ def save_file(params, inv):
 
 
 def status_failed(p):
-    """not a choice or a cancel: a crash, or Filescape missing"""
+    """not a choice or a cancel: a crash, or Atlas missing"""
     return not p.get_if_exited() or p.get_exit_status() not in (0, 1)
 
 

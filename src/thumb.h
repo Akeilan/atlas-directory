@@ -1,4 +1,4 @@
-/* Filescape: making previews in the background. */
+/* Atlas: making previews in the background. */
 #ifndef FS_THUMB_H
 #define FS_THUMB_H
 #include <stdint.h>

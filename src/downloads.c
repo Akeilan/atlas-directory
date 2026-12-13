@@ -1,5 +1,5 @@
 #define _GNU_SOURCE
-/* Filescape: the browser's downloads under way. Firefox writes downloads.json
+/* Atlas: the browser's downloads under way. Firefox writes downloads.json
  * into its profile when a download starts or stops: for each one under way, the
  * file it will be, its full size, and the .part file it's filling. How much has
  * arrived is the .part file's size. */
@@ -59,7 +59,7 @@ void dl_init(void)
 {
     const char *home = g_get_home_dir();
     char p[PATH_MAX];
-    const char *extra = getenv("FILESCAPE_FIREFOX_PROFILES");   /* more, ':'-separated */
+    const char *extra = getenv("ATLAS_FIREFOX_PROFILES");   /* more, ':'-separated */
     if (extra) {
         char **v = g_strsplit(extra, ":", -1);
         for (char **q = v; *q; q++) if (**q) add_profile(*q);

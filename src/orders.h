@@ -1,4 +1,4 @@
-/* Filescape: remembering how each folder is arranged. */
+/* Atlas: remembering how each folder is arranged. */
 #ifndef FS_ORDERS_H
 #define FS_ORDERS_H
 #include "tree.h"

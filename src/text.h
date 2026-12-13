@@ -1,4 +1,4 @@
-/* Filescape: on-screen text. Queue text and panels, then text_flush() draws them all. */
+/* Atlas: on-screen text. Queue text and panels, then text_flush() draws them all. */
 #ifndef FS_TEXT_H
 #define FS_TEXT_H
 #include <stdint.h>

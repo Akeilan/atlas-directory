@@ -290,7 +290,7 @@ static void start_job(const char *what, const char *script, const char *const ar
     j->argv[n++] = strdup("sh");
     j->argv[n++] = strdup("-c");
     j->argv[n++] = strdup(script);
-    j->argv[n++] = strdup("filescape");
+    j->argv[n++] = strdup("atlas");
     for (int k = 0; args[k] && n < 23; k++) j->argv[n++] = strdup(args[k]);
     pthread_t th;
     if (pthread_create(&th, NULL, run_job, j)) { for (int k = 0; k < n; k++) free(j->argv[k]); free(j); return; }
@@ -305,7 +305,7 @@ void drives_mount(const char *dev)
 }
 
 /* The password goes from the system's password box straight to udisksctl;
- * Filescape never sees it. */
+ * Atlas never sees it. */
 void drives_unlock(const char *dev, const char *name)
 {
     char what[192], title[192];

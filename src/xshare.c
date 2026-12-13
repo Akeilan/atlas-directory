@@ -24,7 +24,7 @@ static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 enum { A_CLIPBOARD, A_TARGETS, A_TIMESTAMP, A_UTF8, A_TEXT, A_URIS, A_GNOME, A_INCR, A_PROP,
        A_AWARE, A_PROXY, A_XSEL, A_ENTER, A_POSITION, A_STATUS, A_LEAVE, A_DROP, A_FINISHED, A_COPY, A_MOVE, A_N };
 static const char *names[A_N] = {"CLIPBOARD", "TARGETS", "TIMESTAMP", "UTF8_STRING", "text/plain;charset=utf-8",
-    "text/uri-list", "x-special/gnome-copied-files", "INCR", "FILESCAPE_SEL", "XdndAware", "XdndProxy",
+    "text/uri-list", "x-special/gnome-copied-files", "INCR", "ATLAS_SEL", "XdndAware", "XdndProxy",
     "XdndSelection", "XdndEnter", "XdndPosition", "XdndStatus", "XdndLeave", "XdndDrop", "XdndFinished",
     "XdndActionCopy", "XdndActionMove"};
 static Atom A[A_N];

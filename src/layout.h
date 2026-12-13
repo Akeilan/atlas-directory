@@ -1,4 +1,4 @@
-/* Filescape: where everything stands in the landscape, and what gets drawn. */
+/* Atlas: where everything stands in the landscape, and what gets drawn. */
 #ifndef FS_LAYOUT_H
 #define FS_LAYOUT_H
 #include "tree.h"

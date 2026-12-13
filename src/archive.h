@@ -1,4 +1,4 @@
-/* Filescape: archives. Opened in place through gvfs (read-only), and made. */
+/* Atlas: archives. Opened in place through gvfs (read-only), and made. */
 #ifndef FS_ARCHIVE_H
 #define FS_ARCHIVE_H
 #include <stddef.h>

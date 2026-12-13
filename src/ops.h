@@ -1,4 +1,4 @@
-/* Filescape: things you do to files (move, copy, rename, new folder, Trash),
+/* Atlas: things you do to files (move, copy, rename, new folder, Trash),
  * each undoable, and re-reading a folder when it changes on disk. */
 #ifndef FS_OPS_H
 #define FS_OPS_H

@@ -1,4 +1,4 @@
-/* Filescape: the folder tree, as one flat array of nodes. */
+/* Atlas: the folder tree, as one flat array of nodes. */
 #ifndef FS_TREE_H
 #define FS_TREE_H
 #include <stdint.h>

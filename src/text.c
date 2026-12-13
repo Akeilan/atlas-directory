@@ -1,5 +1,5 @@
 #define _GNU_SOURCE
-/* Filescape: on-screen text (FreeType glyphs cached in one texture, drawn in one batch). */
+/* Atlas: on-screen text (FreeType glyphs cached in one texture, drawn in one batch). */
 #include "text.h"
 #include <epoxy/gl.h>
 #include <fontconfig/fontconfig.h>
@@ -62,7 +62,7 @@ int text_init(void)
 {
     char *path = find_font();
     if (!path || FT_Init_FreeType(&ft) || FT_New_Face(ft, path, 0, &face)) {
-        fprintf(stderr, "filescape: no usable font found\n");
+        fprintf(stderr, "atlas: no usable font found\n");
         return -1;
     }
     free(path);

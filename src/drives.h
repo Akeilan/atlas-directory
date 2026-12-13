@@ -1,4 +1,4 @@
-/* Filescape: the drives on this computer, and what's mounted where.
+/* Atlas: the drives on this computer, and what's mounted where.
  *
  * A thread sleeps until a disk comes or goes, a disc goes in, or something is
  * mounted or unmounted; then it reads lsblk again and wakes the main thread. */

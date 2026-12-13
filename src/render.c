@@ -1,4 +1,4 @@
-/* Filescape: drawing the landscape. Every block is one instance of a single cube,
+/* Atlas: drawing the landscape. Every block is one instance of a single cube,
  * so the whole scene is uploaded once and drawn in one call. */
 #include "render.h"
 #include "preview.h"
@@ -36,7 +36,7 @@ GLuint gl_program(const char *vs, const char *fs)
         if (!ok) {
             char log[2048];
             glGetShaderInfoLog(s, sizeof log, NULL, log);
-            fprintf(stderr, "filescape: shader error:\n%s\n", log);
+            fprintf(stderr, "atlas: shader error:\n%s\n", log);
             exit(1);
         }
         glAttachShader(p, s);

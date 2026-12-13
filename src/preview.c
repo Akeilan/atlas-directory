@@ -1,5 +1,5 @@
 #define _GNU_SOURCE
-/* Filescape: which blocks wear a preview, and the one in the pane.
+/* Atlas: which blocks wear a preview, and the one in the pane.
  *
  * Pictures, video and music with album art get a preview on their roof; every
  * other file wears the symbol for its type. Only blocks that are on screen and big enough to see get one, biggest first,

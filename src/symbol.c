@@ -1,5 +1,5 @@
 #define _GNU_SOURCE
-/* Filescape: the file type symbols on the roofs.
+/* Atlas: the file type symbols on the roofs.
  *
  * A shape for the kind of file, with its extension below. Drawn once per type, in
  * white on black: the block's own colour is added on the graphics card. */

@@ -1,4 +1,4 @@
-/* Filescape: the Trash (the freedesktop.org one, the same Nemo shows): putting
+/* Atlas: the Trash (the freedesktop.org one, the same Nemo shows): putting
  * things in, where they came from, putting them back, and the Trash folders on
  * other drives. */
 #ifndef FS_TRASH_H

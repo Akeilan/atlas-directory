@@ -1,4 +1,4 @@
-/* Filescape: what the blocks wear (a preview, or a symbol), and the preview in the pane. */
+/* Atlas: what the blocks wear (a preview, or a symbol), and the preview in the pane. */
 #ifndef FS_PREVIEW_H
 #define FS_PREVIEW_H
 #include "layout.h"

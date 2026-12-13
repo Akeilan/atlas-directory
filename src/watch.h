@@ -1,4 +1,4 @@
-/* Filescape: noticing changes on disk in the folders you can see. */
+/* Atlas: noticing changes on disk in the folders you can see. */
 #ifndef FS_WATCH_H
 #define FS_WATCH_H
 #include "tree.h"

@@ -1,11 +1,11 @@
 [Unit]
-Description=Filescape for "Show in folder" (org.freedesktop.FileManager1)
+Description=Atlas for "Show in folder" (org.freedesktop.FileManager1)
 # started with your user session, before the desktop starts Nemo's,
 # so this one answers and Nemo's waits in line behind it
 
 [Service]
-ExecStart=%h/.local/libexec/filescape-show
-Environment=FILESCAPE_BIN=%h/.local/bin/filescape
+ExecStart=%h/.local/libexec/atlas-show
+Environment=ATLAS_BIN=%h/.local/bin/atlas
 Restart=on-failure
 
 [Install]

@@ -892,7 +892,7 @@ static void bridge_crossings(Scene *s, uint32_t from)   /* the lines from this o
         if (zend > z) PUT(((Vec3){x, y, z}), ((Vec3){x, y, zend}));
     }
 #undef PUT
-    if (getenv("FILESCAPE_DEBUG_HOPS")) fprintf(stderr, "hops: %d crossings over %u lines\n", total, n);
+    if (getenv("ATLAS_DEBUG_HOPS")) fprintf(stderr, "hops: %d crossings over %u lines\n", total, n);
     free(across); free(hops);
     free(s->lines);
     s->lines = out; s->nlines = nout; s->cap_lines = cap;

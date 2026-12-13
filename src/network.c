@@ -41,7 +41,7 @@ static void poke(void)
 
 static void state_file(char *out, size_t n)
 {
-    snprintf(out, n, "%s/filescape/network", g_get_user_state_dir());
+    snprintf(out, n, "%s/atlas/network", g_get_user_state_dir());
 }
 
 static void save_state(void)               /* lock held */

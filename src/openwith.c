@@ -26,10 +26,10 @@ static int have(GAppInfo *a)
     return 0;
 }
 
-static int is_us(GAppInfo *a)            /* Filescape itself opens folders: no point listing it for files */
+static int is_us(GAppInfo *a)            /* Atlas itself opens folders: no point listing it for files */
 {
     const char *id = g_app_info_get_id(a);
-    return id && !strcmp(id, "filescape.desktop") && type && strcmp(type, "inode/directory");
+    return id && !strcmp(id, "atlas.desktop") && type && strcmp(type, "inode/directory");
 }
 
 static char **types;

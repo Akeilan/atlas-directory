@@ -1,10 +1,10 @@
-/* Filescape: network places, through the system's own network layer (gvfs).
+/* Atlas: network places, through the system's own network layer (gvfs).
  *
  * Each computer on the network is a "drive" of its own: its shared folders are
  * its partitions. Connected ones are read through gvfs's folder at
  * $XDG_RUNTIME_DIR/gvfs like any other folder. A thread looks round every few
  * seconds and wakes the main thread when anything changed. Passwords are typed
- * into the system's own box (zenity), and go from there to gvfs: Filescape
+ * into the system's own box (zenity), and go from there to gvfs: Atlas
  * never holds them. */
 #ifndef FS_NETWORK_H
 #define FS_NETWORK_H
@@ -19,7 +19,7 @@ void network_add(const char *uri);                         /* remember a place s
 void network_disconnect(const Drive *d);
 void network_forget(const Drive *d);                       /* disconnect, and stop remembering it */
 
-/* the helper side: run as `filescape --net-mount URI` / `--net-shares URI` */
+/* the helper side: run as `atlas --net-mount URI` / `--net-shares URI` */
 int  network_helper(int argc, char **argv);
 
 #endif
