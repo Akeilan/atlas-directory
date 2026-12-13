@@ -55,6 +55,9 @@ static const uint8_t WHITE[4] = {255, 255, 255, 255}, DIM[4] = {178, 171, 230, 2
 /* search: results gathered into one neighbourhood in front of the tree */
 #define MAX_RESULTS 2000
 static uint32_t results[MAX_RESULTS], nresults = 0, total_matches = 0;
+#define MAX_SCOPE 64
+static uint32_t scope[MAX_SCOPE], nscope = 0;   /* search only inside these folders; none: everywhere */
+static uint32_t shown_scope[MAX_SCOPE], nshown_scope = 0;   /* where the results on screen came from */
 static Spot spots[MAX_RESULTS], sbase;
 static char shown_query[256];
 static uint32_t marked = NONE;               /* glows after "go to its location" */
@@ -438,15 +441,54 @@ static void fly_to_results(void)
     fly_to(sbase.x, sbase.z, size + 8);
 }
 
+static int in_scope(const uint32_t *sc, uint32_t n, uint32_t i)
+{
+    if (!n) return 1;
+    for (uint32_t k = 0; k < n; k++) if (tree_within(&tree, i, sc[k]) && i != sc[k]) return 1;
+    return 0;
+}
+
+/* Where a search will look: the folders Ctrl-selected, or else the folder whose
+ * card is showing, or else everywhere. */
+static void pick_scope(void)
+{
+    nscope = 0;
+    for (uint32_t k = 0; k < nsel && nscope < MAX_SCOPE; k++)
+        if (tree_alive(&tree, sel[k]) && tree.n[sel[k]].kind == K_DIR && sel[k] != 0) scope[nscope++] = sel[k];
+    if (!nsel && inspected != NONE && inspected != 0 && tree_alive(&tree, inspected) && tree.n[inspected].kind == K_DIR)
+        scope[nscope++] = inspected;
+    for (uint32_t a = 0; a < nscope;) {          /* a folder inside another one chosen adds nothing */
+        int inside = 0;
+        for (uint32_t b = 0; b < nscope; b++) if (a != b && tree_within(&tree, scope[a], scope[b])) inside = 1;
+        if (inside) scope[a] = scope[--nscope]; else a++;
+    }
+}
+
+static void scope_words(const uint32_t *sc, uint32_t n, char *out, size_t cap)   /* "in Documents" */
+{
+    if (!n) { snprintf(out, cap, "everywhere"); return; }
+    if (n == 1) {                                /* long names shortened */
+        const char *nm = tree_name(&tree, sc[0]);
+        if (strlen(nm) > 32) snprintf(out, cap, "in %.29s…", nm); else snprintf(out, cap, "in %s", nm);
+        return;
+    }
+    snprintf(out, cap, "in %u folders", n);
+}
+
 static void run_search(const char *q)
 {
     nresults = total_matches = 0;
+    for (uint32_t k = 0; k < nscope; k++) {
+        if (!tree_alive(&tree, scope[k])) { scope[k--] = scope[--nscope]; continue; }
+    }
+    memcpy(shown_scope, scope, nscope * sizeof *scope);
+    nshown_scope = nscope;
     snprintf(shown_query, sizeof shown_query, "%s", q);
     if (q[0])
         for (uint32_t i = 1; i < tree.count; i++) {
             Node *n = &tree.n[i];
             if (!show_hidden && n->hidden) continue;
-            if (!strcasestr(tree_name(&tree, i), q) || !tree_alive(&tree, i)) continue;
+            if (!strcasestr(tree_name(&tree, i), q) || !tree_alive(&tree, i) || !in_scope(scope, nscope, i)) continue;
             total_matches++;
             if (nresults < MAX_RESULTS) results[nresults++] = i;
         }
@@ -1103,10 +1145,12 @@ static void draw_hud(void)
     else if (nresults || shown_query[0]) {
         char r[400], t1[32], t2[32];
         group(nresults, t1, sizeof t1); group(total_matches, t2, sizeof t2);
-        if (!total_matches) snprintf(r, sizeof r, "Nothing found for “%s”   Esc: clear", shown_query);
+        char w[300] = "";
+        if (nshown_scope) { w[0] = ' '; scope_words(shown_scope, nshown_scope, w + 1, sizeof w - 1); }
+        if (!total_matches) snprintf(r, sizeof r, "Nothing found for “%s”%s   Esc: clear", shown_query, w);
         else if (total_matches > nresults)
-            snprintf(r, sizeof r, "Biggest %s of %s results for “%s”   Esc: clear", t1, t2, shown_query);
-        else snprintf(r, sizeof r, "%s result%s for “%s”   Esc: clear", t1, nresults == 1 ? "" : "s", shown_query);
+            snprintf(r, sizeof r, "Biggest %s of %s results for “%s”%s   Esc: clear", t1, t2, shown_query, w);
+        else snprintf(r, sizeof r, "%s result%s for “%s”%s   Esc: clear", t1, nresults == 1 ? "" : "s", shown_query, w);
         text_draw(x + 16, 23, 14, r, PINK);
     }
     group(tree.files, b, sizeof b);
@@ -1120,7 +1164,11 @@ static void draw_hud(void)
     if (editing) {                       /* the text box */
         float bw = 560, bx = (win_w - (panel_on ? PANEL_W : 0) - bw) / 2;
         const uint8_t EDGE[4] = {255, 79, 216, 255}, BG[4] = {18, 14, 44, 240};
-        const char *what = editing == E_SEARCH ? "Search " : "Name ";
+        char where[300];
+        scope_words(scope, nscope, where, sizeof where);
+        char what[320];
+        if (editing == E_SEARCH) snprintf(what, sizeof what, "Search %s ", where);
+        else snprintf(what, sizeof what, "Name ");
         const char *hint = editing == E_SEARCH ? "Enter: find   Esc: cancel" : "Enter: rename   Esc: cancel";
         text_rect(bx - 1, 45, bw + 2, 46, EDGE);
         text_rect(bx, 46, bw, 44, BG);
@@ -1412,7 +1460,7 @@ int main(int argc, char **argv)
                     break;
                 }
                 if (k == SDLK_ESCAPE && carrying != NONE) { carrying = NONE; pressed_on = NONE; dragging = 0; break; }
-                if (k == SDLK_SLASH || (k == SDLK_f && ctrl)) { start_edit(E_SEARCH, NONE, "", k == SDLK_SLASH); break; }
+                if (k == SDLK_SLASH || (k == SDLK_f && ctrl)) { pick_scope(); start_edit(E_SEARCH, NONE, "", k == SDLK_SLASH); break; }
                 if (ctrl) break;
                 float step = cam.dist * 0.08f;
                 float fx = -sinf(cam.yaw), fz = -cosf(cam.yaw), rx = cosf(cam.yaw), rz = -sinf(cam.yaw);
