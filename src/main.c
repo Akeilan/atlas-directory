@@ -607,7 +607,7 @@ static void refresh_islands(void)
     nisl = 0;
     Island *h = &isl[nisl];
     memset(h, 0, sizeof *h);
-    h->nparts = 1; h->root[0] = 0;
+    h->nparts = 1; h->root[0] = 0; h->eject = -1;
     h->full[0] = home >= 0 ? fullness(&drv[home].parts[isl_home_part]) : -1;
     isl_drive[nisl] = home;
     snprintf(isl_key[nisl++], sizeof *isl_key, "start");
@@ -620,13 +620,17 @@ static void refresh_islands(void)
             isl_drive[nisl] = d;
             snprintf(isl_key[nisl], sizeof *isl_key, "%s", dv->dev);
             is->nparts = dv->nparts < ISLAND_PARTS ? dv->nparts : ISLAND_PARTS;
+            int eject = -1, spare = -1;          /* the eject button: on a mounted base with no other mark, if any */
             for (int p = 0; p < is->nparts; p++) {
                 const Part *q = &dv->parts[p];
                 is->root[p] = q->mounted ? root_for(q->mount) : NONE;
                 is->full[p] = fullness(q);
                 is->mark[p] = q->locked ? DW_LOCK : q->mounted && q->ro ? DW_RO : 0;
+                if (!is->mark[p] && q->mounted && eject < 0) eject = p;
+                if (!is->mark[p] && spare < 0) spare = p;
             }
-            is->eject = dv->removable || dv->rom;
+            if (eject < 0) eject = spare >= 0 ? spare : 0;
+            is->eject = (dv->removable || dv->rom) ? eject : -1;
             for (int o = 0; o < nold; o++)        /* things only ever move right: keep where they stood */
                 if (!strcmp(oldkey[o], isl_key[nisl]) && old[o].nparts == is->nparts)
                     memcpy(is->part_x, old[o].part_x, sizeof is->part_x);

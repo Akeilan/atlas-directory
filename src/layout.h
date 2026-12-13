@@ -34,7 +34,7 @@ typedef struct {
     uint32_t root[ISLAND_PARTS];        /* its folder in the tree, or NONE: not mounted */
     float    full[ISLAND_PARTS];        /* 0..1 for the gauge; < 0: no gauge */
     uint8_t  mark[ISLAND_PARTS];        /* 0, or DW_LOCK / DW_RO */
-    int      eject;                     /* 1: an eject button on the island's own ground (it ejects the whole drive) */
+    int      eject;                     /* which base wears the eject button; -1: none */
     float    part_x[ISLAND_PARTS];      /* where each stood: they only ever move right */
     /* out: where things ended up */
     float    base_x[ISLAND_PARTS], base_w[ISLAND_PARTS], base_d[ISLAND_PARTS];
