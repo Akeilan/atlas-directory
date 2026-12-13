@@ -1,5 +1,5 @@
 #define _GNU_SOURCE
-/* Filescape: making previews in the background.
+/* Atlas: making previews in the background.
  *
  * Pictures, video, PDFs, fonts, office files and album art go through the
  * desktop's own thumbnailers (/usr/share/thumbnailers) and the shared cache in
@@ -133,13 +133,13 @@ static void keep(GdkPixbuf *p, const char *uri, const char *size, int64_t mtime)
     cache_path(uri, size, path, sizeof path);
     snprintf(dir, sizeof dir, "%s/%s", cache_dir, size);
     g_mkdir_with_parents(dir, 0700);
-    snprintf(tmp, sizeof tmp, "%s/.filescape-XXXXXX", dir);
+    snprintf(tmp, sizeof tmp, "%s/.atlas-XXXXXX", dir);
     int fd = mkstemp(tmp);                       /* mode 0600, as the standard asks */
     if (fd < 0) return;
     close(fd);
     snprintf(when, sizeof when, "%lld", (long long)mtime);
     if (gdk_pixbuf_save(p, tmp, "png", NULL, "tEXt::Thumb::URI", uri, "tEXt::Thumb::MTime", when,
-                        "tEXt::Software", "Filescape", NULL) == FALSE || rename(tmp, path)) unlink(tmp);
+                        "tEXt::Software", "Atlas", NULL) == FALSE || rename(tmp, path)) unlink(tmp);
 }
 
 /* ---- running a thumbnailer -------------------------------------------------------------- */
@@ -181,7 +181,7 @@ static int run(char **argv)
 static GdkPixbuf *make(const char *cmd, const char *path, const char *uri, int px)
 {
     char tmp[PATH_MAX + 64], num[16];
-    snprintf(tmp, sizeof tmp, "%s/filescape-XXXXXX.png", g_get_tmp_dir());
+    snprintf(tmp, sizeof tmp, "%s/atlas-XXXXXX.png", g_get_tmp_dir());
     int fd = mkstemps(tmp, 4);
     if (fd < 0) return NULL;
     close(fd);
@@ -326,7 +326,7 @@ static void work(FT_Face face, ThumbJob *j, ThumbDone *r)
     if (cmd && uri) {
         if (j->maxw) p = cached(uri, "x-large", st.st_mtime);
         if (!p && !j->maxw && !(p = cached(uri, "large", st.st_mtime))) p = cached(uri, "x-large", st.st_mtime);
-        GdkPixbuf *failed = p ? NULL : cached(uri, "fail/filescape", st.st_mtime);
+        GdkPixbuf *failed = p ? NULL : cached(uri, "fail/atlas", st.st_mtime);
         if (failed) g_object_unref(failed);
         else if (!p && !(g_str_has_prefix(mime, "image/") && st.st_size > MAX_PICTURE)) {
             p = make(cmd, j->path, uri, j->maxw ? 512 : 256);
@@ -337,7 +337,7 @@ static void work(FT_Face face, ThumbJob *j, ThumbDone *r)
             else if (!q) {                       /* remember, so it isn't tried every time */
                 GdkPixbuf *no = gdk_pixbuf_new(GDK_COLORSPACE_RGB, FALSE, 8, 1, 1);
                 gdk_pixbuf_fill(no, 0);
-                keep(no, uri, "fail/filescape", st.st_mtime);
+                keep(no, uri, "fail/atlas", st.st_mtime);
                 g_object_unref(no);
             }
         }

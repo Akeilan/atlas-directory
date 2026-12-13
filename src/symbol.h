@@ -1,4 +1,4 @@
-/* Filescape: the file type symbols on the roofs. */
+/* Atlas: the file type symbols on the roofs. */
 #ifndef FS_SYMBOL_H
 #define FS_SYMBOL_H
 #include "tree.h"

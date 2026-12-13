@@ -1,4 +1,4 @@
-/* Filescape: archives.
+/* Atlas: archives.
  *
  * Opening one is gvfs's job: its archive backend (libarchive) shows the
  * archive as an ordinary read-only folder under $XDG_RUNTIME_DIR/gvfs, which

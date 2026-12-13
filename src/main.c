@@ -1,6 +1,6 @@
-/* Filescape: fly over your folders.
+/* Atlas: fly over your folders.
  *
- *   filescape [FOLDER]        (default: your home folder)
+ *   atlas [FOLDER]        (default: your home folder)
  *
  * Folders are platforms, files are blocks on them (wider = bigger), and the tree
  * of folders runs away from you. Scanning happens in the background; the
@@ -1054,7 +1054,7 @@ static void start_goto(void)                    /* where you are, marked: type o
 }
 
 /* ---- saving for another program ----------------------------------------------------
- * filescape --save [--folder DIR] [--name NAME] [--title TITLE]
+ * atlas --save [--folder DIR] [--name NAME] [--title TITLE]
  * The file to be saved shows as a glowing square where it will stand; type its
  * name, click a folder (or a file to replace) to put it there, Enter to save.
  * Prints the chosen path and exits 0; exits 1 if cancelled. Nothing is written:
@@ -2764,7 +2764,7 @@ static void draw_hud(void)
     nbtn = 0;
     /* top: where we are, and the scan */
     text_rect(0, 0, (float)win_w, 34, PANEL);
-    float x = text_draw(14, 23, 15, "FILESCAPE", CYAN);
+    float x = text_draw(14, 23, 15, "ATLAS", CYAN);
     if (focus != NONE && !tree_path(&tree, focus, a, sizeof a)) text_draw(x + 16, 23, 14, a, WHITE);
     else if (nresults || shown_query[0]) {
         char r[400], t1[32], t2[32];
@@ -3636,6 +3636,12 @@ static int spot_of(uint32_t id, float *ox, float *oz) { return spots_get(&tree, 
 
 int main(int argc, char **argv)
 {
+    {                                           /* once: what was kept under the old name (Filescape) */
+        char *was = g_build_filename(g_get_user_state_dir(), "filescape", NULL);
+        char *is = g_build_filename(g_get_user_state_dir(), "atlas", NULL);
+        if (!g_file_test(is, G_FILE_TEST_EXISTS) && g_file_test(was, G_FILE_TEST_IS_DIR)) rename(was, is);
+        g_free(was); g_free(is);
+    }
     if (argc > 2 && !strncmp(argv[1], "--net-", 6)) return network_helper(argc, argv);   /* connecting, for the window */
     spots_load();                               /* where every folder stood: before anything is laid out */
     layout_spot_get = spot_of;
@@ -3666,7 +3672,7 @@ int main(int argc, char **argv)
     }
     if (!strncmp(start, "file://", 7)) start += 7;
     if (!realpath(start, root)) {
-        fprintf(stderr, "filescape: can't open %s, showing your home folder\n", start);
+        fprintf(stderr, "atlas: can't open %s, showing your home folder\n", start);
         if (!realpath(home, root)) snprintf(root, sizeof root, "/");
     }
     struct stat st;
@@ -3693,8 +3699,8 @@ int main(int argc, char **argv)
     SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 1);
     SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 4);
     char title[PATH_MAX + 16];
-    if (save_mode) snprintf(title, sizeof title, "%s - Filescape", save_title);
-    else snprintf(title, sizeof title, "Filescape - %s", root);
+    if (save_mode) snprintf(title, sizeof title, "%s - Atlas", save_title);
+    else snprintf(title, sizeof title, "Atlas - %s", root);
     SDL_Window *win = SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, win_w, win_h,
                                        SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
     if (!win) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
@@ -3742,13 +3748,13 @@ int main(int argc, char **argv)
         cur_no = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_NO);
     }
     preview_init(&tree, wake_thumb);
-    if (watch_init(wake_watch)) fprintf(stderr, "filescape: can't watch for changes on disk\n");
-    if (drives_init(wake_drives)) fprintf(stderr, "filescape: can't watch for drives coming and going\n");
+    if (watch_init(wake_watch)) fprintf(stderr, "atlas: can't watch for changes on disk\n");
+    if (drives_init(wake_drives)) fprintf(stderr, "atlas: can't watch for drives coming and going\n");
     if (!save_mode) {
         char self[PATH_MAX];
         ssize_t sl = readlink("/proc/self/exe", self, sizeof self - 1);
         self[sl > 0 ? sl : 0] = 0;
-        if (network_init(wake_drives, self)) fprintf(stderr, "filescape: can't look round the network\n");
+        if (network_init(wake_drives, self)) fprintf(stderr, "atlas: can't look round the network\n");
     }
     refresh_islands();
 

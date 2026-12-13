@@ -1,4 +1,4 @@
-/* Filescape: drawing the landscape on the graphics card. */
+/* Atlas: drawing the landscape on the graphics card. */
 #ifndef FS_RENDER_H
 #define FS_RENDER_H
 #include "layout.h"

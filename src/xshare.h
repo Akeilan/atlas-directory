@@ -1,4 +1,4 @@
-/* Filescape: sharing files with other programs through X. The clipboard (copy
+/* Atlas: sharing files with other programs through X. The clipboard (copy
  * here, paste in Nemo or a chat, and back), and dragging files out of the window
  * onto other programs. It keeps its own connection and thread, apart from SDL's. */
 #ifndef FS_XSHARE_H

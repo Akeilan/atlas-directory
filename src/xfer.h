@@ -1,4 +1,4 @@
-/* Filescape: copying, moving and deleting for good, in the background: with
+/* Atlas: copying, moving and deleting for good, in the background: with
  * progress, a way to stop, and a question when a name is already taken. A move
  * to another drive copies, then removes the original once its copy is whole. */
 #ifndef FS_XFER_H

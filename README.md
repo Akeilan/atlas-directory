@@ -1,4 +1,4 @@
-# Filescape
+# Atlas
 
 Fly over your folders in 3D. Folders are platforms, files are blocks standing on
 them (wider = bigger, colour = kind of file), and the folder tree runs away from
@@ -13,15 +13,15 @@ off, the street is walked to its end before the road goes on (on each street the
 nearest one first; where two leave together, the left one first; the last may
 sit at the end of the road, a cul-de-sac). How long the streets run is planned
 for the smallest, squarest footprint for the least road; nothing is resized.
-Where folders stand is remembered (in ~/.local/state/filescape/places), so the
+Where folders stand is remembered (in ~/.local/state/atlas/places), so the
 map is the same each time it opens; a folder's subfolders are only planned
 again when they no longer read in order or no longer fit, such as when a new
 folder appears among them or one grows. Inspired by the 3D file browsers of the 1990s (SGI's FSN,
 fsv); new code, original look.
 
 ```bash
-make && make install        # menu entry "Filescape", program in ~/.local/bin
-filescape [FOLDER]          # default: your home folder
+make && make install        # menu entry "Atlas", program in ~/.local/bin
+atlas [FOLDER]          # default: your home folder
 ```
 
 | Mouse / key | Does |
@@ -46,7 +46,7 @@ filescape [FOLDER]          # default: your home folder
 | Wheel, + / − | zoom (over the list: scroll it) |
 | / or Ctrl+F | search names; every match gathers on one pink base to the left of your home drive's arm. Searches everywhere, or only inside the folder you clicked (or the folders Ctrl-selected), subfolders included |
 | Tab | back to the search results |
-| Shift+Tab | arrange the folder you clicked (or selected, or are at): by name, newest first, or grouped by type. Remembered (in `~/.local/state/filescape/arrangements`) |
+| Shift+Tab | arrange the folder you clicked (or selected, or are at): by name, newest first, or grouped by type. Remembered (in `~/.local/state/atlas/arrangements`) |
 | Esc | cancel, clear the selection, then clear the search |
 | F9 | show / hide the list |
 | F5 | re-read the folders on screen |
@@ -71,7 +71,7 @@ in the pane, including PDFs and the first lines of text files.
 
 **Drives:** every drive is an island of its own, and they stand in a plus round
 the computer at the middle, each joined to it by a road. The one holding your
-home folder is straight ahead (Filescape opens at the computer, looking at it);
+home folder is straight ahead (Atlas opens at the computer, looking at it);
 the next drive is on the right, the next on the left, the next behind, and any
 more go beside those. Each arm grows outwards, away from the computer, and
 stands just clear of the sides of the arms either side of it, so opening folders
@@ -81,7 +81,7 @@ on its drive's island, with its folders growing back from it, a gauge in front
 showing how full it is (pink above 90%), and its marks on the front-right corner:
 **eject** on removable drives (unmounts all of it, then it's safe to pull out),
 a **lock** on encrypted ones (click it and type the password in the system's own
-box; Filescape never sees it), a **crossed-out pencil** on read-only ones. A
+box; Atlas never sees it), a **crossed-out pencil** on read-only ones. A
 partition that isn't mounted is a dashed outline: double-click it to mount it.
 Islands appear and disappear by themselves as drives come and go; drives
 sharing an arm only ever move outwards from each other, so opening folders never
@@ -96,7 +96,7 @@ for one that doesn't: type an address (`192.168.1.20`, `\\server\share`,
 `sftp://me@host/path`, `ftp://host`) and press Enter. A phone or camera on USB
 shows up there too. Double-click a dashed base to connect; when a password is
 needed the box asks for it, and whether to remember it until you log out,
-forever (in the system keyring) or not at all. Filescape never keeps it. A place
+forever (in the system keyring) or not at all. Atlas never keeps it. A place
 you typed in is kept for next time once connecting worked. Network folders are
 read only when you open them, one folder at a time, so a slow server never holds
 up the map. The eject mark disconnects. There's no Trash on the network, so
@@ -176,20 +176,20 @@ you like; Remove the pin takes one away, and they all go when the window closes.
 A pinned folder can't be closed, and neither can a folder with a pinned one
 showing inside it.
 
-**Show in folder:** `make install-show-in-folder` makes Filescape answer when a
+**Show in folder:** `make install-show-in-folder` makes Atlas answer when a
 program asks the desktop to show a file in its folder (Firefox's "Show in
-folder", among others): Filescape opens on that folder with the file picked out
+folder", among others): Atlas opens on that folder with the file picked out
 and its details showing. A small service started as you log in holds the name
 programs ask for (org.freedesktop.FileManager1) before Nemo's desktop does;
 Nemo's waits behind it and answers again if it's removed
-(`make uninstall-show-in-folder`). `filescape FILE...` does the same by hand.
+(`make uninstall-show-in-folder`). `atlas FILE...` does the same by hand.
 
 **Downloads:** while Firefox downloads something (Firefox Glass or any Firefox
 profile), blocks fall out of the sky onto the folder it's saving into, the way a
 satellite comes down: level and high at first, then ever steeper. The first one
 draws the trail, the last one wipes it; how far along it is sits beside the
 folder, and "Download complete" says when it's in. (Firefox keeps the full size
-of each download in its profile's downloads.json; Filescape only reads it.)
+of each download in its profile's downloads.json; Atlas only reads it.)
 
 **Open with:** right-click a file (or several) and choose Open with… for the
 programs that can open it, the usual one first. Type to find any other program
@@ -209,8 +209,8 @@ Moving won't overwrite anything with the same name, won't put a folder inside
 itself, won't move between drives, and waits until the scan has finished.
 Pasting a copy next to its original names it "name (copy)".
 
-**As your file manager:** `make install` also registers Filescape for folders.
-To make it what opens folders: `xdg-mime default filescape.desktop inode/directory`;
+**As your file manager:** `make install` also registers Atlas for folders.
+To make it what opens folders: `xdg-mime default atlas.desktop inode/directory`;
 to go back to Nemo: `xdg-mime default nemo.desktop inode/directory`. Nemo still
 draws the desktop icons, and while it does, Firefox's "Show in folder" goes to Nemo.
 
@@ -231,7 +231,7 @@ lilac archives, orange programs, white everything else.
 
 ## Measured against fsv (2026-12-12, /usr: 560,853 entries, warm disk cache)
 
-| | fsv (tree view) | Filescape |
+| | fsv (tree view) | Atlas |
 | --- | --- | --- |
 | Scan until usable | 20.8 s (nothing shown until done) | 2.8 s (top folder shown at once) |
 | CPU time for the scan | 16.0 s | 2.0 s |
@@ -249,23 +249,23 @@ Needs: SDL2, libepoxy, FreeType, Fontconfig, OpenGL 3.3.
 
 ## As the Save dialog of other programs
 
-`make install-save-dialog` makes Filescape the desktop's Save dialog (through
+`make install-save-dialog` makes Atlas the desktop's Save dialog (through
 xdg-desktop-portal); `make uninstall-save-dialog` puts the usual one back.
 
-A program asking where to save gets Filescape at its suggested folder, with a
+A program asking where to save gets Atlas at its suggested folder, with a
 glowing square, light rays at its edges, where the new file will stand (in that
 folder's own arrangement). Type the name; click a folder to save there, or a file
-to replace it (Filescape asks before replacing); Enter saves, Esc cancels.
-Filescape only picks the place: the program writes the file itself.
+to replace it (Atlas asks before replacing); Enter saves, Esc cancels.
+Atlas only picks the place: the program writes the file itself.
 
 Opening files, and saving several at once, keep the usual dialog, and so does any
-save Filescape can't show. Programs that ask the portal: Flatpak apps, Firefox
+save Atlas can't show. Programs that ask the portal: Flatpak apps, Firefox
 with `widget.use-xdg-desktop-portal.file-picker = 1`, and (from the next login,
 through `GDK_DEBUG=portals` / `GTK_USE_PORTAL=1`) GTK apps built on
 GtkFileChooserNative or GtkFileDialog: Simple Scan, Celluloid, Calendar, Baobab,
 Seahorse, Zenity. Apps that draw their own GTK dialog
 (Xed, Pix, Xreader, LibreOffice) keep it.
 
-Run by hand: `filescape --save [--folder DIR] [--name NAME] [--title TITLE]`
+Run by hand: `atlas --save [--folder DIR] [--name NAME] [--title TITLE]`
 prints the chosen path and exits 0, or exits 1 when cancelled.
 

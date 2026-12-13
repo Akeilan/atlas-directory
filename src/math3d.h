@@ -1,4 +1,4 @@
-/* Filescape: the little bit of 3D maths it needs (column-major, like OpenGL). */
+/* Atlas: the little bit of 3D maths it needs (column-major, like OpenGL). */
 #ifndef FS_MATH_H
 #define FS_MATH_H
 #include <math.h>

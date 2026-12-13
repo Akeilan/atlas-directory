@@ -1,4 +1,4 @@
-/* Filescape: background folder scanning.
+/* Atlas: background folder scanning.
  *
  * The scan thread reads folders; the main thread owns the tree. The thread hands
  * over one folder's entries at a time, and the main thread adds them to the tree

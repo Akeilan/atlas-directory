@@ -1,11 +1,11 @@
 [Desktop Entry]
 Type=Application
-Name=Filescape
+Name=Atlas
 GenericName=3D File Landscape
 Comment=Fly over your folders and files in 3D
-Exec=filescape %f
-Icon=filescape
+Exec=atlas %f
+Icon=atlas
 Terminal=false
-StartupWMClass=filescape
+StartupWMClass=atlas
 Categories=Utility;FileTools;FileManager;
 MimeType=inode/directory;

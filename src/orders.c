@@ -1,8 +1,8 @@
 #define _GNU_SOURCE
-/* Filescape: remembering how each folder is arranged.
+/* Atlas: remembering how each folder is arranged.
  *
  * One line per folder that isn't in name order, "newest file:///..." or
- * "type file:///...", in ~/.local/state/filescape/arrangements. */
+ * "type file:///...", in ~/.local/state/atlas/arrangements. */
 #include "orders.h"
 #include <glib.h>
 #include <glib/gstdio.h>
@@ -16,7 +16,7 @@ static Known *known;
 static uint32_t nknown, capknown;
 static const char *WORD[O_COUNT] = {"name", "newest", "type"};
 
-static char *file_path(void) { return g_build_filename(g_get_user_state_dir(), "filescape", "arrangements", NULL); }
+static char *file_path(void) { return g_build_filename(g_get_user_state_dir(), "atlas", "arrangements", NULL); }
 
 static GHashTable *read_file(void)               /* path -> order */
 {
@@ -38,7 +38,7 @@ static GHashTable *read_file(void)               /* path -> order */
     return h;
 }
 
-/* Read again before writing, so two Filescapes open at once keep each other's. */
+/* Read again before writing, so two Atlass open at once keep each other's. */
 static void change_file(char **gone, uint32_t ngone, const Known **now, uint32_t n)
 {
     GHashTable *h = read_file();
@@ -59,7 +59,7 @@ static void change_file(char **gone, uint32_t ngone, const Known **now, uint32_t
     g_mkdir_with_parents(dir, 0700);
     GError *e = NULL;
     if (!g_file_set_contents_full(f, s->str, (gssize)s->len, G_FILE_SET_CONTENTS_CONSISTENT, 0600, &e)) {
-        g_printerr("filescape: can't save the arrangements: %s\n", e->message);
+        g_printerr("atlas: can't save the arrangements: %s\n", e->message);
         g_error_free(e);
     }
     g_free(dir); g_free(f);

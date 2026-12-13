@@ -1,4 +1,4 @@
-/* Filescape: the browser's downloads under way (Firefox keeps a list of them in
+/* Atlas: the browser's downloads under way (Firefox keeps a list of them in
  * its profile, with each one's full size and the .part file it's growing) */
 #ifndef FS_DOWNLOADS_H
 #define FS_DOWNLOADS_H

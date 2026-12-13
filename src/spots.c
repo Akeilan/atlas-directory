@@ -1,7 +1,7 @@
 #define _GNU_SOURCE
-/* Filescape: where every folder stands, from the folder it's in.
+/* Atlas: where every folder stands, from the folder it's in.
  *
- * One line per folder, "ox oz file:///...", in ~/.local/state/filescape/places.
+ * One line per folder, "ox oz file:///...", in ~/.local/state/atlas/places.
  * Folders not in the picture right now (a drive that's out, say) keep theirs. */
 #include "spots.h"
 #include <glib.h>
@@ -14,7 +14,7 @@
 typedef struct { float ox, oz; } Spot2;
 static GHashTable *known;                       /* path -> Spot2 */
 
-static char *file_path(void) { return g_build_filename(g_get_user_state_dir(), "filescape", "places", NULL); }
+static char *file_path(void) { return g_build_filename(g_get_user_state_dir(), "atlas", "places", NULL); }
 
 void spots_load(void)
 {

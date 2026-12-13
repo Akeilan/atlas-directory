@@ -1,8 +1,8 @@
 #!/usr/bin/python3 -I
-"""Filescape for "Show in folder".
+"""Atlas for "Show in folder".
 
 Answers org.freedesktop.FileManager1, the name programs such as Firefox call to
-show a file in its folder: Filescape opens on that folder with the file picked
+show a file in its folder: Atlas opens on that folder with the file picked
 out. Started by systemd as you log in, before the desktop, so it holds the name
 and Nemo's desktop waits behind it (and answers again if this one stops).
 """
@@ -15,7 +15,7 @@ from gi.repository import Gio, GLib
 
 NAME = "org.freedesktop.FileManager1"
 PATH = "/org/freedesktop/FileManager1"
-FILESCAPE = os.environ.get("FILESCAPE_BIN") or shutil.which("filescape") or os.path.expanduser("~/.local/bin/filescape")
+ATLAS = os.environ.get("ATLAS_BIN") or shutil.which("atlas") or os.path.expanduser("~/.local/bin/atlas")
 
 XML = """<node>
  <interface name="org.freedesktop.FileManager1">
@@ -55,11 +55,11 @@ def launch(bus, args, startup_id):
     if startup_id:
         env["DESKTOP_STARTUP_ID"] = startup_id
     try:
-        GLib.spawn_async([FILESCAPE] + args, envp=[f"{k}={v}" for k, v in env.items()],
+        GLib.spawn_async([ATLAS] + args, envp=[f"{k}={v}" for k, v in env.items()],
                          flags=GLib.SpawnFlags.SEARCH_PATH       # reaped for us: nothing left behind
                          | GLib.SpawnFlags.STDOUT_TO_DEV_NULL | GLib.SpawnFlags.STDERR_TO_DEV_NULL)
     except GLib.Error as e:
-        print("filescape-show: couldn't start Filescape:", e.message, flush=True)
+        print("atlas-show: couldn't start Atlas:", e.message, flush=True)
         return
 
 
@@ -83,13 +83,13 @@ def main():
     node = Gio.DBusNodeInfo.new_for_xml(XML)
 
     def acquired(bus, name):
-        print("filescape-show: answering", name, flush=True)
+        print("atlas-show: answering", name, flush=True)
 
     def bus_up(bus, name):
         bus.register_object(PATH, node.interfaces[0], on_call, None, None)
 
     def lost(bus, name):
-        print("filescape-show: waiting for", name, "(another file manager holds it)", flush=True)
+        print("atlas-show: waiting for", name, "(another file manager holds it)", flush=True)
 
     # Nemo can't be pushed off the name (it doesn't allow it), and neither can we:
     # whoever starts first answers, the other waits in line
