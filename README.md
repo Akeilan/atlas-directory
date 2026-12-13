@@ -91,6 +91,13 @@ it to Put back (Ctrl+Z puts it back in the Trash) or Delete for good; Empty
 clears the lot. Deleting for good always asks first. Drag things onto the button
 to put them in the Trash. Esc, or the button again, brings the list back.
 
+**Downloads:** while Firefox downloads something (Firefox Glass or any Firefox
+profile), blocks fall out of the sky onto the folder it's saving into, the way a
+satellite comes down: level and high at first, then ever steeper. The first one
+draws the trail, the last one wipes it; how far along it is sits beside the
+folder, and "Download complete" says when it's in. (Firefox keeps the full size
+of each download in its profile's downloads.json; Filescape only reads it.)
+
 **Open with:** right-click a file (or several) and choose Open with… for the
 programs that can open it, the usual one first. Type to find any other program
 by name. Tick "Always use it for this kind" before choosing to make that program

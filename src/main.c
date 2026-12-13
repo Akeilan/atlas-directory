@@ -34,6 +34,7 @@
 #include "xfer.h"
 #include "xshare.h"
 #include "openwith.h"
+#include "downloads.h"
 #include "layout.h"
 #include "math3d.h"
 #include "ops.h"
@@ -139,6 +140,8 @@ static int arc_phase;                         /* 0 none, 1 under way, 2 the last
 static int arc_cancelled;                     /* stopped from its menu: just take it away */
 static float arc_top[3];                      /* the top of the arc, for the percentage */
 static int arc_pct = -1, arc_paused, arc_top_shown;
+/* the browser's downloads, falling from the sky */
+static int dl_live;
 static int menu_xfer = 0;                     /* the menu is the transfer's: pause, cancel */
 static int ow_mode = 0, ow_make_usual = 0, ow_n = 0;
 static char ow_query[64];
@@ -2266,6 +2269,161 @@ static void draw_transfer(Mat4 vp, int w, int h)
     render_glow(vp, w, h, edges, ne, CYAN, 1.0f, 1.6f);
 }
 
+/* ---- downloads: blocks fall out of the sky onto the folder they're saved in, the
+ * way a satellite comes down: flat and high at first, then steeper and steeper.
+ * The first one draws the trail, the last one wipes it; how far along, by the base */
+
+typedef struct {
+    char    target[PATH_MAX];
+    int     phase;                            /* 1 arriving, 2 the last block is on its way */
+    double  clock, t_end;
+    int64_t total, have;
+    int     seen, ok;
+} Flight;
+#define MAX_FLIGHTS 8
+static Flight flights[MAX_FLIGHTS];
+static int nflights;
+static Download dls[16];
+static int ndls;
+
+static void fall_point(const float B[3], float R, float H, float u, float out[3])
+{
+    const float dx = -0.94f, dz = -0.34f;     /* in from the left, a little from beyond */
+    out[0] = B[0] + dx * R * (1 - u);
+    out[2] = B[2] + dz * R * (1 - u);
+    out[1] = B[1] + H * (1 - u * u * u);      /* level at first, falling ever faster */
+}
+
+static int fall_piece(const float B[3], float R, float Hh, float u0, float u1, float *seg)
+{
+    enum { SEGS = 64 };
+    int n = 0;
+    for (int k = 0; k < SEGS; k++) {
+        float a = (float)k / SEGS, b = (float)(k + 1) / SEGS;
+        if (b <= u0 || a >= u1) continue;
+        fall_point(B, R, Hh, a < u0 ? u0 : a, seg + n * 6);
+        fall_point(B, R, Hh, b > u1 ? u1 : b, seg + n * 6 + 3);
+        n++;
+    }
+    return n;
+}
+
+static void dl_update(double dt)
+{
+    static double last;
+    double t = now();
+    if (t - last >= 0.5) { ndls = dl_scan(dls, 16); last = t; }
+    for (int f = 0; f < nflights; f++) flights[f].seen = 0;
+    for (int d = 0; d < ndls; d++) {
+        Flight *fl = NULL;
+        for (int f = 0; f < nflights && !fl; f++) if (!strcmp(flights[f].target, dls[d].target)) fl = &flights[f];
+        if (!fl && nflights < MAX_FLIGHTS) {
+            fl = &flights[nflights++];
+            memset(fl, 0, sizeof *fl);
+            snprintf(fl->target, sizeof fl->target, "%s", dls[d].target);
+            fl->phase = 1;
+        }
+        if (!fl) continue;
+        fl->seen = 1; fl->total = dls[d].total; fl->have = dls[d].have;
+        if (fl->phase == 2) { fl->phase = 1; }    /* going again */
+    }
+    for (int f = 0; f < nflights; f++) {
+        Flight *fl = &flights[f];
+        if (fl->phase == 1 && !fl->seen) {      /* no longer downloading: arrived, or given up */
+            struct stat st;
+            fl->ok = stat(fl->target, &st) == 0 && st.st_size > 0;
+            if (fl->ok) { fl->phase = 2; fl->t_end = fl->clock; fl->have = fl->total > 0 ? fl->total : st.st_size; }
+            else fl->phase = 0;
+        }
+        if (fl->phase) fl->clock += dt;
+        if (fl->phase == 2 && fl->clock - fl->t_end >= ARC_TRAVEL) {
+            fl->phase = 0;
+            say("Download complete");
+        }
+        if (!fl->phase) { flights[f] = flights[--nflights]; f--; }
+    }
+    dl_live = nflights > 0;
+}
+
+static void draw_downloads(Mat4 vp, int w, int h)
+{
+    static uint32_t last_tick;
+    uint32_t tk = SDL_GetTicks();
+    double dt = last_tick ? (tk - last_tick) / 1000.0 : 0;
+    if (dt > 0.25) dt = 0.25;
+    last_tick = tk;
+    dl_update(dt);
+    const float CYAN[3] = {0.31f, 0.89f, 1.0f}, PINKF[3] = {1.0f, 0.31f, 0.85f};
+    float R = cam.dist * 0.6f, H = cam.dist * 0.3f;
+    for (int f = 0; f < nflights; f++) {
+        Flight *fl = &flights[f];
+        char dir[PATH_MAX];
+        snprintf(dir, sizeof dir, "%s", fl->target);
+        char *sl = strrchr(dir, '/');
+        if (sl) *(sl == dir ? sl + 1 : sl) = 0;
+        uint32_t b = shown_folder(dir);
+        if (b == NONE) continue;
+        float B[3] = {tree.n[b].x, PLATFORM_H, tree.n[b].z};
+        float head = (float)(fl->clock / ARC_TRAVEL), tail = fl->phase == 2 ? (float)((fl->clock - fl->t_end) / ARC_TRAVEL) : 0;
+        if (head > 1) head = 1;
+        if (tail > 1) tail = 1;
+        float frac = fl->total > 0 ? (float)fl->have / fl->total : 0;
+        if (fl->phase == 2) frac = 1;
+        if (frac > 1) frac = 1;
+        static float seg[64 * 6];
+        int n = fall_piece(B, R, H, tail, head, seg);
+        render_glow(vp, w, h, seg, n, CYAN, 0.35f, 6);
+        render_glow(vp, w, h, seg, n, CYAN, 0.8f, 1.5f);
+        if (fl->total > 0) {                    /* pink as far as it's got */
+            n = fall_piece(B, R, H, tail, frac < head ? frac : head, seg);
+            render_glow(vp, w, h, seg, n, PINKF, 0.35f, 10);
+            render_glow(vp, w, h, seg, n, PINKF, 1.0f, 2.5f);
+        }
+        float sz = tree.n[b].w * 0.18f;
+        if (sz < 0.8f) sz = 0.8f;
+        if (sz > 10) sz = 10;
+        static float edges[16 * 12 * 6];
+        int ne = 0;
+        double stop_at = fl->phase == 2 ? fl->t_end : fl->clock;
+        for (int k = 0; ; k++) {
+            double s0 = k * ARC_GAP;
+            int last = 0;
+            if (s0 > stop_at) { if (fl->phase != 2) break; s0 = fl->t_end; last = 1; }
+            float u = (float)((fl->clock - s0) / ARC_TRAVEL);
+            if (u >= 0 && u < 1 && ne < 15 * 12) {
+                float life = u > 0.92f ? (1 - u) / 0.08f : 1;
+                float P[3];
+                fall_point(B, R, H, u, P);
+                wire_cube(P, sz / 2 * life, u * 4.0f + k * 1.3f, u * 1.6f, edges, &ne);
+            }
+            if (last) break;
+        }
+        render_glow(vp, w, h, edges, ne, CYAN, 0.3f, 7);
+        render_glow(vp, w, h, edges, ne, CYAN, 1.0f, 1.6f);
+    }
+}
+
+static void draw_downloads_pct(Mat4 vp)
+{
+    for (int f = 0; f < nflights; f++) {
+        Flight *fl = &flights[f];
+        char dir[PATH_MAX];
+        snprintf(dir, sizeof dir, "%s", fl->target);
+        char *sl = strrchr(dir, '/');
+        if (sl) *(sl == dir ? sl + 1 : sl) = 0;
+        uint32_t b = shown_folder(dir);
+        float sx, sy, depth;
+        if (b == NONE || !project(vp, tree.n[b].x + tree.n[b].w / 2, PLATFORM_H, tree.n[b].z, view_w(), win_h, &sx, &sy, &depth)) continue;
+        char l[48];
+        if (fl->total > 0) snprintf(l, sizeof l, "%d%%", (int)(100.0 * (fl->phase == 2 ? 1 : (double)fl->have / fl->total)));
+        else human((uint64_t)fl->have, l, sizeof l);
+        float tw = text_width(22, l), x = sx + 16, y = sy + 8 + f * 32;   /* beside the folder it lands on */
+        text_rect(x - 8, y - 22, tw + 16, 30, (const uint8_t[4]){11, 8, 32, 200});
+        text_rect(x - 8, y + 7, tw + 16, 1, PINK);
+        text_draw(x, y, 22, l, WHITE);
+    }
+}
+
 static void draw_transfer_pct(Mat4 vp)
 {
     float sx, sy, depth;
@@ -2392,6 +2550,7 @@ int main(int argc, char **argv)
         SDL_RaiseWindow(win);
     }
     the_win = win;
+    dl_init();
     SDL_GLContext gl = SDL_GL_CreateContext(win);
     if (!gl) { fprintf(stderr, "OpenGL 3.3: %s\n", SDL_GetError()); return 1; }
     SDL_GL_SetSwapInterval(1);
@@ -2428,7 +2587,7 @@ int main(int argc, char **argv)
     double prev = now();
     while (running) {
         SDL_Event ev;
-        int animating = anim_t < 1 || arc_live;
+        int animating = anim_t < 1 || arc_live || dl_live;
         int busy = tree_changed || editing || ops_copying() || nchanged || want_previews;
         int have = animating || dirty ? SDL_PollEvent(&ev)
                  : SDL_WaitEventTimeout(&ev, carrying != NONE ? 20 : busy ? 100 : notice[0] ? 250 : 1000);
@@ -2834,7 +2993,11 @@ int main(int argc, char **argv)
             preview_update(&scene, view_proj(e), view_w(), win_h);
             want_previews = 0; last_want = t;
         }
-        if (arc_live) dirty = 1;                  /* the transfer's blocks are flying */
+        {                                         /* downloads: look now and then, even when nothing moves */
+            static double dl_look;
+            if (!save_mode && t - dl_look > 0.5) { dl_look = t; if (dl_live || dl_scan(dls, 16)) dirty = 1; }
+        }
+        if (arc_live || dl_live) dirty = 1;                  /* the transfer's blocks are flying */
         if (!dirty) continue;
 
         float eye[3];
@@ -2860,6 +3023,7 @@ int main(int argc, char **argv)
         uint32_t lit = carrying != NONE || dropping ? drop_target() : hover != NONE ? hover : drv_hover != NONE ? drv_hover : save_mode ? NONE : marked;
         render_scene(vp, eye, cam.dist, lit, focus, view_w(), win_h);
         draw_transfer(vp, view_w(), win_h);
+        if (!save_mode) draw_downloads(vp, view_w(), win_h);
         if (ghost_shown()) {
             const Node *g = &tree.n[ghost];
             render_rays(vp, g->x, PLATFORM_H + g->h, g->z, g->w);
@@ -2867,6 +3031,7 @@ int main(int argc, char **argv)
         glViewport(0, 0, win_w, win_h);
         draw_labels(vp);
         draw_transfer_pct(vp);
+        draw_downloads_pct(vp);
         draw_panel();
         if (pic_state == PV_READY) {            /* over the card, under any menu */
             text_flush(win_w, win_h);
