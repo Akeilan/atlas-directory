@@ -1100,18 +1100,25 @@ static void place_sky(Tree *t, Scene *s, Island *isl, int nisl, Rect **placed, u
         is->arm = 0; is->road_z = cz + dz; is->sky_dz = dz; is->sky_bx = mid + dx;
         /* the beam: from the top of the computer up to the middle of its road */
         float bx = mid + dx, bz = cz + dz;
-        for (int ln = 0; ln < 3; ln++) {
+        for (int ln = 0; ln < 3; ln++) {            /* three side by side, cut into dashes */
             float o = (ln - 1) * 0.12f;
-            grow((void **)&s->lines, &s->cap_lines, s->nlines + 2, sizeof(Vec3));
-            s->lines[s->nlines++] = (Vec3){s->hubx + 3.0f + o, 4.0f, s->hubz - 0.6f};
-            s->lines[s->nlines++] = (Vec3){bx + o, SKY_Y + LINE_Y, bz};
+            Vec3 a = {s->hubx + 3.0f + o, 4.0f, s->hubz - 0.6f}, b = {bx + o, SKY_Y + LINE_Y, bz};
+            float dx3 = b.x - a.x, dy3 = b.y - a.y, dz3 = b.z - a.z;
+            float len = sqrtf(dx3 * dx3 + dy3 * dy3 + dz3 * dz3);
+            const float DASH = 1.2f, SPACE = 0.8f;
+            for (float u = 0; u < len; u += DASH + SPACE) {
+                float u1 = u + DASH < len ? u + DASH : len;
+                grow((void **)&s->beams, &s->cap_beams, s->nbeams + 2, sizeof(Vec3));
+                s->beams[s->nbeams++] = (Vec3){a.x + dx3 * u / len, a.y + dy3 * u / len, a.z + dz3 * u / len};
+                s->beams[s->nbeams++] = (Vec3){a.x + dx3 * u1 / len, a.y + dy3 * u1 / len, a.z + dz3 * u1 / len};
+            }
         }
     }
 }
 
 void layout_build(Tree *t, Scene *s, int show_hidden, Island *isl, int nisl)
 {
-    s->nboxes = s->nlines = s->ndirs = s->ngroups = 0;
+    s->nboxes = s->nlines = s->ndirs = s->ngroups = s->nbeams = 0;
     s->minx = s->minz = 1e30f;
     s->maxx = s->maxz = -1e30f;
     for (int a = 0; a < 4; a++) {                       /* each arm in its own frame, until turned */

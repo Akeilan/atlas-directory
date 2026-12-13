@@ -16,11 +16,11 @@ static GLint ru_vp, ru_c, ru_hs, ru_t;
 static GLuint cube_vbo, inst_vbo, box_vao, pick_vao, line_vao, line_vbo, grid_vao;
 static GLuint pick_fbo, pick_col, pick_depth;
 static int pick_w, pick_h;
-static uint32_t nboxes, nlines;
+static uint32_t nboxes, nlines, nbeams;
 static GLuint layer_vbo, tiles, pic_prog, pic_vao, pic_tex;
 static GLint pic_rect, pic_screen;
 static int pic_w, pic_h;
-static GLint bu_time, bu_vp, bu_eye, bu_hover, bu_focus, pu_vp, lu_vp, lu_eye, gu_vp, gu_eye, bu_fog, lu_fog, gu_fog;
+static GLint bu_time, bu_vp, bu_eye, bu_hover, bu_focus, pu_vp, lu_vp, lu_eye, gu_vp, gu_eye, bu_fog, lu_fog, gu_fog, lu_col;
 
 GLuint gl_program(const char *vs, const char *fs)
 {
@@ -149,7 +149,8 @@ static const char *LINE_VS =
 static const char *LINE_FS =
     "#version 330 core\n"
     "in vec3 wpos; out vec4 o;\n" FOG
-    "void main(){ o = vec4(mix(vec3(1.0,0.31,0.85), " BG ", fog(wpos)), 1.0); }\n";
+    "uniform vec3 col;\n"
+    "void main(){ o = vec4(mix(col, " BG ", fog(wpos)), 1.0); }\n";
 
 static const char *GRID_VS =
     "#version 330 core\n"
@@ -314,6 +315,7 @@ void render_init(void)
     gu_eye = glGetUniformLocation(grid_prog, "eye");
     bu_fog = glGetUniformLocation(box_prog, "fogd");
     lu_fog = glGetUniformLocation(line_prog, "fogd");
+    lu_col = glGetUniformLocation(line_prog, "col");
     gu_fog = glGetUniformLocation(grid_prog, "fogd");
 
     float v[36 * 6];
@@ -361,9 +363,14 @@ void render_upload(const Scene *s)
     glBindBuffer(GL_ARRAY_BUFFER, inst_vbo);
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)s->nboxes * (GLsizeiptr)sizeof(Box), s->boxes, GL_STATIC_DRAW);
     glBindBuffer(GL_ARRAY_BUFFER, line_vbo);
-    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)s->nlines * (GLsizeiptr)sizeof(Vec3), s->lines, GL_STATIC_DRAW);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(s->nlines + s->nbeams) * (GLsizeiptr)sizeof(Vec3), NULL, GL_STATIC_DRAW);
+    glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)s->nlines * (GLsizeiptr)sizeof(Vec3), s->lines);
+    if (s->nbeams)                               /* the beams after the roads, in the same buffer */
+        glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)s->nlines * (GLintptr)sizeof(Vec3),
+                        (GLsizeiptr)s->nbeams * (GLsizeiptr)sizeof(Vec3), s->beams);
     nboxes = s->nboxes;
     nlines = s->nlines;
+    nbeams = s->nbeams;
 }
 
 void render_scene(Mat4 vp, const float eye[3], float dist, uint32_t hover, uint32_t focus, int w, int h)
@@ -388,7 +395,12 @@ void render_scene(Mat4 vp, const float eye[3], float dist, uint32_t hover, uint3
     glUniform2f(lu_fog, fs, fr);
     glBindVertexArray(line_vao);
     glLineWidth(1.5f);
+    glUniform3f(lu_col, 1.0f, 0.31f, 0.85f);         /* the roads: neon pink */
     glDrawArrays(GL_LINES, 0, (GLsizei)nlines);
+    if (nbeams) {                                    /* up to the network: neon blue, dashed */
+        glUniform3f(lu_col, 0.31f, 0.89f, 1.0f);
+        glDrawArrays(GL_LINES, (GLint)nlines, (GLsizei)nbeams);
+    }
 
     glUseProgram(box_prog);
     glUniformMatrix4fv(bu_vp, 1, GL_FALSE, vp.m);
