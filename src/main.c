@@ -48,6 +48,7 @@
 #include "watch.h"
 #include "network.h"
 #include "archive.h"
+#include <gio/gio.h>
 #include <glib.h>
 
 extern char **environ;
@@ -136,7 +137,7 @@ static uint32_t panel_hover = NONE;          /* row under the pointer: a node, o
 /* right-click menu */
 enum { A_OPEN, A_GOTO, A_NEMO, A_CUT, A_COPY, A_PASTE, A_RENAME, A_TRASH, A_NEWDIR, A_PATH, A_SELALL, A_RESTORE, A_PURGE, A_EMPTY,
        A_OPENWITH, A_OWUSUAL, A_NOTHING, A_PAUSE, A_CANCEL, A_PIN, A_UNPIN, A_CONNECT,
-       A_XHERE, A_XTO, A_COMPRESS, A_ZIP, A_TXZ, A_7Z, A_NEWFILE, A_EMPTYFILE, A_GOPATH, A_TMPL = 60, A_APP = 100 };
+       A_XHERE, A_XTO, A_COMPRESS, A_ZIP, A_TXZ, A_7Z, A_NEWFILE, A_EMPTYFILE, A_GOPATH, A_TERM, A_TMPL = 60, A_APP = 100 };
 typedef struct { int act; char label[96]; } Item;
 #define MENU_MAX 24
 static Item menu_items[MENU_MAX];
@@ -463,6 +464,45 @@ static void open_in_nemo(uint32_t i)
     if (tree.n[i].kind != K_DIR) { char *sl = strrchr(path, '/'); if (sl && sl != path) *sl = 0; }   /* a file: its folder */
     char *argv[] = {"nemo", path, NULL};
     spawn(argv);
+}
+
+/* the terminal the desktop is set to use (Cinnamon's setting, as Nemo reads it),
+ * opened in a folder */
+static void open_in_terminal(uint32_t i)
+{
+    char path[PATH_MAX];
+    if (i == NONE || tree_path(&tree, i, path, sizeof path)) return;
+    if (tree.n[i].kind != K_DIR) { char *sl = strrchr(path, '/'); if (sl && sl != path) *sl = 0; }   /* a file: its folder */
+    char *term = NULL;
+    static const char *schemas[] = {"org.cinnamon.desktop.default-applications.terminal",
+                                    "org.gnome.desktop.default-applications.terminal"};
+    GSettingsSchemaSource *src = g_settings_schema_source_get_default();
+    for (int k = 0; k < 2 && !term && src; k++) {
+        GSettingsSchema *sc = g_settings_schema_source_lookup(src, schemas[k], TRUE);
+        if (!sc) continue;
+        GSettings *gs = g_settings_new(schemas[k]);
+        term = g_settings_get_string(gs, "exec");
+        g_object_unref(gs);
+        g_settings_schema_unref(sc);
+        char *found = term && *term ? g_find_program_in_path(term) : NULL;
+        if (!found) { g_free(term); term = NULL; }
+        g_free(found);
+    }
+    static const char *usual[] = {"x-terminal-emulator", "gnome-terminal", "mate-terminal", "xfce4-terminal",
+                                  "konsole", "tilix", "kitty", "alacritty", "xterm"};
+    for (size_t k = 0; !term && k < sizeof usual / sizeof *usual; k++) {
+        char *f = g_find_program_in_path(usual[k]);
+        if (f) { g_free(f); term = g_strdup(usual[k]); }
+    }
+    if (!term) { say("No terminal program found"); return; }
+    char *argv[] = {term, NULL};                /* it starts where it's started from */
+    GError *err = NULL;
+    if (!g_spawn_async(path, argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL,
+                       NULL, NULL, NULL, &err)) {
+        sayf("Couldn't open %s: %s", term, err->message);
+        g_error_free(err);
+    }
+    g_free(term);
 }
 
 /* ---- selection ----------------------------------------------------------------- */
@@ -1807,6 +1847,7 @@ static void open_menu(uint32_t target, int x, int y)
         if (!tr && !ro) add_item(A_NEWFILE, "New file here…");
         if (!tr && !ro && (nclip || xshare_has_files())) add_item(A_PASTE, clip_cut && xshare_ours() ? "Move here (paste)" : "Paste here");
         add_item(A_SELALL, "Select everything here");
+        if (!tr) add_item(A_TERM, "Open a terminal here");
         add_item(A_NEMO, "Open this folder in Nemo");
         add_item(A_GOPATH, "Go to a path…   Ctrl+L");
         if (!save_mode) add_item(A_CONNECT, "Connect to a server…");
@@ -1836,6 +1877,7 @@ static void open_menu(uint32_t target, int x, int y)
         if (n == 1 && dir && !in_trash(target) && !trash_root(target))
             add_item(pinned(target) ? A_UNPIN : A_PIN, pinned(target) ? "Remove the pin" : "Pin location");
         if (n == 1) add_item(A_PATH, "Copy its path");
+        if (n == 1 && dir && !in_trash(target) && !trash_root(target)) add_item(A_TERM, "Open in Terminal");
         if (n == 1) add_item(A_NEMO, dir ? "Open in Nemo" : "Show in Nemo");
     }
     menu_open = 1; ow_mode = 0; menu_xfer = 0;
@@ -1948,6 +1990,7 @@ static void menu_do(int k)
     case A_OPEN:   open_node(t); break;
     case A_GOTO:   go_to_location(t); break;
     case A_NEMO:   open_in_nemo(t == NONE ? here() : t); break;
+    case A_TERM:   open_in_terminal(t == NONE ? here() : t); break;
     case A_CONNECT: start_edit(E_CONNECT, NONE, "", 0); break;
     case A_GOPATH: start_goto(); break;
     case A_XHERE:  arch_open(t, AX_HERE); break;

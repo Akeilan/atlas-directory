@@ -40,7 +40,7 @@ filescape [FOLDER]          # default: your home folder
 | Ctrl+L | type a path to go to (Tab finishes names) |
 | Ctrl+A | select everything in the folder you're at |
 | Ctrl+Z | undo: moves, Trash, renames, new folders, copies (the copies go to the Trash) |
-| Right-click | menu with all of the above, plus Copy its path and Open in Nemo |
+| Right-click | menu with all of the above, plus Copy its path, Open in Terminal and Open in Nemo |
 | Drag empty ground | slide around |
 | Right-drag | turn around |
 | Wheel, + / − | zoom (over the list: scroll it) |
@@ -102,6 +102,10 @@ read only when you open them, one folder at a time, so a slow server never holds
 up the map. The eject mark disconnects. There's no Trash on the network, so
 Delete there offers Delete for good, and says so before it does. Copies to or
 from the network travel down the beam and along the roads. F shows the sky too.
+
+**Terminal:** right-click a folder for **Open in Terminal**, or the ground
+for **Open a terminal here**: the terminal the desktop is set to use (the same
+setting Nemo reads; gnome-terminal here) opens in that folder.
 
 **Typing a path:** Ctrl+L (or right-click the ground: Go to a path…) opens a
 box holding where you are, marked: type over it, or press End to add to it.
