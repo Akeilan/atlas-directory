@@ -20,7 +20,7 @@ static SayFn say;
 
 /* ---- undo -------------------------------------------------------------------- */
 
-enum { U_MOVE, U_TRASH, U_RENAME, U_NEWDIR, U_XFER, U_RESTORE, U_NEWFILE, U_NEWLINK };
+enum { U_MOVE, U_TRASH, U_RENAME, U_NEWDIR, U_XFER, U_RESTORE, U_NEWFILE, U_NEWLINK, U_RENAMES };
 
 typedef struct {
     int kind, n;
@@ -298,6 +298,67 @@ int ops_rename(uint32_t i, const char *name)
     return 1;
 }
 
+/* several at once: each ids[k] to names[k]. All or none: first each to a
+ * temporary name, then each to its new one (so names can trade places); if
+ * anything fails, whatever was done is put back. err: why not. */
+static int rename_set(const uint32_t *ids, char *const *names, int n, char *err, size_t el)
+{
+    char (*src)[PATH_MAX] = calloc((size_t)n, PATH_MAX), (*tmp)[PATH_MAX] = calloc((size_t)n, PATH_MAX),
+         (*dst)[PATH_MAX] = calloc((size_t)n, PATH_MAX);
+    int ok = 0, k, done1 = 0, done2 = 0;
+    if (!src || !tmp || !dst) { snprintf(err, el, "out of memory"); goto out; }
+    for (k = 0; k < n; k++) {
+        char dir[PATH_MAX];
+        const char *nm = names[k];
+        if (!nm[0] || strchr(nm, '/') || !strcmp(nm, ".") || !strcmp(nm, "..") || strlen(nm) > NAME_MAX) {
+            snprintf(err, el, "\"%s\" can't be a name", nm); goto out;
+        }
+        if (!tree_alive(T, ids[k]) || T->n[ids[k]].parent == NONE || tree_path(T, ids[k], src[k], PATH_MAX) ||
+            tree_path(T, T->n[ids[k]].parent, dir, sizeof dir) || join(dst[k], PATH_MAX, dir, nm) ||
+            snprintf(tmp[k], PATH_MAX, "%s/.atlas-renaming-%d-%d", dir, (int)getpid(), k) >= PATH_MAX) {
+            snprintf(err, el, "couldn't find %s", tree_name(T, ids[k])); goto out;
+        }
+    }
+    for (k = 0; k < n; k++) {                     /* no two the same, and nothing else in the way */
+        for (int q = 0; q < k; q++) if (!strcmp(dst[q], dst[k])) { snprintf(err, el, "two would both be called %s", names[k]); goto out; }
+        int theirs = 0;
+        for (int q = 0; q < n; q++) if (!strcasecmp(src[q], dst[k])) theirs = 1;
+        if (!theirs && exists(dst[k])) { snprintf(err, el, "there's already a %s there", names[k]); goto out; }
+    }
+    for (; done1 < n; done1++) if (rename(src[done1], tmp[done1])) break;
+    if (done1 == n) for (; done2 < n; done2++) if (rename(tmp[done2], dst[done2])) break;
+    if (done1 < n || done2 < n) {                  /* put back what was done */
+        snprintf(err, el, "%s", strerror(errno));
+        for (k = done2 - 1; k >= 0; k--) rename(dst[k], tmp[k]);
+        for (k = done1 - 1; k >= 0; k--) rename(tmp[k], src[k]);
+        goto out;
+    }
+    for (k = 0; k < n; k++) tree_rename(T, ids[k], names[k]);
+    ok = 1;
+out:
+    free(src); free(tmp); free(dst);
+    return ok;
+}
+
+int ops_rename_many(const uint32_t *ids, char *const *names, int n)
+{
+    char err[300] = "";
+    if (n <= 0) return 0;
+    char **old = calloc((size_t)n, sizeof *old);
+    for (int k = 0; k < n; k++) old[k] = strdup(tree_alive(T, ids[k]) ? tree_name(T, ids[k]) : "");
+    int ok = rename_set(ids, names, n, err, sizeof err);
+    if (ok) {
+        Op *o = push_op(U_RENAMES, n);
+        for (int k = 0; k < n; k++) { o->id[k] = ids[k]; o->name[k] = old[k]; }
+        sayf("Renamed %d   Ctrl+Z: undo", n);
+    } else {
+        for (int k = 0; k < n; k++) free(old[k]);
+        sayf("Didn't rename them: %s", err);
+    }
+    free(old);
+    return ok;
+}
+
 uint32_t ops_new_folder(uint32_t parent) { return ops_make_folder(parent, NULL); }
 
 uint32_t ops_make_folder(uint32_t parent, const char *base)
@@ -473,6 +534,12 @@ int ops_undo(void)
         }
         if (changed) { sayf("Took %s back out of the Trash", o->n == 1 ? tree_name(T, o->id[0]) : "them"); resync_trash(); }
         break;
+    case U_RENAMES: {
+        char err[300] = "";
+        if (rename_set(o->id, o->name, o->n, err, sizeof err)) { sayf("Renamed %d back", o->n); changed = 1; }
+        else sayf("Couldn't rename them back: %s", err);
+        break;
+    }
     case U_RENAME: {
         uint32_t i = o->id[0];
         if (!tree_alive(T, i) || tree_path(T, i, from, sizeof from) ||
