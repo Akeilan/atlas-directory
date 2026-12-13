@@ -111,6 +111,8 @@ static uint32_t marked = NONE;               /* glows after "go to its location"
 enum { E_NONE, E_SEARCH, E_RENAME, E_SAVE, E_CONNECT };
 static int editing = E_NONE, swallow_key = 0;
 static char edit_buf[1024];
+static char edit_tail[NAME_MAX + 1];         /* a new thing's extension, kept aside while its name is typed */
+static int edit_fresh;                        /* the name is still the made-up one: typing replaces it */
 static uint32_t edit_target = NONE;
 
 /* selection (pink) and the clipboard */
@@ -134,7 +136,7 @@ static uint32_t panel_hover = NONE;          /* row under the pointer: a node, o
 /* right-click menu */
 enum { A_OPEN, A_GOTO, A_NEMO, A_CUT, A_COPY, A_PASTE, A_RENAME, A_TRASH, A_NEWDIR, A_PATH, A_SELALL, A_RESTORE, A_PURGE, A_EMPTY,
        A_OPENWITH, A_OWUSUAL, A_NOTHING, A_PAUSE, A_CANCEL, A_PIN, A_UNPIN, A_CONNECT,
-       A_XHERE, A_XTO, A_COMPRESS, A_ZIP, A_TXZ, A_7Z, A_APP = 100 };
+       A_XHERE, A_XTO, A_COMPRESS, A_ZIP, A_TXZ, A_7Z, A_NEWFILE, A_EMPTYFILE, A_TMPL = 60, A_APP = 100 };
 typedef struct { int act; char label[96]; } Item;
 #define MENU_MAX 24
 static Item menu_items[MENU_MAX];
@@ -983,6 +985,7 @@ static void drive_words(uint32_t id, char *name, size_t nl, char *line, size_t l
 static void start_edit(int mode, uint32_t target, const char *initial, int swallow)
 {
     editing = mode; edit_target = target; swallow_key = swallow;
+    edit_tail[0] = 0; edit_fresh = 0;
     snprintf(edit_buf, sizeof edit_buf, "%s", initial ? initial : "");
     SDL_StartTextInput();
 }
@@ -1192,6 +1195,10 @@ static void end_edit(int accept)
     editing = E_NONE;
     SDL_StopTextInput();
     if (!accept) return;
+    if (mode == E_RENAME && edit_tail[0]) {     /* the extension back on; nothing typed before it: as it was */
+        if (!edit_buf[0]) return;
+        if (strlen(edit_buf) + strlen(edit_tail) <= NAME_MAX) strcat(edit_buf, edit_tail);
+    }
     if (mode == E_SEARCH) run_search(edit_buf);
     else if (mode == E_RENAME && ops_rename(edit_target, edit_buf)) relayout_soon();
     else if (mode == E_CONNECT) {
@@ -1577,6 +1584,19 @@ static void do_rename(uint32_t i)
     start_edit(E_RENAME, i, tree_name(&tree, i), 0);
 }
 
+/* naming something just made: its made-up name is marked, the first key replaces it,
+ * and a file's extension stays put */
+static void name_new(uint32_t f)
+{
+    start_edit(E_RENAME, f, tree_name(&tree, f), 0);
+    edit_fresh = 1;
+    char *dot = strrchr(edit_buf, '.');
+    if (tree.n[f].kind != K_DIR && dot && dot != edit_buf) {
+        snprintf(edit_tail, sizeof edit_tail, "%s", dot);
+        *dot = 0;
+    }
+}
+
 static void do_new_folder(uint32_t in)
 {
     if (in == NONE) in = here();
@@ -1585,7 +1605,50 @@ static void do_new_folder(uint32_t in)
     uint32_t f = ops_new_folder(in);
     if (f == NONE) return;
     relayout_soon();
-    start_edit(E_RENAME, f, tree_name(&tree, f), 0);
+    name_new(f);
+}
+
+/* ---- new files: empty, or from ~/Templates ---------------------------------------- */
+
+#define TMPL_MAX 20
+static char tmpl_path[TMPL_MAX][PATH_MAX];
+static int ntmpl;
+
+static int tmpl_cmp(const void *a, const void *b) { return g_utf8_collate(a, b); }
+
+static void tmpl_scan(void)                     /* the templates, by name: plain files, not hidden */
+{
+    ntmpl = 0;
+    const char *d = g_get_user_special_dir(G_USER_DIRECTORY_TEMPLATES);
+    char *fallback = NULL;
+    if (!d || !strcmp(d, g_get_home_dir())) d = fallback = g_build_filename(g_get_home_dir(), "Templates", NULL);
+    GDir *dir = g_dir_open(d, 0, NULL);
+    const char *nm;
+    char names[TMPL_MAX][PATH_MAX];
+    while (dir && ntmpl < TMPL_MAX && (nm = g_dir_read_name(dir))) {
+        if (nm[0] == '.') continue;
+        char p[PATH_MAX];
+        struct stat st;
+        snprintf(p, sizeof p, "%s/%s", d, nm);
+        if (stat(p, &st) || !S_ISREG(st.st_mode)) continue;
+        snprintf(names[ntmpl++], PATH_MAX, "%s", p);
+    }
+    if (dir) g_dir_close(dir);
+    qsort(names, (size_t)ntmpl, PATH_MAX, tmpl_cmp);
+    memcpy(tmpl_path, names, sizeof names[0] * (size_t)ntmpl);
+    g_free(fallback);
+}
+
+static void do_new_file(uint32_t in, const char *tmpl)
+{
+    if (in == NONE) in = here();
+    if (arch_locked(&in, 1, "paste into")) return;
+    if (tree.n[in].collapsed) open_dir(in);
+    const char *base = tmpl ? strrchr(tmpl, '/') + 1 : "New file";
+    uint32_t f = ops_new_file(in, tmpl, base);
+    if (f == NONE) return;
+    relayout_soon();
+    name_new(f);
 }
 
 static void select_all_here(void)
@@ -1630,6 +1693,7 @@ static void open_menu(uint32_t target, int x, int y)
         if (tr) add_item(A_EMPTY, "Empty the Trash…");
         int ro = tree.n[here()].inarch || tree.n[here()].arch;   /* in an archive: look and copy only */
         if (!tr && !ro) add_item(A_NEWDIR, "New folder here");
+        if (!tr && !ro) add_item(A_NEWFILE, "New file here…");
         if (!tr && !ro && (nclip || xshare_has_files())) add_item(A_PASTE, clip_cut && xshare_ours() ? "Move here (paste)" : "Paste here");
         add_item(A_SELALL, "Select everything here");
         add_item(A_NEMO, "Open this folder in Nemo");
@@ -1656,6 +1720,7 @@ static void open_menu(uint32_t target, int x, int y)
         else if (!top(target)) add_item(A_TRASH, n > 1 ? "Move them to the Trash" : "Move to the Trash");
         if (!ro && !in_trash(target) && !trash_root(target) && !top(target)) add_item(A_COMPRESS, "Compress…");
         if (dir && !shut && !trash_root(target)) add_item(A_NEWDIR, "New folder inside");
+        if (dir && !shut && !in_trash(target) && !trash_root(target)) add_item(A_NEWFILE, "New file inside…");
         if (n == 1 && dir && !in_trash(target) && !trash_root(target))
             add_item(pinned(target) ? A_UNPIN : A_PIN, pinned(target) ? "Remove the pin" : "Pin location");
         if (n == 1) add_item(A_PATH, "Copy its path");
@@ -1737,6 +1802,21 @@ static void menu_do(int k)
             menu_open = 1;
             return;
         }
+        if (a == A_NEWFILE) {                   /* the menu turns into the kinds of file */
+            tmpl_scan();
+            nmenu = 0; menu_sel = -1;
+            add_item(A_EMPTYFILE, "Empty file");
+            for (int j = 0; j < ntmpl && nmenu < MENU_MAX - 1; j++) {
+                char lab[96];
+                const char *nm = strrchr(tmpl_path[j], '/') + 1, *dot = strrchr(nm, '.');
+                if (dot && dot != nm) snprintf(lab, sizeof lab, "%.*s   %s", (int)(dot - nm) > 60 ? 60 : (int)(dot - nm), nm, dot);
+                else snprintf(lab, sizeof lab, "%.60s", nm);
+                add_item(A_TMPL + j, lab);
+            }
+            if (!ntmpl) add_item(A_NOTHING, "(put files in Templates to make more kinds)");
+            menu_open = 1;
+            return;
+        }
         if (a >= A_APP) {
             char msg[512];
             ow_launch(a - A_APP, ow_paths, ow_n, ow_make_usual, msg, sizeof msg);
@@ -1748,6 +1828,10 @@ static void menu_do(int k)
     menu_open = 0;
     if (k < 0 || k >= nmenu) return;
     char path[PATH_MAX];
+    if (menu_items[k].act >= A_TMPL && menu_items[k].act < A_TMPL + ntmpl) {
+        do_new_file(t == NONE ? here() : t, tmpl_path[menu_items[k].act - A_TMPL]);
+        return;
+    }
     switch (menu_items[k].act) {
     case A_OPEN:   open_node(t); break;
     case A_GOTO:   go_to_location(t); break;
@@ -1764,6 +1848,7 @@ static void menu_do(int k)
     case A_RENAME: do_rename(t); break;
     case A_TRASH:  do_trash(t); break;
     case A_NEWDIR: do_new_folder(t == NONE ? here() : t); break;
+    case A_EMPTYFILE: do_new_file(t == NONE ? here() : t, NULL); break;
     case A_SELALL: select_all_here(); break;
     case A_PIN:    pin(t, 1); break;
     case A_UNPIN:  pin(t, 0); break;
@@ -2405,8 +2490,13 @@ static void draw_hud(void)
             while (((unsigned char)*shown & 0xC0) == 0x80) shown++;
         }
         if (shown != edit_buf) qx = text_draw(qx + 4, 74, 16, "…", WHITE) - 4;
+        if (edit_fresh) {                        /* marked: the first key replaces it */
+            const uint8_t MARK[4] = {120, 60, 170, 255};
+            text_rect(qx + 2, 57, text_width(16, shown) + 4, 24, MARK);
+        }
         qx = text_draw(qx + 4, 74, 16, shown, WHITE);
         if ((SDL_GetTicks() / 500) % 2 == 0) text_rect(qx + 2, 58, 2, 22, WHITE);
+        if (edit_tail[0]) text_draw(qx + 5, 74, 16, edit_tail, DIM);
         text_draw(bx + bw - text_width(11, hint) - 12, 74, 11, hint, DIM);
     }
 
@@ -3542,7 +3632,8 @@ int main(int argc, char **argv)
                 if (editing) {
                     if (swallow_key && !strcmp(ev.text.text, "/")) { swallow_key = 0; break; }
                     swallow_key = 0;
-                    size_t l = strlen(edit_buf);
+                    if (edit_fresh) { edit_buf[0] = 0; edit_fresh = 0; }
+                    size_t l = strlen(edit_buf) + strlen(edit_tail);
                     size_t most = editing == E_SAVE || editing == E_RENAME ? NAME_MAX : sizeof edit_buf - 1;
                     if (most > sizeof edit_buf - 1) most = sizeof edit_buf - 1;
                     if (l + strlen(ev.text.text) <= most) strcat(edit_buf, ev.text.text);
@@ -3598,11 +3689,19 @@ int main(int argc, char **argv)
                 if (editing) {
                     if (k == SDLK_ESCAPE) end_edit(0);
                     else if (k == SDLK_RETURN || k == SDLK_KP_ENTER) end_edit(1);
+                    else if (k == SDLK_BACKSPACE && edit_fresh) { edit_buf[0] = 0; edit_fresh = 0; }
+                    else if (k == SDLK_BACKSPACE && !edit_buf[0] && edit_tail[0]) {   /* into the extension */
+                        snprintf(edit_buf, sizeof edit_buf, "%s", edit_tail);
+                        edit_tail[0] = 0;
+                        size_t l = strlen(edit_buf);
+                        do l--; while (l > 0 && ((unsigned char)edit_buf[l] & 0xC0) == 0x80);
+                        edit_buf[l] = 0;
+                    }
                     else if (k == SDLK_BACKSPACE && edit_buf[0]) {
                         size_t l = strlen(edit_buf);
                         do l--; while (l > 0 && ((unsigned char)edit_buf[l] & 0xC0) == 0x80);   /* whole UTF-8 letter */
                         edit_buf[l] = 0;
-                    } else if (k == SDLK_u && ctrl) edit_buf[0] = 0;
+                    } else if (k == SDLK_u && ctrl) { edit_buf[0] = 0; edit_fresh = 0; }
                     if (editing == E_SAVE) ghost_name();
                     break;
                 }
