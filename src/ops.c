@@ -20,7 +20,7 @@ static SayFn say;
 
 /* ---- undo -------------------------------------------------------------------- */
 
-enum { U_MOVE, U_TRASH, U_RENAME, U_NEWDIR, U_XFER, U_RESTORE };
+enum { U_MOVE, U_TRASH, U_RENAME, U_NEWDIR, U_XFER, U_RESTORE, U_NEWFILE };
 
 typedef struct {
     int kind, n;
@@ -324,6 +324,55 @@ uint32_t ops_make_folder(uint32_t parent, const char *base)
     return NONE;
 }
 
+/* a new file in parent: empty, or a copy of a template. Named base ("Notes.txt"),
+ * or "Notes (2).txt" and so on when that's taken. The new node, or NONE. */
+uint32_t ops_new_file(uint32_t parent, const char *tmpl, const char *base)
+{
+    char dir[PATH_MAX], path[PATH_MAX], name[NAME_MAX + 1];
+    if (parent == NONE || tree_path(T, parent, dir, sizeof dir)) return NONE;
+    const char *dot = strrchr(base, '.');
+    if (!dot || dot == base) dot = base + strlen(base);   /* no extension (or a hidden name) */
+    int in = -1;
+    if (tmpl && (in = open(tmpl, O_RDONLY | O_CLOEXEC)) < 0) { sayf("Couldn't read the template: %s", strerror(errno)); return NONE; }
+    int out = -1;
+    mode_t mode = 0666;
+    struct stat ts;
+    if (in >= 0 && !fstat(in, &ts) && (ts.st_mode & 0111)) mode = 0777;   /* a script template stays runnable */
+    for (int k = 1; k < 1000 && out < 0; k++) {
+        if (k == 1) snprintf(name, sizeof name, "%s", base);
+        else snprintf(name, sizeof name, "%.*s (%d)%s", (int)(dot - base) > 200 ? 200 : (int)(dot - base), base, k, dot);
+        if (join(path, sizeof path, dir, name)) break;
+        out = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode);   /* by the umask */
+        if (out < 0 && errno != EEXIST) break;
+    }
+    if (out < 0) { sayf("Couldn't make a file here: %s", strerror(errno)); if (in >= 0) close(in); return NONE; }
+    char buf[65536];
+    ssize_t r;
+    int bad = 0;
+    while (in >= 0 && (r = read(in, buf, sizeof buf)) != 0) {
+        if (r < 0) { if (errno == EINTR) continue; bad = 1; break; }
+        for (ssize_t w = 0; w < r;) {
+            ssize_t m = write(out, buf + w, (size_t)(r - w));
+            if (m < 0) { if (errno == EINTR) continue; bad = 1; break; }
+            w += m;
+        }
+        if (bad) break;
+    }
+    if (in >= 0) close(in);
+    if (close(out) != 0) bad = 1;
+    if (bad) { sayf("Couldn't make %s: %s", name, strerror(errno)); unlink(path); return NONE; }
+    struct stat st;
+    lstat(path, &st);
+    uint32_t i = tree_add_sorted(T, parent, name, K_FILE, (uint64_t)st.st_size, st.st_mtime, 0);
+    if (i == NONE) return NONE;
+    Op *o = push_op(U_NEWFILE, 1);
+    o->id[0] = i;
+    char was[64];                               /* as it was made: undo only takes it back unchanged */
+    snprintf(was, sizeof was, "%lld %lld", (long long)st.st_size, (long long)st.st_mtime);
+    o->name[0] = strdup(was);
+    return i;
+}
+
 /* ---- background jobs finishing -------------------------------------------------- */
 
 int ops_hush, ops_hushed;               /* hush: a clean finish says nothing (the picture shows it); counted */
@@ -404,6 +453,19 @@ int ops_undo(void)
         }
         tree_remove(T, i);
         say("Removed the new folder");
+        changed = 1;
+        break;
+    }
+    case U_NEWFILE: {
+        uint32_t i = o->id[0];
+        struct stat st;
+        char now[64];
+        if (!tree_alive(T, i) || tree_path(T, i, path, sizeof path) || lstat(path, &st)) { say("The new file isn't there any more"); break; }
+        snprintf(now, sizeof now, "%lld %lld", (long long)st.st_size, (long long)st.st_mtime);
+        if (strcmp(now, o->name[0])) { say("The new file has been changed since: left it"); break; }
+        if (unlink(path) != 0) { sayf("Couldn't remove the new file: %s", strerror(errno)); break; }
+        tree_remove(T, i);
+        say("Removed the new file");
         changed = 1;
         break;
     }

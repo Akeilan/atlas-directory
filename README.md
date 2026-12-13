@@ -102,6 +102,14 @@ up the map. The eject mark disconnects. There's no Trash on the network, so
 Delete there offers Delete for good, and says so before it does. Copies to or
 from the network travel down the beam and along the roads. F shows the sky too.
 
+**New files:** right-click the ground (or a folder) for **New file here…**
+(or **New file inside…**) and pick **Empty file** or one of the files in your
+Templates folder (~/Templates): the new file is a copy of it, named after it.
+Its name is marked while you name it, so typing replaces it and keeps the
+extension; a template that can be run stays runnable. A new folder's name
+works the same way. Ctrl+Z takes a new file back, unless it's been changed
+since.
+
 **Archives:** a zip, tar, 7z, rar, deb, rpm or iso file opens in place:
 double-click it and it becomes a lilac crate, strapped over the top, standing
 in the street like a folder, with what's in it laid out behind it (gvfs reads
