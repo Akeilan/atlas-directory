@@ -129,7 +129,7 @@ static uint32_t panel_hover = NONE;          /* row under the pointer: a node, o
 
 /* right-click menu */
 enum { A_OPEN, A_GOTO, A_NEMO, A_CUT, A_COPY, A_PASTE, A_RENAME, A_TRASH, A_NEWDIR, A_PATH, A_SELALL, A_RESTORE, A_PURGE, A_EMPTY,
-       A_OPENWITH, A_OWUSUAL, A_NOTHING, A_PAUSE, A_CANCEL, A_APP = 100 };
+       A_OPENWITH, A_OWUSUAL, A_NOTHING, A_PAUSE, A_CANCEL, A_PIN, A_UNPIN, A_APP = 100 };
 typedef struct { int act; char label[96]; } Item;
 #define MENU_MAX 24
 static Item menu_items[MENU_MAX];
@@ -275,8 +275,30 @@ static void open_dir(uint32_t i)            /* unfold a folder; its row goes to 
 }
 
 /* fold a folder and everything opened inside it; rows behind move up */
+/* pinned folders: a red flag stands in each, for finding your way around.
+ * As many as you like; they last as long as the window */
+static uint32_t *pins;
+static int npins, cappins;
+static void say(const char *msg);
+
+/* a pinned folder stays open, and so does any folder its flag stands inside */
+static int keeps_open(uint32_t i)
+{
+    for (int k = 0; k < npins; k++) {
+        uint32_t p = pins[k];
+        if (!tree_alive(&tree, p)) continue;
+        if (p == i) { say("It's pinned: remove the pin to close it"); return 1; }
+        if (tree_within(&tree, p, i) && tree_visible(&tree, p, show_hidden)) {
+            say("A pinned folder is inside it: remove that pin to close it");
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static void close_dir(uint32_t i)
 {
+    if (keeps_open(i)) return;
     static uint32_t *stack;
     static uint32_t cap;
     uint32_t sp = 0;
@@ -924,6 +946,42 @@ static void reveal_place(void)
     relayout_soon();
 }
 
+/* the flags on pinned folders: a pole from the middle of the platform and a red
+ * flag off it, facing you, the same size on screen near or far */
+static void draw_pins(Mat4 vp, int w, int h)
+{
+    enum { FILL = 20, CUTS = 4, MAXP = 512 };
+    static float poles[6 * MAXP], cloth[6 * MAXP * (FILL + 1) * CUTS];
+    int np = 0, nc = 0;
+    float rx = cosf(cam.yaw), rz = -sinf(cam.yaw);   /* the screen's right, on the ground */
+    float H = cam.dist * 0.13f;
+    if (H < 2.0f) H = 2.0f;
+    float fw = H * 0.6f, fh = H * 0.38f;
+    for (int k = 0; k < npins && np < MAXP; k++) {
+        uint32_t i = pins[k];
+        if (!tree_alive(&tree, i) || tree.n[i].kind != K_DIR || !tree_visible(&tree, i, show_hidden)) continue;
+        const Node *d = &tree.n[i];
+        float x = d->x, y = PLATFORM_H, z = d->z;
+        float *q = poles + 6 * np++;             /* the pole */
+        q[0] = x; q[1] = y; q[2] = z; q[3] = x; q[4] = y + H; q[5] = z;
+        for (int r = 0; r <= FILL; r++) {        /* the cloth, in close strokes, with a ripple */
+            float yy = y + H - fh * r / FILL;
+            for (int c = 0; c < CUTS; c++) {
+                float u0 = (float)c / CUTS, u1 = (float)(c + 1) / CUTS;
+                float s0 = sinf(u0 * 5.0f) * fh * 0.12f * u0, s1 = sinf(u1 * 5.0f) * fh * 0.12f * u1;
+                q = cloth + 6 * nc++;
+                q[0] = x + rx * fw * u0; q[1] = yy + s0; q[2] = z + rz * fw * u0;
+                q[3] = x + rx * fw * u1; q[4] = yy + s1; q[5] = z + rz * fw * u1;
+            }
+        }
+    }
+    if (!np) return;
+    const float RED[3] = {1.0f, 0.12f, 0.14f}, POLE[3] = {0.95f, 0.85f, 0.9f};
+    render_glow(vp, w, h, poles, np, POLE, 0.9f, 2.2f);
+    render_glow(vp, w, h, cloth, nc, RED, 0.08f, 10);   /* strokes overlap: kept low, so it stays red */
+    render_glow(vp, w, h, cloth, nc, RED, 0.3f, 5);
+}
+
 /* selected files light up the same way as the square of a file being saved */
 static int sel_rays_shown;
 
@@ -1176,6 +1234,21 @@ static void add_item(int act, const char *label)
     nmenu++;
 }
 
+static int pinned(uint32_t i)
+{
+    for (int k = 0; k < npins; k++) if (pins[k] == i) return 1;
+    return 0;
+}
+
+static void pin(uint32_t i, int on)
+{
+    if (on && !pinned(i)) {
+        if (npins == cappins) { cappins = cappins ? cappins * 2 : 16; pins = realloc(pins, (size_t)cappins * sizeof *pins); }
+        pins[npins++] = i;
+    }
+    if (!on) for (int k = 0; k < npins; k++) if (pins[k] == i) { pins[k] = pins[--npins]; break; }
+}
+
 static void open_menu(uint32_t target, int x, int y)
 {
     nmenu = 0; menu_target = target; menu_sel = -1;
@@ -1202,6 +1275,8 @@ static void open_menu(uint32_t target, int x, int y)
         if (in_trash(target)) add_item(A_PURGE, n > 1 ? "Delete them for good…" : "Delete for good…");
         else if (!top(target)) add_item(A_TRASH, n > 1 ? "Move them to the Trash" : "Move to the Trash");
         if (dir && !trash_root(target)) add_item(A_NEWDIR, "New folder inside");
+        if (n == 1 && dir && !in_trash(target) && !trash_root(target))
+            add_item(pinned(target) ? A_UNPIN : A_PIN, pinned(target) ? "Remove the pin" : "Pin location");
         if (n == 1) add_item(A_PATH, "Copy its path");
         if (n == 1) add_item(A_NEMO, dir ? "Open in Nemo" : "Show in Nemo");
     }
@@ -1295,6 +1370,8 @@ static void menu_do(int k)
     case A_TRASH:  do_trash(t); break;
     case A_NEWDIR: do_new_folder(t == NONE ? here() : t); break;
     case A_SELALL: select_all_here(); break;
+    case A_PIN:    pin(t, 1); break;
+    case A_UNPIN:  pin(t, 0); break;
     case A_RESTORE: do_restore(t); break;
     case A_PURGE:  ask_purge(t); break;
     case A_EMPTY:  ask_empty(); break;
@@ -3216,6 +3293,7 @@ int main(int argc, char **argv)
             render_rays(vp, g->x, PLATFORM_H + g->h, g->z, g->w, g->d);
         }
         draw_sel_rays(vp);
+        if (!save_mode) draw_pins(vp, view_w(), win_h);
         glViewport(0, 0, win_w, win_h);
         draw_labels(vp);
         draw_transfer_pct(vp);
