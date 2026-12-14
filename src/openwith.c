@@ -1,6 +1,7 @@
 /* "Open with…": which programs can open some files (the same lists Nemo uses:
  * the desktop's MIME associations), and starting one on them */
 #include "openwith.h"
+#include "slow.h"
 
 #include <gio/gio.h>
 #include <gio/gdesktopappinfo.h>
@@ -37,6 +38,7 @@ static int ntypes;
 
 static char *type_of(const char *path)
 {
+    if (!slow_ok(path)) { gboolean unsure; return g_content_type_guess(path, NULL, 0, &unsure); }   /* by its name only */
     GFile *f = g_file_new_for_path(path);
     GFileInfo *i = g_file_query_info(f, G_FILE_ATTRIBUTE_STANDARD_CONTENT_TYPE, G_FILE_QUERY_INFO_NONE, NULL, NULL);
     char *t = i ? g_strdup(g_file_info_get_content_type(i)) : NULL;

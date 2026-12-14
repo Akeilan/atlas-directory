@@ -303,6 +303,15 @@ the grid, how many lines a name may take. Where you put each icon is kept
   what other programs' "Show in folder" asks for. `atlas --desktop-quit` stops
   the desktop.
 
+## A network drive that stops answering
+
+A share on another computer (opened through gvfs, or mounted as cifs, nfs, sshfs
+and the like) can stop answering: the computer went to sleep, the Wi-Fi dropped.
+Atlas asks such drives on a helper thread and waits a second at most; then it
+says "… isn't answering", leaves that drive be (it shows what it already knew)
+and carries on, and says "… answers again" when it's back. This computer's own
+drives are asked directly, as before.
+
 ## What went wrong, and what's missing
 
 Atlas keeps a record of what it couldn't do, in `~/.local/state/atlas/report`,
@@ -310,7 +319,8 @@ so that whatever replacing Nemo missed shows up instead of going unnoticed:
 
 - **Atlas stopped unexpectedly**: a crash, with where in the program it happened
   (a `crash-….txt` beside the record holds the full list).
-- **Things that went wrong**: a copy, a launch, a mount that failed; a paste the
+- **Things that went wrong**: a copy, a launch, a mount that failed; a network
+  drive that stopped answering; a paste the
   other program never answered; a Nemo action whose check hung.
 - **Things asked for that Atlas doesn't do (yet)**: keys that do nothing, command
   options it doesn't know, text or web links dropped on it, a Nemo started

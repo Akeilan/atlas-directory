@@ -9,6 +9,7 @@
 #include <signal.h>
 #include <sys/wait.h>
 #include "log.h"
+#include "slow.h"
 #include <gio/gio.h>
 #include <gio/gunixmounts.h>
 #include <pthread.h>
@@ -140,7 +141,7 @@ static int deps_ok(const Action *a, char **deps)
         int neg = d[0] == '!';
         if (neg) d++;
         char *p = in_dir(a->dir, d);
-        int have = p[0] == '/' ? access(p, F_OK) == 0 : ({ char *w = g_find_program_in_path(p); int h = w != NULL; g_free(w); h; });
+        int have = p[0] == '/' ? safe_access(p, F_OK) == 0 : ({ char *w = g_find_program_in_path(p); int h = w != NULL; g_free(w); h; });
         g_free(p);
         if (have == neg) return 0;
     }
@@ -335,6 +336,7 @@ static char *scheme_of(const char *path)           /* a gvfs path says what it's
 
 static int removable(const char *path)
 {
+    if (!slow_ok(path)) return 0;                 /* a network drive: not removable, and not to be waited on */
     GFile *f = g_file_new_for_path(path);
     GMount *m = g_file_find_enclosing_mount(f, NULL, NULL);
     int r = 0;
@@ -427,6 +429,7 @@ static char *display(const char *path)
 
 static char *device_of(const char *path)
 {
+    if (!slow_ok(path)) return g_strdup("");
     GUnixMountEntry *m = g_unix_mount_for(path, NULL);
     char *d = g_strdup(m ? g_unix_mount_get_device_path(m) : "");
     if (m) g_unix_mount_free(m);
