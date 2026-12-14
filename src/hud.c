@@ -28,6 +28,51 @@ static int occupy(float x0, float y0, float x1, float y1)
     return 1;
 }
 
+/* room for a strip from (x, y) along (dx, dy) (a unit step), len long and
+ * half thick: taken if every cell under it is free */
+static int occupy_strip(float x, float y, float dx, float dy, float len, float half)
+{
+    for (int pass = 0; pass < 2; pass++)
+        for (float t = 0; t <= len; t += OCC_CELL / 2.0f) {
+            float px = x + dx * t, py = y + dy * t;
+            int a = (int)((px - half) / OCC_CELL), b = (int)((py - half) / OCC_CELL);
+            int c = (int)((px + half) / OCC_CELL), d = (int)((py + half) / OCC_CELL);
+            if (px - half < 0 || py - half < 0 || c >= occ_w || d >= occ_h) return 0;
+            for (int yy = b; yy <= d; yy++)
+                for (int xx = a; xx <= c; xx++) {
+                    if (!pass && occ[yy * occ_w + xx]) return 0;
+                    if (pass) occ[yy * occ_w + xx] = 1;
+                }
+        }
+    return 1;
+}
+
+/* a file's name as a tag: turned 45 degrees to the right, its right-hand end
+ * on a short stem from the top of the file, the rest sticking up and away to
+ * the left, so its neighbours' tags stand beside it */
+#define TAG_TURN 0.78539816f
+static void tag(Mat4 vp, uint32_t id, float wx, float wy, float wz, int px, float maxd)
+{
+    float sx, sy, depth;
+    if (!project(vp, wx, wy, wz, view_w(), win_h, &sx, &sy, &depth) || depth > maxd) return;
+    char buf[96];
+    snprintf(buf, sizeof buf, "%s", short_name(id));
+    float w = text_width(px, buf), stem = 7, pad = 5, hh = (px + 8) / 2.0f;
+    const float ux = -0.70710678f, uy = -0.70710678f;   /* from the file, up and to the left */
+    if (!occupy_strip(sx + ux * stem, sy + uy * stem, ux, uy, w + 2 * pad, hh - 5)) return;   /* (the cells round up: a tag's own height, near enough) */
+    uint8_t fg[4] = {LC(LK_TEXT), 255};
+    if (tree.n[id].kind != K_DIR) memcpy(fg, LB(LK_FILE_TEXT), 3);
+    if (is_sel(id)) memcpy(fg, LB(LK_CHOSEN_TEXT), 3);
+    uint8_t bg[4] = {LABEL_BG[0], LABEL_BG[1], LABEL_BG[2], LABEL_BG[3] > 200 ? LABEL_BG[3] : 200};
+    text_turn(sx, sy, TAG_TURN);
+    float x0 = sx - stem - w - 2 * pad;                                 /* (laid out square, then turned round the file) */
+    text_rect(sx - stem, sy - 0.75f, stem, 1.5f, fg);                   /* the stem */
+    text_rect(x0, sy - hh, w + 2 * pad, 2 * hh, bg);                    /* the tag */
+    text_rect(sx - stem - 2, sy - hh, 2, 2 * hh, fg);                   /* its edge on the stem's side */
+    text_draw(x0 + pad - 1, sy + px * 0.36f, px, buf, fg);
+    text_turn(0, 0, 0);
+}
+
 static void label(Mat4 vp, uint32_t id, float wx, float wy, float wz, int px, float maxd)
 {
     float sx, sy, depth;
@@ -84,6 +129,8 @@ static void drive_labels(Mat4 vp, int far)
     }
 
 }
+
+#define FILE_NAMES_IN 32                  /* a folder this near: its files' names show */
 
 void draw_labels(Mat4 vp)
 {
@@ -174,12 +221,12 @@ void draw_labels(Mat4 vp)
         node_front(&scene, d, &fx, &fz);
         label(vp, cand[k].id, fx, deck_y(d), fz, cand[k].depth < 70 ? 14 : 12, 320);
         shown++;
-        if (cand[k].depth < 26)
+        if (cand[k].depth < FILE_NAMES_IN)   /* close enough: its files' names too */
             for (uint32_t c = d->first; c != NONE; c = tree.n[c].next) {
                 Node *f = &tree.n[c];
                 if (f->kind == K_DIR || (!show_hidden && f->hidden)) continue;
                 node_front(&scene, f, &fx, &fz);
-                label(vp, c, fx, deck_y(f) + f->h, fz, 11, 30);
+                tag(vp, c, f->x, deck_y(f) + f->h, f->z, 13, FILE_NAMES_IN * 2.5f);   /* from the top of it; that far: always shows while its folder's near */
             }
     }
     drive_labels(vp, 0);
