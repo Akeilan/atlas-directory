@@ -187,7 +187,7 @@ static unsigned long long desk_ino(uint32_t id)
 {
     char p[PATH_MAX];
     struct stat st;
-    if (id >= DESK_IDS || tree_path(&tree, id, p, sizeof p) || lstat(p, &st)) return 0;
+    if (id >= DESK_IDS || tree_path(&tree, id, p, sizeof p) || safe_lstat(p, &st)) return 0;
     return (unsigned long long)st.st_ino;
 }
 
@@ -487,7 +487,7 @@ static char *icon_in_theme(const char *theme, const char *name, int depth)
             while (d2 && (b = g_dir_read_name(d2))) {
                 for (int e = 0; e < 2; e++) {
                     char *f = g_strdup_printf("%s/%s/%s.%s", ad, b, name, exts[e]);
-                    if (g_file_test(f, G_FILE_TEST_EXISTS)) {
+                    if (safe_exists(f)) {
                         int size = strstr(f, "scalable") || e == 0 ? 1000 : atoi(strchr(a, 'x') ? a : b);
                         if (!size) size = atoi(a) ? atoi(a) : atoi(b);
                         if (size > best_size) { g_free(best); best = f; best_size = size; f = NULL; }
@@ -525,7 +525,7 @@ static const char *desk_icon(uint32_t id)
                ? g_key_file_get_string(kf, G_KEY_FILE_DESKTOP_GROUP, G_KEY_FILE_DESKTOP_KEY_ICON, NULL) : NULL;
     g_key_file_free(kf);
     char *file = NULL;
-    if (icon && g_path_is_absolute(icon)) file = g_file_test(icon, G_FILE_TEST_EXISTS) ? g_strdup(icon) : NULL;
+    if (icon && g_path_is_absolute(icon)) file = safe_exists(icon) ? g_strdup(icon) : NULL;
     else if (icon && *icon) {
         char *theme = NULL;
         static const char *schemas[] = {"org.cinnamon.desktop.interface", "org.gnome.desktop.interface"};
@@ -543,7 +543,7 @@ static const char *desk_icon(uint32_t id)
         for (int e = 0; !file && e < 3; e++) {
             static const char *ex[] = {"png", "svg", "xpm"};
             char *f = g_strdup_printf("/usr/share/pixmaps/%s.%s", icon, ex[e]);
-            if (g_file_test(f, G_FILE_TEST_EXISTS)) file = f; else g_free(f);
+            if (safe_exists(f)) file = f; else g_free(f);
         }
         g_free(theme);
     }
@@ -653,7 +653,7 @@ static void desk_open(uint32_t i)
     char p[PATH_MAX];
     if (i == NONE || i >= tree.count || tree_path(&tree, i, p, sizeof p)) return;
     struct stat st;
-    if (tree.n[i].kind == K_DIR || (tree.n[i].kind == K_LINK && !stat(p, &st) && S_ISDIR(st.st_mode))) { desk_atlas(p, NULL); return; }
+    if (tree.n[i].kind == K_DIR || (tree.n[i].kind == K_LINK && !safe_stat(p, &st) && S_ISDIR(st.st_mode))) { desk_atlas(p, NULL); return; }
     if (is_archive(i)) { desk_atlas("--open", p); return; }    /* in a window of its own, opened like a folder */
     open_node(i);                                    /* launchers, programs and files: as anywhere in Atlas */
 }
@@ -720,8 +720,8 @@ static void desk_drop_paths(uint32_t on, char *const *paths, int n, int move)
         }
         int same = 1;                                 /* Home or a drive: move on the same drive, copy to another */
         struct stat a, b;
-        if (stat(s->path, &b)) return;
-        for (int k = 0; k < n; k++) if (stat(paths[k], &a) || a.st_dev != b.st_dev) same = 0;
+        if (safe_stat(s->path, &b)) return;
+        for (int k = 0; k < n; k++) if (safe_stat(paths[k], &a) || a.st_dev != b.st_dev) same = 0;
         ops_to_path(paths, n, s->path, move >= 0 ? move : same);
         sayf("%s %d item%s to %s…", (move >= 0 ? move : same) ? "Moving" : "Copying", n, n == 1 ? "" : "s", s->label);
         return;
@@ -1196,7 +1196,7 @@ static int desk_event(SDL_Event *ev)
                 b = b ? b + 1 : drops[k];
                 char *there = g_build_filename(dp, b, NULL);
                 struct stat st;
-                int taken = !lstat(there, &st);      /* the name's taken: the copy gets another, and that icon stays put */
+                int taken = !safe_lstat(there, &st);      /* the name's taken: the copy gets another, and that icon stays put */
                 g_free(there);
                 if (!taken) desk_pos_set(b, 0, mouse_x, (int)(mouse_y + placed_n++ * dch));
             }

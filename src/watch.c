@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "watch.h"
+#include "slow.h"
 #include <SDL2/SDL.h>
 #include <limits.h>
 #include <pthread.h>
@@ -82,7 +83,7 @@ void watch_set(Tree *t, const uint32_t *dirs, uint32_t n)
             inotify_rm_watch(fd, (int)wdv[a]);
             a++;
         } else if (a >= nw || want[b] < node[a]) {              /* newly on screen */
-            if (!tree_path(t, want[b], path, sizeof path)) {
+            if (!tree_path(t, want[b], path, sizeof path) && !slow_net(path)) {   /* network drives: no news from them, and a hung one would hang this */
                 int wd = inotify_add_watch(fd, path, MASK);
                 if (wd >= 0) { nn[m] = want[b]; nwd[m] = (uint32_t)wd; m++; }
             }

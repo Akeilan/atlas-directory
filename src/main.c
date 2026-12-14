@@ -56,6 +56,7 @@
 #include "archive.h"
 #include "desk.h"
 #include "log.h"
+#include "slow.h"
 #include <signal.h>
 #include <gio/gdesktopappinfo.h>
 #include <gio/gio.h>
@@ -567,7 +568,7 @@ static void show_recent(void)
                       *m = g_bookmark_file_get_modified_date_time(bf, uris[k], NULL);
             gint64 tv = v ? g_date_time_to_unix(v) : 0, tm = m ? g_date_time_to_unix(m) : 0;
             hit[nh].id = i; hit[nh].when = tv > tm ? tv : tm; nh++;
-        } else if (path && access(path, F_OK) == 0) recent_away++;   /* still there, outside what's mapped */
+        } else if (path && safe_access(path, F_OK) == 0) recent_away++;   /* still there, outside what's mapped */
         g_free(path);
     }
     g_strfreev(uris);
@@ -598,7 +599,7 @@ static void spawn(char *const argv[])
 static int marks_all_runnable(const char *path)
 {
     struct statfs sf;
-    if (statfs(path, &sf)) return 1;
+    if (!slow_ok(path) || statfs(path, &sf)) return 1;
     unsigned long t = (unsigned long)sf.f_type;
     return t == 0x4d44 || t == 0x2011BAB0 || t == 0x5346544e || t == 0x7366746e || t == 0x65735546;
 }
@@ -606,7 +607,7 @@ static int marks_all_runnable(const char *path)
 static int launcher_trusted(const char *path)   /* marked runnable (and not marked untrusted by Nemo), as Nemo does */
 {
     struct stat st;
-    if (stat(path, &st) || !(st.st_mode & S_IXUSR)) return 0;
+    if (safe_stat(path, &st) || !(st.st_mode & S_IXUSR)) return 0;
     GFile *f = g_file_new_for_path(path);
     GFileInfo *fi = g_file_query_info(f, "metadata::trusted", G_FILE_QUERY_INFO_NONE, NULL, NULL);
     int ok = !marks_all_runnable(path);            /* on such a drive only "Allow launching" counts */
@@ -620,7 +621,7 @@ static int launcher_trusted(const char *path)   /* marked runnable (and not mark
 static void launcher_trust(const char *path)
 {
     struct stat st;
-    if (!stat(path, &st)) chmod(path, st.st_mode | S_IXUSR);
+    if (!safe_stat(path, &st)) chmod(path, st.st_mode | S_IXUSR);
     GFile *f = g_file_new_for_path(path);
     g_file_set_attribute_string(f, "metadata::trusted", "true", G_FILE_QUERY_INFO_NONE, NULL, NULL);
     g_object_unref(f);
@@ -682,6 +683,7 @@ static void run_program(const char *path, int in_term)
 static int is_script(const char *path)            /* runnable text (a script), not a built program */
 {
     char head[2] = {0};
+    if (!slow_ok(path)) return 0;                 /* a network drive that isn't answering */
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return 0;
     ssize_t r = read(fd, head, 2);
@@ -714,7 +716,7 @@ static int open_runnable(uint32_t i, const char *path)
         return 1;
     }
     struct stat st;
-    if (stat(path, &st) || !S_ISREG(st.st_mode) || !(st.st_mode & S_IXUSR)) return 0;
+    if (safe_stat(path, &st) || !S_ISREG(st.st_mode) || !(st.st_mode & S_IXUSR)) return 0;
     if (!is_script(path)) {                         /* a built program (or an AppImage): it runs */
         char *ct = g_content_type_guess(path, NULL, 0, NULL);
         int prog = ct && (g_content_type_is_a(ct, "application/x-executable") || g_content_type_is_a(ct, "application/x-sharedlib") ||
@@ -741,9 +743,9 @@ static void open_node(uint32_t i)
     if (tree.n[i].kind == K_DIR) { fly_to_node(i); return; }
     if (is_archive(i)) { arch_open(i, 0); return; }   /* opens in place, like a folder */
     struct stat st;
-    if (tree.n[i].kind == K_LINK && !stat(path, &st) && S_ISDIR(st.st_mode)) {   /* a link to a folder: go there */
+    if (tree.n[i].kind == K_LINK && !safe_stat(path, &st) && S_ISDIR(st.st_mode)) {   /* a link to a folder: go there */
         char real[PATH_MAX];
-        if (realpath(path, real)) { go_path(real); return; }
+        if (safe_realpath(path, real)) { go_path(real); return; }
     }
     if (open_runnable(i, path)) return;
     char *argv[] = {"xdg-open", path, NULL};
@@ -1118,7 +1120,7 @@ static void refresh_trashes(void)
                 if (form == 0) snprintf(f, sizeof f, "%s/.Trash-%u/files", q->mount, (unsigned)getuid());
                 else snprintf(f, sizeof f, "%s/.Trash/%u/files", q->mount, (unsigned)getuid());
                 struct stat sb;
-                if (stat(f, &sb) || !S_ISDIR(sb.st_mode)) continue;
+                if (safe_stat(f, &sb) || !S_ISDIR(sb.st_mode)) continue;
                 is->root[np] = root_for(f);
                 snprintf(trash_lbl[np++], sizeof *trash_lbl, "Trash on %s", q->name);
                 break;
@@ -1580,9 +1582,9 @@ static void save_commit(void)
     char path[PATH_MAX], full[PATH_MAX];
     if (tree_path(&tree, dir, path, sizeof path) ||
         snprintf(full, sizeof full, "%s/%s", strcmp(path, "/") ? path : "", nm) >= (int)sizeof full) { say("That name is too long"); return; }
-    if (access(path, W_OK | X_OK)) { sayf("You can't save in %s: pick another folder", tree_name(&tree, dir)); return; }
+    if (safe_access(path, W_OK | X_OK)) { sayf("You can't save in %s: pick another folder", tree_name(&tree, dir)); return; }
     struct stat st;
-    if (lstat(full, &st) == 0) {
+    if (safe_lstat(full, &st) == 0) {
         if (S_ISDIR(st.st_mode)) { sayf("There's a folder called %s here: choose another name", nm); return; }
         if (!save_confirm) { sayf("%s is already here. Press Enter again to replace it", nm); save_confirm = 1; return; }
     }
@@ -1623,8 +1625,12 @@ static void go_path(char *typed)
     if ((strstr(s, "://") && strncmp(s, "file://", 7)) || (s[0] == '\\' && s[1] == '\\')) { connect_to(s); return; }
     expand_path(s, want, sizeof want);
     struct stat st;
-    if (stat(want, &st)) { sayf("Nothing is at %s", want); return; }
-    if (!realpath(want, real)) snprintf(real, sizeof real, "%s", want);
+    if (safe_stat(want, &st)) {
+        if (errno == ETIMEDOUT) sayf("The drive %s is on isn't answering", want);
+        else sayf("Nothing is at %s", want);
+        return;
+    }
+    if (!safe_realpath(want, real)) snprintf(real, sizeof real, "%s", want);
     uint32_t i = S_ISDIR(st.st_mode) ? tree_find(&tree, real) : find_item(real);
     if (i == NONE) i = S_ISDIR(st.st_mode) ? tree_find(&tree, want) : find_item(want);   /* as named, through a link */
     if (i != NONE && tree_alive(&tree, i)) {
@@ -1670,7 +1676,7 @@ static void path_complete(void)
         char p[PATH_MAX];
         struct stat st;
         snprintf(p, sizeof p, "%s/%s", dir, nm);
-        int dd = !stat(p, &st) && S_ISDIR(st.st_mode);
+        int dd = !safe_stat(p, &st) && S_ISDIR(st.st_mode);
         if (!n++) { snprintf(common, sizeof common, "%s", nm); isdir = dd; }
         else {                                      /* the part they all share */
             size_t k = 0;
@@ -1994,7 +2000,7 @@ static void do_compress(uint32_t i, int fmt)
         if (k == 1) snprintf(out, sizeof out, "%.200s%s", base, ext);
         else snprintf(out, sizeof out, "%.200s (%d)%s", base, k, ext);
         snprintf(test, sizeof test, "%s/%s", dir, out);
-        if (lstat(test, &sb)) break;
+        if (safe_lstat(test, &sb)) break;
     }
     char **names = calloc((size_t)n, sizeof *names);
     for (int k = 0; k < n; k++) names[k] = (char *)tree_name(&tree, t[k]);
@@ -2275,7 +2281,7 @@ static void tmpl_scan(void)                     /* the templates, by name: plain
         char p[PATH_MAX];
         struct stat st;
         snprintf(p, sizeof p, "%s/%s", d, nm);
-        if (stat(p, &st) || !S_ISREG(st.st_mode)) continue;
+        if (safe_stat(p, &st) || !S_ISREG(st.st_mode)) continue;
         snprintf(names[ntmpl++], PATH_MAX, "%s", p);
     }
     if (dir) g_dir_close(dir);
@@ -2432,7 +2438,7 @@ static void dest_fill(int move)
     add_item(A_DESTPATH, "Type a folder…   (Tab finishes it)");
     const char *home = g_get_home_dir(), *desk = g_get_user_special_dir(G_USER_DIRECTORY_DESKTOP);
     dest_add("Home", home);
-    if (desk && strcmp(desk, home) && g_file_test(desk, G_FILE_TEST_IS_DIR)) dest_add("Desktop", desk);
+    if (desk && strcmp(desk, home) && safe_is_dir(desk)) dest_add("Desktop", desk);
     char p[PATH_MAX], l[96];
     for (int k = 0; k < npins; k++)
         if (tree_alive(&tree, pins[k]) && !tree_path(&tree, pins[k], p, sizeof p)) {
@@ -2460,11 +2466,11 @@ static void dest_go(const char *dst, int move)
 {
     char real[PATH_MAX];
     struct stat st;
-    if (stat(dst, &st) || !S_ISDIR(st.st_mode)) { sayf("There's no folder at %s", dst); return; }
-    if (!realpath(dst, real)) snprintf(real, sizeof real, "%s", dst);
+    if (safe_stat(dst, &st) || !S_ISDIR(st.st_mode)) { sayf("There's no folder at %s", dst); return; }
+    if (!safe_realpath(dst, real)) snprintf(real, sizeof real, "%s", dst);
     for (int k = 0; k < pick_n; k++) {
         char r[PATH_MAX];
-        const char *s = realpath(pick_paths[k], r) ? r : pick_paths[k];
+        const char *s = safe_realpath(pick_paths[k], r) ? r : pick_paths[k];
         size_t l = strlen(s);
         if (!strncmp(real, s, l) && (real[l] == '/' || !real[l])) { sayf("Can't %s a folder into itself", move ? "move" : "copy"); return; }
     }
@@ -2478,7 +2484,7 @@ static void send_email(void)
     argv[nf++] = "xdg-email";
     for (int k = 0; k < pick_n; k++) {
         struct stat st;
-        if (stat(pick_paths[k], &st) || !S_ISREG(st.st_mode)) continue;
+        if (safe_stat(pick_paths[k], &st) || !S_ISREG(st.st_mode)) continue;
         argv[nf++] = "--attach";
         argv[nf++] = pick_paths[k];
     }
@@ -2512,9 +2518,9 @@ static int scripts_list(const char *dir, char ***out)
         char p[PATH_MAX];
         struct stat st;
         snprintf(p, sizeof p, "%s/%s", dir, nm);
-        if (stat(p, &st)) continue;
+        if (safe_stat(p, &st)) continue;
         if (S_ISDIR(st.st_mode)) { char **sub = NULL; int m = scripts_list(p, &sub); for (int k = 0; k < m; k++) free(sub[k]); free(sub); if (!m) continue; }
-        else if (!S_ISREG(st.st_mode) || access(p, X_OK)) continue;
+        else if (!S_ISREG(st.st_mode) || safe_access(p, X_OK)) continue;
         v = realloc(v, (size_t)(n + 1) * sizeof *v);
         v[n++] = strdup(nm);
     }
@@ -2547,7 +2553,7 @@ static void scripts_fill(const char *dir)
         if (nscr < MENU_MAX - 1) {
             char l[96];
             snprintf(scr_path[nscr], PATH_MAX, "%s/%s", dir, v[k]);
-            int sub = g_file_test(scr_path[nscr], G_FILE_TEST_IS_DIR);
+            int sub = safe_is_dir(scr_path[nscr]);
             snprintf(l, sizeof l, "%.80s%s", v[k], sub ? "   ›" : "");
             add_item(A_SCRIPT + nscr++, l);
         }
@@ -2746,7 +2752,7 @@ static void menu_do(int k)
         if (a == A_COPYTO || a == A_MOVETO) { if (pick_gather(t)) dest_fill(a == A_MOVETO); return; }
         if (a == A_SENDTO) { if (pick_gather(t)) send_fill(); return; }
         if (a == A_SCRIPTS) { char r[PATH_MAX]; pick_gather(t); scripts_root(r, sizeof r); scripts_fill(r); return; }
-        if (a >= A_SCRIPT && a < A_SCRIPT + nscr && g_file_test(scr_path[a - A_SCRIPT], G_FILE_TEST_IS_DIR)) {
+        if (a >= A_SCRIPT && a < A_SCRIPT + nscr && safe_is_dir(scr_path[a - A_SCRIPT])) {
             char sub[PATH_MAX];
             snprintf(sub, sizeof sub, "%s", scr_path[a - A_SCRIPT]);
             scripts_fill(sub);
@@ -2836,7 +2842,7 @@ static void perm_fill(void)
     char path[PATH_MAX];
     struct stat st;
     nmenu = 0; menu_sel = -1;
-    if (perm_id == NONE || tree_path(&tree, perm_id, path, sizeof path) || lstat(path, &st)) { menu_open = 0; return; }
+    if (perm_id == NONE || tree_path(&tree, perm_id, path, sizeof path) || safe_lstat(path, &st)) { menu_open = 0; return; }
     perm_now = st.st_mode & 0777;
     for (int k = 0; k < 9; k++) perm_text[k] = (st.st_mode & (0400 >> k)) ? "rwxrwxrwx"[k] : '-';
     perm_text[9] = 0;
@@ -2864,7 +2870,7 @@ static void perm_begin(uint32_t i)
 {
     char path[PATH_MAX];
     struct stat st;
-    if (i == NONE || tree_path(&tree, i, path, sizeof path) || lstat(path, &st)) return;
+    if (i == NONE || tree_path(&tree, i, path, sizeof path) || safe_lstat(path, &st)) return;
     perm_id = i; perm_mode = 1; ow_mode = 0; menu_xfer = 0; menu_head[0] = 0;
     perm_fill();
     menu_open = 1;
@@ -2879,7 +2885,7 @@ static void perm_toggle(int bit)
     char path[PATH_MAX];
     struct stat st;
     menu_open = 1;
-    if (perm_id == NONE || tree_path(&tree, perm_id, path, sizeof path) || lstat(path, &st)) { menu_open = 0; return; }
+    if (perm_id == NONE || tree_path(&tree, perm_id, path, sizeof path) || safe_lstat(path, &st)) { menu_open = 0; return; }
     if (st.st_uid != getuid() && getuid() != 0) { say("Only its owner can change who may use it"); return; }
     mode_t m = (st.st_mode & 07777) ^ (0400 >> bit);
     if (chmod(path, m)) sayf("Couldn't change it: %s", strerror(errno));
@@ -2922,7 +2928,7 @@ static void perm_inside(void)
 {
     struct stat st;
     if (pin_state == 1) { say("Still busy with the last folder"); return; }
-    if (perm_id == NONE || tree_path(&tree, perm_id, pin_root, sizeof pin_root) || lstat(pin_root, &st)) return;
+    if (perm_id == NONE || tree_path(&tree, perm_id, pin_root, sizeof pin_root) || safe_lstat(pin_root, &st)) return;
     if (st.st_uid != getuid() && getuid() != 0) { say("Only its owner can change who may use it"); return; }
     pin_mode = st.st_mode & 0777; pin_done = pin_bad = 0; pin_state = 1;
     pthread_t th;
@@ -3130,7 +3136,7 @@ static void draw_card(float x0, float top)
         if (pw) snprintf(buf, sizeof buf, "%s", pw->pw_name); else snprintf(buf, sizeof buf, "user %u", sx.stx_uid);
         ROW("Owner", buf);
         if (n->kind == K_LINK) snprintf(buf, sizeof buf, "decided by what it points to");
-        else snprintf(buf, sizeof buf, "%s · you %s change it", perm, access(path, W_OK) == 0 ? "can" : "can't");
+        else snprintf(buf, sizeof buf, "%s · you %s change it", perm, safe_access(path, W_OK) == 0 ? "can" : "can't");
         if (n->kind != K_LINK && !n->inarch && !in_trash(i)) {   /* click it: who may use it */
             card_access_y = y;
             text_draw(x0 + 18, y, 12, "Access", DIM);
@@ -3162,7 +3168,7 @@ static void draw_card(float x0, float top)
             } else ROW("Opens with", app);
         }
         struct statvfs vf;
-        if (!statvfs(path, &vf) && vf.f_blocks && !n->inarch) {
+        if (slow_ok(path) && !statvfs(path, &vf) && vf.f_blocks && !n->inarch) {
             char fr[32], all[32];
             human((uint64_t)vf.f_bavail * vf.f_frsize, fr, sizeof fr);
             human((uint64_t)vf.f_blocks * vf.f_frsize, all, sizeof all);
@@ -3369,7 +3375,7 @@ static void draw_panel(void)
         else if (n->kind == K_LINK) {            /* what it is, not its few bytes */
             char lp[PATH_MAX];
             struct stat ls;
-            snprintf(right, sizeof right, "%s", tree_path(&tree, id, lp, sizeof lp) || stat(lp, &ls) ? "broken link"
+            snprintf(right, sizeof right, "%s", tree_path(&tree, id, lp, sizeof lp) || safe_stat(lp, &ls) ? "broken link"
                                                 : S_ISDIR(ls.st_mode) ? "link to a folder" : "link");
         } else human(n->size, right, sizeof right);
         float rw = text_width(12, right);
@@ -4366,7 +4372,7 @@ static void dl_update(double dt)
         Flight *fl = &flights[f];
         if (fl->phase == 1 && !fl->seen) {      /* no longer downloading: arrived, or given up */
             struct stat st;
-            fl->ok = stat(fl->target, &st) == 0 && st.st_size > 0;
+            fl->ok = safe_stat(fl->target, &st) == 0 && st.st_size > 0;
             if (fl->ok) { fl->phase = 2; fl->t_end = fl->clock; fl->have = fl->total > 0 ? fl->total : st.st_size; }
             else fl->phase = 0;
         }
@@ -4540,7 +4546,7 @@ int main(int argc, char **argv)
     {                                           /* once: what was kept under the old name (Filescape) */
         char *was = g_build_filename(g_get_user_state_dir(), "filescape", NULL);
         char *is = g_build_filename(g_get_user_state_dir(), "atlas", NULL);
-        if (!g_file_test(is, G_FILE_TEST_EXISTS) && g_file_test(was, G_FILE_TEST_IS_DIR)) rename(was, is);
+        if (!safe_exists(is) && safe_is_dir(was)) rename(was, is);
         g_free(was); g_free(is);
     }
     log_init(argc > 1 && !strcmp(argv[1], "--desktop") ? "desktop" : argc > 1 && !strcmp(argv[1], "--save") ? "save"
@@ -4601,21 +4607,21 @@ int main(int argc, char **argv)
             else if (!strcmp(argv[a], "--parent") && !strncmp(argv[a + 1], "x11:", 4)) save_parent = strtoul(argv[a + 1] + 4, NULL, 16);
         }
         char real[PATH_MAX], h[PATH_MAX];
-        if (realpath(save_want, real)) snprintf(save_want, sizeof save_want, "%s", real);
+        if (safe_realpath(save_want, real)) snprintf(save_want, sizeof save_want, "%s", real);
         /* show the whole home folder if it's in there, otherwise just that folder */
-        if (realpath(home, h) && strncmp(save_want, h, strlen(h)) == 0 &&
+        if (safe_realpath(home, h) && strncmp(save_want, h, strlen(h)) == 0 &&
             (save_want[strlen(h)] == '/' || !save_want[strlen(h)]))
             start = home;
         else start = save_want;
     }
     if (!strncmp(start, "file://", 7)) start += 7;
-    if (!realpath(start, root)) {
+    if (!safe_realpath(start, root)) {
         fprintf(stderr, "atlas: can't open %s, showing your home folder\n", start);
         log_error("a folder to open", "%s: %s", start, g_strerror(errno));
-        if (!realpath(home, root)) snprintf(root, sizeof root, "/");
+        if (!safe_realpath(home, root)) snprintf(root, sizeof root, "/");
     }
     struct stat st;
-    if (stat(root, &st) == 0 && (!S_ISDIR(st.st_mode) || (select_given && strcmp(root, "/")))) {
+    if (safe_stat(root, &st) == 0 && (!S_ISDIR(st.st_mode) || (select_given && strcmp(root, "/")))) {
         char *slash = strrchr(root, '/');
         if (!save_mode) {                        /* given files: open their folder, on them */
             reveal = calloc((size_t)argc, sizeof *reveal);
@@ -4623,7 +4629,7 @@ int main(int argc, char **argv)
             for (int a = 2; a < argc; a++) {     /* more of the same folder's files */
                 char r[PATH_MAX], *q = argv[a];
                 if (!strncmp(q, "file://", 7)) q += 7;
-                char *sl = realpath(q, r) ? strrchr(r, '/') : NULL;
+                char *sl = safe_realpath(q, r) ? strrchr(r, '/') : NULL;
                 if (sl && (size_t)(sl - r) == (size_t)(slash - root) && !strncmp(r, root, (size_t)(slash - root)))
                     reveal[nreveal++] = strdup(r);
             }
@@ -4719,6 +4725,7 @@ int main(int argc, char **argv)
     }
     preview_init(&tree, wake_thumb);
     if (watch_init(wake_watch)) fprintf(stderr, "atlas: can't watch for changes on disk\n");
+    slow_init(wake_drives);                     /* network drives that stop answering: noticed, not waited on */
     if (drives_init(wake_drives)) fprintf(stderr, "atlas: can't watch for drives coming and going\n");
     if (!save_mode && !desk_mode) {
         char self[PATH_MAX];
@@ -5134,6 +5141,8 @@ int main(int argc, char **argv)
                     dirty = 1;
                 }
                 else if (ev.type == wake_drives) {
+                    char sm[600];
+                    if (slow_note(sm, sizeof sm)) { say(sm); dirty = 1; }
                     char m[512];
                     refresh_islands();
                     if (drives_note(m, sizeof m)) say(m);

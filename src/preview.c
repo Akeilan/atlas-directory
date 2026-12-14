@@ -5,6 +5,7 @@
  * other file wears the symbol for its type. Only blocks that are on screen and big enough to see get one, biggest first,
  * and at most PREVIEWS at a time: those furthest from being useful give up theirs. */
 #include "preview.h"
+#include "slow.h"
 #include "render.h"
 #include "symbol.h"
 #include "thumb.h"
@@ -118,7 +119,7 @@ void preview_update(const Scene *s, Mat4 vp, int w, int h)
         const char *alias = preview_alias ? preview_alias(i) : NULL;
         if (alias) {                                       /* the icon's own file, as it is */
             struct stat st;
-            if (stat(alias, &st)) continue;
+            if (safe_stat(alias, &st)) continue;
             jobs[nj++] = (ThumbJob){.id = i, .mtime = st.st_mtime, .size = (uint64_t)st.st_size, .path = strdup(alias)};
             continue;
         }
