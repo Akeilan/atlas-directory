@@ -464,7 +464,7 @@ static void item(int move, const char *src, const char *dir, const char *name, i
     }
     int r = copy_new(src, dst);
     if (r) { remove_tree(dst, 0); return; }       /* stopped or failed: nothing half-made stays */
-    push2(&cur->made, &cur->orig, &cur->n, dst, move ? src : NULL);
+    push2(&cur->made, &cur->orig, &cur->n, dst, src);   /* where each came from: undo moves it back, redo copies it again */
     if (move) {
         if (remove_tree(src, 0)) fail("Copied %s, but couldn't remove the original", base_of(src));
         else if (top) trash_forget(src);

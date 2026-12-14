@@ -40,7 +40,8 @@ atlas [FOLDER]          # default: your home folder
 | Ctrl+L | type a path to go to (Tab finishes names) |
 | Ctrl+A | select everything in the folder you're at |
 | Ctrl+Z | undo: moves, Trash, renames, new folders, copies (the copies go to the Trash) |
-| Right-click | menu with all of the above, plus Copy its path, Open in Terminal and Open in Nemo |
+| Ctrl+Y or Ctrl+Shift+Z | redo: does again what Ctrl+Z took back (until something new is done) |
+| Right-click | menu with all of the above, plus Copy to, Move to, Send to, Copy its path, Open in Terminal, Open in a new window and Scripts |
 | Drag empty ground | slide around |
 | Right-drag | turn around |
 | Wheel, + / − | zoom (over the list: scroll it) |
@@ -115,6 +116,26 @@ things Nemo would offer them on: by how many are selected, their extensions or
 kinds, and the action's own conditions and needed programs. Right-click empty
 ground for the ones meant for the folder itself. Ones switched off in Nemo's
 settings stay off, and ones only for Nemo's desktop aren't shown.
+
+**Scripts:** the runnable files in `~/.local/share/nemo/scripts` (the same
+folder Nemo uses; folders in it are submenus) are under **Scripts…** in the
+menu, on files or on empty ground. A script runs in the folder you're at, with
+the chosen files' names as its arguments, and `NEMO_SCRIPT_SELECTED_FILE_PATHS`,
+`NEMO_SCRIPT_SELECTED_URIS` and `NEMO_SCRIPT_CURRENT_URI` set as Nemo sets them,
+so scripts written for Nemo work unchanged. **Open the scripts folder** at the
+bottom opens it (making it if it isn't there).
+
+**Copy to, Move to, Send to:** right-click files for **Copy to…** or **Move
+to…**, then pick where: Home, Desktop, your pins, a drive, or **Type a
+folder…** (the Ctrl+L box: Tab finishes a name). They go the way a paste goes,
+in the background, and Ctrl+Z takes them back. **Send to…** offers **Email**
+(a new message in your email program with the files attached, through
+`xdg-email`; folders are left out, so compress them first) and each removable
+drive that's plugged in and mounted (a copy onto it).
+
+**Another window:** **Open in a new window** (a folder), **Show in a new
+window** (a file: its folder, with it picked out) and **Open this folder in a
+new window** (on empty ground) open another Atlas window there.
 
 **Recent:** the **Recent** button beside Trash gathers the files opened
 lately, newest first, in front of the map like search results (each with its
@@ -274,7 +295,7 @@ the grid, how many lines a name may take. Where you put each icon is kept
   desktop for New folder, New file, Paste, Open a terminal, Arrange the icons
   (by name, size, type or date, or where you put them), Change the background,
   Desktop settings and Actions.
-- Ctrl+C/X/V, Ctrl+Z, F2, Delete, Shift+Delete, Ctrl+A, Ctrl+Shift+N, Ctrl+H,
+- Ctrl+C/X/V, Ctrl+Z, Ctrl+Y, F2, Delete, Shift+Delete, Ctrl+A, Ctrl+Shift+N, Ctrl+H,
   F5, and Ctrl+wheel or Ctrl+= / Ctrl+- / Ctrl+0 for the icon size.
 - `atlas --computer`, `--trash`, `--network`, `--connect` and `--open FILE` are
   what the desktop's own icons open; they work from anywhere.

@@ -121,7 +121,7 @@ static uint32_t recent_away;                 /* and how many of those aren't on 
 static uint32_t marked = NONE;               /* glows after "go to its location" */
 
 /* the text box: searching, renaming */
-enum { E_NONE, E_SEARCH, E_RENAME, E_SAVE, E_CONNECT, E_GOTO, E_BATCH };
+enum { E_NONE, E_SEARCH, E_RENAME, E_SAVE, E_CONNECT, E_GOTO, E_BATCH, E_COPYTO, E_MOVETO };
 static int editing = E_NONE, swallow_key = 0;
 static char edit_buf[1024];
 static char edit_tail[NAME_MAX + 1];         /* a new thing's extension, kept aside while its name is typed */
@@ -147,11 +147,13 @@ static uint32_t panel_hover = NONE;          /* row under the pointer: a node, o
 #define UP_ROW 0xfffffffdu
 
 /* right-click menu */
-enum { A_OPEN, A_GOTO, A_NEMO, A_CUT, A_COPY, A_PASTE, A_RENAME, A_TRASH, A_NEWDIR, A_PATH, A_SELALL, A_RESTORE, A_PURGE, A_EMPTY,
+enum { A_OPEN, A_GOTO, A_WINDOW, A_CUT, A_COPY, A_PASTE, A_RENAME, A_TRASH, A_NEWDIR, A_PATH, A_SELALL, A_RESTORE, A_PURGE, A_EMPTY,
        A_OPENWITH, A_OWUSUAL, A_NOTHING, A_PAUSE, A_CANCEL, A_PIN, A_UNPIN, A_CONNECT,
-       A_XHERE, A_XTO, A_COMPRESS, A_ZIP, A_TXZ, A_7Z, A_NEWFILE, A_EMPTYFILE, A_GOPATH, A_TERM, A_WHO, A_LINK, A_PERM = 40, A_PERMIN = 50, A_TMPL = 60, A_APP = 100, A_DESK0 = 4900, A_ACTIONS = 4999, A_ACT = 5000 };   /* A_DESK0..: the desktop's */
+       A_XHERE, A_XTO, A_COMPRESS, A_ZIP, A_TXZ, A_7Z, A_NEWFILE, A_EMPTYFILE, A_GOPATH, A_TERM, A_WHO, A_LINK,
+       A_COPYTO, A_MOVETO, A_SENDTO, A_SCRIPTS, A_EMAIL, A_DESTPATH, A_PERM = 40, A_PERMIN = 50, A_TMPL = 60, A_APP = 100, A_DESK0 = 4900, A_ACTIONS = 4999, A_ACT = 5000,
+       A_DEST = 6000, A_SCRFOLDER = 6999, A_SCRIPT = 7000 };   /* A_DESK0..: the desktop's */
 typedef struct { int act; char label[96]; } Item;
-#define MENU_MAX 24
+#define MENU_MAX 32
 static int perm_mode;                          /* the menu is the tick boxes of who may use perm_id */
 static uint32_t perm_id = NONE;
 static unsigned perm_now;
@@ -360,6 +362,7 @@ static void arch_open(uint32_t i, int act);
 static void arch_fold(uint32_t i);
 static int is_archive(uint32_t i);
 static void go_path(char *typed);
+static void dest_go(const char *dst, int move);   /* Copy to, Move to */
 
 static int keeps_open(uint32_t i)
 {
@@ -724,12 +727,21 @@ static void show_as_text(const char *path)          /* a script: what's in it, i
     if (ai) g_object_unref(ai);
 }
 
-static void open_in_nemo(uint32_t i)
+static int self_exe(char *out, size_t n)          /* this program, to start another window of it */
 {
-    char path[PATH_MAX];
+    ssize_t l = readlink("/proc/self/exe", out, n - 1);
+    if (l <= 0) return -1;
+    out[l] = 0;
+    return 0;
+}
+
+/* another Atlas window: on a folder, or on a file's folder with the file picked out */
+static void open_in_window(uint32_t i)
+{
+    char path[PATH_MAX], self[PATH_MAX];
     if (i == NONE || tree_path(&tree, i, path, sizeof path)) return;
-    if (tree.n[i].kind != K_DIR) { char *sl = strrchr(path, '/'); if (sl && sl != path) *sl = 0; }   /* a file: its folder */
-    char *argv[] = {"nemo", path, NULL};
+    if (self_exe(self, sizeof self)) { say("Couldn't open a new window"); return; }
+    char *argv[] = {self, path, NULL};
     spawn(argv);
 }
 
@@ -1320,7 +1332,19 @@ static void start_edit(int mode, uint32_t target, const char *initial, int swall
     SDL_StartTextInput();
 }
 
-static void start_goto(void)                    /* where you are, marked: type over it, or End to add to it */
+static void start_path_edit(int mode)            /* where you are, marked: type over it, or End to add to it */
+{
+    char p[PATH_MAX] = "";
+    uint32_t d = here();
+    if (d != NONE) tree_path(&tree, d, p, sizeof p);
+    start_edit(mode, NONE, p, 0);
+    if (strcmp(edit_buf, "/") && strlen(edit_buf) + 1 < sizeof edit_buf) strcat(edit_buf, "/");
+    edit_fresh = 1;
+}
+
+static void start_dest_edit(int move) { start_path_edit(move ? E_MOVETO : E_COPYTO); }
+
+static void start_goto(void)
 {
     char p[PATH_MAX] = "";
     uint32_t d = here();
@@ -1640,6 +1664,12 @@ static void end_edit(int accept)
     if (mode == E_SEARCH) run_search(edit_buf);
     else if (mode == E_RENAME && ops_rename(edit_target, edit_buf)) relayout_soon();
     else if (mode == E_GOTO) go_path(edit_buf);
+    else if (mode == E_COPYTO || mode == E_MOVETO) {
+        char want[PATH_MAX], *s = g_strstrip(edit_buf);
+        if (!*s) return;
+        expand_path(s, want, sizeof want);
+        dest_go(want, mode == E_MOVETO);
+    }
     else if (mode == E_CONNECT) connect_to(edit_buf);
 }
 
@@ -2301,9 +2331,229 @@ static void act_gather(uint32_t target)
     nact = actions_match(act_paths, act_isdir, act_n, act_parent, act_idx, MAX_ACT);
 }
 
+/* ---- what Copy to, Move to, Send to and Scripts act on: gathered as their menu opens ---- */
+static char **pick_paths, pick_folder[PATH_MAX];
+static int pick_n, pick_ndirs;
+static char menu_head[96];                    /* a submenu's own heading ("Move 3 to"); "" for the usual */
+
+static void pick_head(const char *verb)
+{
+    const char *nm = pick_n == 1 ? strrchr(pick_paths[0], '/') + 1 : NULL;
+    if (nm) snprintf(menu_head, sizeof menu_head, "%s %.60s to", verb, nm);
+    else snprintf(menu_head, sizeof menu_head, "%s %d to", verb, pick_n);
+}
+
+static int pick_gather(uint32_t target)
+{
+    for (int k = 0; k < pick_n; k++) free(pick_paths[k]);
+    free(pick_paths);
+    pick_paths = NULL; pick_n = pick_ndirs = 0; pick_folder[0] = 0;
+    if (target == NONE) return tree_path(&tree, here(), pick_folder, sizeof pick_folder) == 0;
+    int n;
+    uint32_t *ids = targets_for(target, &n);
+    char p[PATH_MAX];
+    pick_paths = calloc((size_t)n + 1, sizeof *pick_paths);
+    for (int k = 0; k < n; k++) {
+        if (tree_path(&tree, ids[k], p, sizeof p)) continue;
+        pick_paths[pick_n++] = strdup(p);
+        if (tree.n[ids[k]].kind == K_DIR) pick_ndirs++;
+    }
+    if (pick_n && tree.n[ids[0]].parent != NONE) tree_path(&tree, tree.n[ids[0]].parent, pick_folder, sizeof pick_folder);
+    return pick_n > 0;
+}
+
+/* where Copy to / Move to / Send to can put them */
+static char dest_path[MENU_MAX][PATH_MAX];
+static int ndest, dest_move;
+
+static void dest_add(const char *label, const char *path)
+{
+    if (nmenu >= MENU_MAX || ndest >= MENU_MAX) return;
+    for (int k = 0; k < ndest; k++) if (!strcmp(dest_path[k], path)) return;   /* once each */
+    snprintf(dest_path[ndest], PATH_MAX, "%s", path);
+    add_item(A_DEST + ndest++, label);
+}
+
+static void dest_drives(int removable_only)
+{
+    for (int d = 0; d < ndrv; d++) {
+        if (drv[d].net || (removable_only && !drv[d].removable)) continue;
+        for (int p = 0; p < drv[d].nparts; p++) {
+            const Part *q = &drv[d].parts[p];
+            if (!q->mounted || q->ro || !q->mount[0]) continue;
+            if (!drv[d].removable && strncmp(q->mount, "/media/", 7) && strncmp(q->mount, "/run/media/", 11) && strncmp(q->mount, "/mnt/", 5)) continue;
+            char l[96];
+            snprintf(l, sizeof l, "Drive: %.40s   %.40s", q->name, q->mount);
+            dest_add(l, q->mount);
+        }
+    }
+}
+
+static void dest_fill(int move)
+{
+    nmenu = 0; menu_sel = -1; ndest = 0; dest_move = move;
+    pick_head(move ? "Move" : "Copy");
+    add_item(A_DESTPATH, "Type a folder…   (Tab finishes it)");
+    const char *home = g_get_home_dir(), *desk = g_get_user_special_dir(G_USER_DIRECTORY_DESKTOP);
+    dest_add("Home", home);
+    if (desk && strcmp(desk, home) && g_file_test(desk, G_FILE_TEST_IS_DIR)) dest_add("Desktop", desk);
+    char p[PATH_MAX], l[96];
+    for (int k = 0; k < npins; k++)
+        if (tree_alive(&tree, pins[k]) && !tree_path(&tree, pins[k], p, sizeof p)) {
+            snprintf(l, sizeof l, "Pinned: %.80s", tree_name(&tree, pins[k]));
+            dest_add(l, p);
+        }
+    dest_drives(0);
+    menu_open = 1;
+}
+
+static void send_fill(void)
+{
+    nmenu = 0; menu_sel = -1; ndest = 0; dest_move = 0;
+    pick_head("Send");
+    char *mail = g_find_program_in_path("xdg-email");
+    if (mail) add_item(A_EMAIL, pick_n > 1 ? "Email them…" : "Email it…");
+    g_free(mail);
+    dest_drives(1);
+    if (!ndest) add_item(A_NOTHING, "(no removable drive is plugged in and mounted)");
+    menu_open = 1;
+}
+
+/* copy or move what was picked into the folder dst */
+static void dest_go(const char *dst, int move)
+{
+    char real[PATH_MAX];
+    struct stat st;
+    if (stat(dst, &st) || !S_ISDIR(st.st_mode)) { sayf("There's no folder at %s", dst); return; }
+    if (!realpath(dst, real)) snprintf(real, sizeof real, "%s", dst);
+    for (int k = 0; k < pick_n; k++) {
+        char r[PATH_MAX];
+        const char *s = realpath(pick_paths[k], r) ? r : pick_paths[k];
+        size_t l = strlen(s);
+        if (!strncmp(real, s, l) && (real[l] == '/' || !real[l])) { sayf("Can't %s a folder into itself", move ? "move" : "copy"); return; }
+    }
+    if (pick_n) ops_to_path(pick_paths, pick_n, real, move);
+}
+
+static void send_email(void)
+{
+    int nf = 0;
+    char **argv = calloc((size_t)pick_n * 2 + 2, sizeof *argv);
+    argv[nf++] = "xdg-email";
+    for (int k = 0; k < pick_n; k++) {
+        struct stat st;
+        if (stat(pick_paths[k], &st) || !S_ISREG(st.st_mode)) continue;
+        argv[nf++] = "--attach";
+        argv[nf++] = pick_paths[k];
+    }
+    if (nf == 1) say("Folders can't go by email: compress them first (Compress…), then send that");
+    else {
+        spawn(argv);
+        if (pick_ndirs) say("Opening a new email with the files (folders left out: compress them to send them)");
+        else say("Opening a new email with them attached");
+    }
+    free(argv);
+}
+
+/* ---- Scripts: as Nemo's, the runnable files in ~/.local/share/nemo/scripts
+ * (folders there are submenus), run with the picked files ---- */
+static char scr_path[MENU_MAX][PATH_MAX], scr_dir[PATH_MAX];
+static int nscr;
+
+static void scripts_root(char *out, size_t n) { snprintf(out, n, "%s/nemo/scripts", g_get_user_data_dir()); }
+
+static int scr_cmp(const void *a, const void *b) { return g_utf8_collate(*(char *const *)a, *(char *const *)b); }
+
+/* the scripts and non-empty folders in dir, sorted; how many */
+static int scripts_list(const char *dir, char ***out)
+{
+    GDir *d = g_dir_open(dir, 0, NULL);
+    const char *nm;
+    char **v = NULL;
+    int n = 0;
+    while (d && (nm = g_dir_read_name(d))) {
+        if (nm[0] == '.') continue;
+        char p[PATH_MAX];
+        struct stat st;
+        snprintf(p, sizeof p, "%s/%s", dir, nm);
+        if (stat(p, &st)) continue;
+        if (S_ISDIR(st.st_mode)) { char **sub = NULL; int m = scripts_list(p, &sub); for (int k = 0; k < m; k++) free(sub[k]); free(sub); if (!m) continue; }
+        else if (!S_ISREG(st.st_mode) || access(p, X_OK)) continue;
+        v = realloc(v, (size_t)(n + 1) * sizeof *v);
+        v[n++] = strdup(nm);
+    }
+    if (d) g_dir_close(d);
+    if (n) qsort(v, (size_t)n, sizeof *v, scr_cmp);
+    *out = v;
+    return n;
+}
+
+static int scripts_any(const char *dir)
+{
+    char root[PATH_MAX], **v = NULL;
+    if (!dir) { scripts_root(root, sizeof root); dir = root; }
+    int n = scripts_list(dir, &v);
+    for (int k = 0; k < n; k++) free(v[k]);
+    free(v);
+    return n > 0;
+}
+
+static void scripts_fill(const char *dir)
+{
+    char **v = NULL;
+    int n = scripts_list(dir, &v);
+    snprintf(scr_dir, sizeof scr_dir, "%s", dir);
+    nmenu = 0; menu_sel = -1; nscr = 0;
+    char root[PATH_MAX];
+    scripts_root(root, sizeof root);
+    snprintf(menu_head, sizeof menu_head, "Scripts%s%.80s", strcmp(dir, root) ? " › " : "", strcmp(dir, root) ? strrchr(dir, '/') + 1 : "");
+    for (int k = 0; k < n; k++) {
+        if (nscr < MENU_MAX - 1) {
+            char l[96];
+            snprintf(scr_path[nscr], PATH_MAX, "%s/%s", dir, v[k]);
+            int sub = g_file_test(scr_path[nscr], G_FILE_TEST_IS_DIR);
+            snprintf(l, sizeof l, "%.80s%s", v[k], sub ? "   ›" : "");
+            add_item(A_SCRIPT + nscr++, l);
+        }
+        free(v[k]);
+    }
+    free(v);
+    add_item(A_SCRFOLDER, "      Open the scripts folder");
+    menu_open = 1;
+}
+
+static void run_script(const char *script)
+{
+    GString *paths = g_string_new(""), *uris = g_string_new("");
+    for (int k = 0; k < pick_n; k++) {
+        char *u = g_filename_to_uri(pick_paths[k], NULL, NULL);
+        g_string_append_printf(paths, "%s\n", pick_paths[k]);
+        if (u) g_string_append_printf(uris, "%s\n", u);
+        g_free(u);
+    }
+    char *cur = g_filename_to_uri(pick_folder[0] ? pick_folder : "/", NULL, NULL);
+    char **env = g_get_environ();
+    env = g_environ_setenv(env, "NEMO_SCRIPT_SELECTED_FILE_PATHS", paths->str, TRUE);
+    env = g_environ_setenv(env, "NEMO_SCRIPT_SELECTED_URIS", uris->str, TRUE);
+    env = g_environ_setenv(env, "NEMO_SCRIPT_CURRENT_URI", cur ? cur : "file:///", TRUE);
+    char **argv = calloc((size_t)pick_n + 2, sizeof *argv);
+    argv[0] = (char *)script;
+    for (int k = 0; k < pick_n; k++) argv[k + 1] = strrchr(pick_paths[k], '/') && pick_folder[0] && !strncmp(pick_paths[k], pick_folder, strlen(pick_folder))
+                                                  ? pick_paths[k] + strlen(pick_folder) + (pick_folder[1] ? 1 : 0) : pick_paths[k];   /* as Nemo: names, from the folder */
+    GError *err = NULL;
+    if (!g_spawn_async(pick_folder[0] ? pick_folder : NULL, argv, env, G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, NULL, &err)) {
+        sayf("Couldn't run %s: %s", strrchr(script, '/') + 1, err->message);
+        g_error_free(err);
+    } else sayf("Ran %s", strrchr(script, '/') + 1);
+    free(argv);
+    g_strfreev(env);
+    g_free(cur);
+    g_string_free(paths, TRUE); g_string_free(uris, TRUE);
+}
+
 static void open_menu(uint32_t target, int x, int y)
 {
-    nmenu = 0; menu_target = target; menu_sel = -1;
+    nmenu = 0; menu_target = target; menu_sel = -1; menu_head[0] = 0;
     menu_x = menu_x0 = x + 2; menu_y = menu_y0 = y + 2;
     if (target == NONE) {                    /* the ground: the folder you're at */
         int tr = trash_root(here());
@@ -2314,11 +2564,12 @@ static void open_menu(uint32_t target, int x, int y)
         if (!tr && !ro && (nclip || xshare_has_files())) add_item(A_PASTE, clip_cut && xshare_ours() ? "Move here (paste)" : "Paste here");
         add_item(A_SELALL, "Select everything here");
         if (!tr) add_item(A_TERM, "Open a terminal here");
-        add_item(A_NEMO, "Open this folder in Nemo");
+        add_item(A_WINDOW, "Open this folder in a new window");
         add_item(A_GOPATH, "Go to a path…   Ctrl+L");
         if (!save_mode) add_item(A_CONNECT, "Connect to a server…");
         act_gather(NONE);
         if (nact && !tr && !save_mode) add_item(A_ACTIONS, "Actions…");
+        if (!tr && !save_mode && scripts_any(NULL)) add_item(A_SCRIPTS, "Scripts…");
     } else {
         int n;
         targets_for(target, &n);
@@ -2340,6 +2591,11 @@ static void open_menu(uint32_t target, int x, int y)
         else if (!top(target) && tree.n[target].net) add_item(A_TRASH, n > 1 ? "Delete them for good…" : "Delete for good…");   /* no Trash on the network */
         else if (!top(target)) add_item(A_TRASH, n > 1 ? "Move them to the Trash" : "Move to the Trash");
         if (!ro && !in_trash(target) && !trash_root(target) && !top(target)) add_item(A_COMPRESS, "Compress…");
+        if (!ro && !in_trash(target) && !trash_root(target) && !save_mode) {
+            add_item(A_COPYTO, "Copy to…");
+            if (!shut && !top(target)) add_item(A_MOVETO, "Move to…");
+            add_item(A_SENDTO, "Send to…");
+        }
         if (dir && !shut && !trash_root(target)) add_item(A_NEWDIR, "New folder inside");
         if (dir && !shut && !in_trash(target) && !trash_root(target)) add_item(A_NEWFILE, "New file inside…");
         if (n == 1 && dir && !in_trash(target) && !trash_root(target))
@@ -2349,10 +2605,11 @@ static void open_menu(uint32_t target, int x, int y)
         if (n == 1 && !shut && !in_trash(target) && !trash_root(target) && tree.n[target].kind != K_LINK)
             add_item(A_WHO, "Who may use it…");
         if (n == 1 && dir && !in_trash(target) && !trash_root(target)) add_item(A_TERM, "Open in Terminal");
-        if (n == 1) add_item(A_NEMO, dir ? "Open in Nemo" : "Show in Nemo");
+        if (n == 1) add_item(A_WINDOW, dir ? "Open in a new window" : "Show in a new window");
         nact = 0;
         if (!in_trash(target) && !trash_root(target) && !save_mode) act_gather(target);
         if (nact) add_item(A_ACTIONS, "Actions…");
+        if (!ro && !in_trash(target) && !trash_root(target) && !save_mode && scripts_any(NULL)) add_item(A_SCRIPTS, "Scripts…");
     }
     menu_open = 1; ow_mode = 0; menu_xfer = 0; perm_mode = 0;
 }
@@ -2392,7 +2649,7 @@ static void ow_begin(uint32_t t)
     char p[PATH_MAX];
     for (int k = 0; k < n; k++) if (!tree_path(&tree, ids[k], p, sizeof p)) ow_paths[ow_n++] = strdup(p);
     if (!ow_n) { menu_open = 0; return; }
-    ow_mode = 1; ow_make_usual = 0; ow_query[0] = 0; perm_mode = 0;
+    ow_mode = 1; ow_make_usual = 0; ow_query[0] = 0; perm_mode = 0; menu_head[0] = 0;
     ow_load(ow_paths, ow_n);
     ow_fill();
     menu_open = 1;
@@ -2450,6 +2707,15 @@ static void menu_do(int k)
             say(msg);
             return;
         }
+        if (a == A_COPYTO || a == A_MOVETO) { if (pick_gather(t)) dest_fill(a == A_MOVETO); return; }
+        if (a == A_SENDTO) { if (pick_gather(t)) send_fill(); return; }
+        if (a == A_SCRIPTS) { char r[PATH_MAX]; pick_gather(t); scripts_root(r, sizeof r); scripts_fill(r); return; }
+        if (a >= A_SCRIPT && a < A_SCRIPT + nscr && g_file_test(scr_path[a - A_SCRIPT], G_FILE_TEST_IS_DIR)) {
+            char sub[PATH_MAX];
+            snprintf(sub, sizeof sub, "%s", scr_path[a - A_SCRIPT]);
+            scripts_fill(sub);
+            return;
+        }
         if (a == A_NEWFILE) {                   /* the menu turns into the kinds of file */
             tmpl_scan();
             nmenu = 0; menu_sel = -1;
@@ -2481,10 +2747,23 @@ static void menu_do(int k)
         do_new_file(t == NONE ? here() : t, tmpl_path[menu_items[k].act - A_TMPL]);
         return;
     }
-    switch (menu_items[k].act) {
+    int a = menu_items[k].act;
+    if (a >= A_DEST && a < A_DEST + ndest) { dest_go(dest_path[a - A_DEST], dest_move); return; }
+    if (a >= A_SCRIPT && a < A_SCRIPT + nscr) { run_script(scr_path[a - A_SCRIPT]); return; }
+    switch (a) {
+    case A_DESTPATH: start_dest_edit(dest_move); break;
+    case A_EMAIL:  send_email(); break;
+    case A_SCRFOLDER: {
+        char self[PATH_MAX];
+        g_mkdir_with_parents(scr_dir, 0755);
+        if (self_exe(self, sizeof self)) break;
+        char *argv[] = {self, scr_dir, NULL};
+        spawn(argv);
+        break;
+    }
     case A_OPEN:   open_node(t); break;
     case A_GOTO:   go_to_location(t); break;
-    case A_NEMO:   open_in_nemo(t == NONE ? here() : t); break;
+    case A_WINDOW: open_in_window(t == NONE ? here() : t); break;
     case A_TERM:   open_in_terminal(t == NONE ? here() : t); break;
     case A_PERMIN: perm_inside(); break;
     case A_LINK:   do_link(t); break;
@@ -2550,7 +2829,7 @@ static void perm_begin(uint32_t i)
     char path[PATH_MAX];
     struct stat st;
     if (i == NONE || tree_path(&tree, i, path, sizeof path) || lstat(path, &st)) return;
-    perm_id = i; perm_mode = 1; ow_mode = 0; menu_xfer = 0;
+    perm_id = i; perm_mode = 1; ow_mode = 0; menu_xfer = 0; menu_head[0] = 0;
     perm_fill();
     menu_open = 1;
     if (st.st_uid != getuid() && getuid() != 0) {
@@ -2632,6 +2911,8 @@ static void draw_menu(void)
     menu_x = menu_x0; menu_y = menu_y0;       /* where it was asked for, as far as it fits */
     if (menu_x + w > win_w) menu_x = win_w - (int)w - 4;
     if (menu_y + h > win_h) menu_y = win_h - (int)h - 4;
+    if (menu_y < 0) menu_y = 0;                 /* taller than the window: from the top */
+    if (menu_x < 0) menu_x = 0;
     const uint8_t BG[4] = {18, 14, 44, 240}, EDGE[4] = {79, 227, 255, 255}, SEL[4] = {255, 79, 216, 110};
     text_rect(menu_x - 1, menu_y - 1, w + 2, h + 2, EDGE);
     text_rect(menu_x, menu_y, w, h, BG);
@@ -2644,6 +2925,7 @@ static void draw_menu(void)
     else if (ow_mode && ow_query[0]) snprintf(name, sizeof name, "Find a program: %s_", ow_query);
     else if (ow_mode) snprintf(name, sizeof name, "Open %s with  (type to find another)", ow_n > 1 ? "them" : short_name(menu_target));
     else if (perm_mode) snprintf(name, sizeof name, "Who may use %s  ·  %s", short_name(perm_id), perm_text);
+    else if (menu_head[0]) snprintf(name, sizeof name, "%s", menu_head);
     else if (menu_target == NONE) snprintf(name, sizeof name, "%s", short_name(here()));
     else if (n > 1) snprintf(name, sizeof name, "%d selected", n);
     else snprintf(name, sizeof name, "%s", desk_mode ? desk_label(menu_target) : short_name(menu_target));
@@ -3274,11 +3556,13 @@ static void draw_edit(float bx, float oy)
         snprintf(what, sizeof what, d != NONE ? "Save in %s as " : "Save as ", d != NONE ? nm : "");
     } else if (editing == E_CONNECT) snprintf(what, sizeof what, "Connect to ");
     else if (editing == E_GOTO) snprintf(what, sizeof what, "Go to ");
+    else if (editing == E_COPYTO || editing == E_MOVETO) snprintf(what, sizeof what, "%s %s to ", editing == E_COPYTO ? "Copy" : "Move", pick_n == 1 ? "it" : "them");
     else if (editing == E_BATCH) snprintf(what, sizeof what, "Rename %d as ", nbatch);
     else snprintf(what, sizeof what, "Name ");
     const char *hint = editing == E_SEARCH ? "Enter: find   Esc: cancel" : editing == E_SAVE ? "Enter: save   Esc: cancel"
                      : editing == E_CONNECT ? "e.g. 192.168.1.20, sftp://me@host   Enter: connect"
                      : editing == E_GOTO ? "Tab: finish it   End: add to it   Enter: go"
+                     : editing == E_COPYTO || editing == E_MOVETO ? "Tab: finish it   Enter: there"
                      : editing == E_BATCH ? "#: number  *: its name  a/b: replace"
                      : "Enter: rename   Esc: cancel";
     text_rect(bx - 1, oy + 45, bw + 2, 46, EDGE);
@@ -3432,7 +3716,7 @@ static void draw_hud(void)
                   "Drag: look around   Wheel: zoom   Enter: save   Esc: cancel", DIM);
     else text_draw(14, (float)win_h - 16, 12,
               "Click: details   Double-click: open / close   Ctrl+click: select   Drag: move it   Right-click: menu   /: search   "
-              "Ctrl+C/X/V: copy, cut, paste   F2: rename   Del: Trash   Ctrl+Z: undo   F9: list   Q: quit", DIM);
+              "Ctrl+C/X/V: copy, cut, paste   F2: rename   Del: Trash   Ctrl+Z/Y: undo, redo   F9: list   Q: quit", DIM);
 }
 
 /* ---- the box at the top: a copy going on, a name taken, delete for good? ---------- */
@@ -4435,7 +4719,7 @@ int main(int argc, char **argv)
                     if (b >= 0 && ev.button.button == SDL_BUTTON_LEFT) { button_press(b); button = 0; dirty = 1; break; }
                 }
                 if (editing == E_RENAME) end_edit(1);   /* clicking away keeps the new name */
-                else if (editing == E_CONNECT || editing == E_GOTO || editing == E_BATCH) end_edit(0);
+                else if (editing == E_CONNECT || editing == E_GOTO || editing == E_BATCH || editing == E_COPYTO || editing == E_MOVETO) end_edit(0);
                 if (ev.button.button == SDL_BUTTON_LEFT && panel_on && ev.button.x >= panel_x() && inspected != NONE) {
                     float cy = (float)ev.button.y;          /* the card's rows that can be changed */
                     int on_acc = card_access_y >= 0 && cy >= card_access_y - 14 && cy < card_access_y + 6;
@@ -4695,12 +4979,13 @@ int main(int argc, char **argv)
                         do l--; while (l > 0 && ((unsigned char)edit_buf[l] & 0xC0) == 0x80);   /* whole UTF-8 letter */
                         edit_buf[l] = 0;
                     } else if (k == SDLK_u && ctrl) { edit_buf[0] = 0; edit_fresh = 0; }
-                    else if (editing == E_GOTO && k == SDLK_TAB) { edit_fresh = 0; path_complete(); }
+                    else if ((editing == E_GOTO || editing == E_COPYTO || editing == E_MOVETO) && k == SDLK_TAB) { edit_fresh = 0; path_complete(); }
                     else if (k == SDLK_RIGHT || k == SDLK_END) edit_fresh = 0;
                     if (editing == E_SAVE) ghost_name();
                     break;
                 }
                 uint32_t at = hover != NONE ? hover : NONE;   /* what the keys act on */
+                if (ctrl && ((shift && k == SDLK_z) || k == SDLK_y)) { if (ops_redo()) { sel_prune(); prune_results(); relayout_soon(); } break; }
                 if (ctrl && k == SDLK_z) { if (ops_undo()) { sel_prune(); prune_results(); relayout_soon(); } break; }
                 if (ctrl && k == SDLK_c) { do_copy(at, 0); break; }
                 if (ctrl && k == SDLK_x) { do_copy(at, 1); break; }
