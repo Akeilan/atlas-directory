@@ -335,7 +335,9 @@ char *look_shader(const char *file, int previews, int solar)
         for (int j = 0; j < 3; j++) g_ascii_formatd(a[j], sizeof a[j], "%.9g", look_colour[k].f[j]);
         g_string_append_printf(s, "const vec3 L_%s = vec3(%s, %s, %s);\n", up, a[0], a[1], a[2]);
     }
-    g_string_append_printf(s, "const int L_PREVIEWS = %d;\n#line 2\n", previews);
+    char sk[G_ASCII_DTOSTR_BUF_SIZE];
+    g_ascii_formatd(sk, sizeof sk, "%.6f", look_sink());
+    g_string_append_printf(s, "const float L_SINK = %s;\nconst int L_PREVIEWS = %d;\n#line 2\n", sk, previews);
     g_string_append(s, nl + 1);
     g_free(text);
     return g_string_free(s, FALSE);
@@ -367,6 +369,14 @@ float look_road_width(void)
     float w = v ? (float)g_ascii_strtod(v, NULL) : 0;
     g_free(v);
     return w > 0.05f && w < 20 ? w : 1.0f;
+}
+
+float look_sink(void)
+{
+    char *v = value("look", "sink");
+    float s = v ? (float)g_ascii_strtod(v, NULL) : 0;
+    g_free(v);
+    return s > 0 && s <= 5 ? s : 0;
 }
 
 char *look_symbol(const char *shape)

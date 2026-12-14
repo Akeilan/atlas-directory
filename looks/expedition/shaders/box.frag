@@ -39,8 +39,47 @@ vec3 building(){
   return c;
 }
 
+// A folder's dig (col.a 249, with sink in look.ini): its walls, seen from inside.
+// Bands of soil, darker going down, a few stones, the rim and the corners inked.
+vec3 pit(){
+  vec3 n = -vn;                                                // the walls face in
+  float light = max(dot(n, normalize(vec3(0.4,1.0,0.6))), 0.0) + 0.25;
+  vec3 a = abs(vn);
+  float along = a.x > 0.5 ? lpos.z*sz.z : lpos.x*sz.x, across = a.x > 0.5 ? sz.z : sz.x;
+  float down = (1.0 - lpos.y)*sz.y;                            // from the rim
+  float seed = float(id % 977u);
+  float band = noise(down*11.0 + noise(along*0.8 + seed)*1.6);
+  vec3 soil = mix(vec3(0.70,0.56,0.38), vec3(0.50,0.37,0.24), smoothstep(0.0, 1.0, down/max(sz.y, 0.01)));
+  vec3 c = mix(L_BACKGROUND, soil, 0.55 + 0.3*band);
+  float stone = step(0.93, h1(floor(along*9.0) + floor(down*9.0)*37.0 + seed));
+  c = mix(c, soil*0.55, stone*0.6);
+  float g = (along + down)*9.0, hp = fwidth(g);                // pencil strokes, down the shaded walls
+  c = mix(c, soil*0.6, (1.0 - smoothstep(0.1, 0.1 + 1.5*hp, abs(fract(g) - 0.5)))*smoothstep(0.9, 0.3, light)*0.5);
+  c *= 0.8 + 0.2*min(light, 1.0);
+  float e = min(down, min(along, across - along));             // to the rim, or a corner
+  e += (noise(along*3.0 + down*3.0 + seed) - 0.5)*0.02;
+  float px = fwidth(e);
+  c = mix(c, vec3(0.24,0.17,0.10), 1.0 - smoothstep(0.022, 0.022 + 1.2*px, e));
+  if (id == hover) c *= 0.93;
+  return c;
+}
+
+// A folder's floor, when it's a dig: string pegged out in metre squares, as an
+// excavator would, over the trodden earth.
+vec3 strings(vec3 c, vec2 uv, vec2 ext){
+  vec2 g = uv - 0.5*mod(ext, 1.0);                             // squares centred on the floor
+  vec2 f = abs(fract(g) - 0.5), fw = fwidth(g);
+  float lx = 1.0 - smoothstep(0.0, 1.2*fw.x, 0.5 - f.x), lz = 1.0 - smoothstep(0.0, 1.2*fw.y, 0.5 - f.y);
+  vec3 cord = vec3(0.62,0.20,0.12);
+  c = mix(c, cord, 0.75*max(lx, lz));
+  vec2 near = abs(fract(g + 0.5) - 0.5);                       // a peg where they cross
+  float peg = 1.0 - smoothstep(0.035, 0.035 + fwidth(near.x)*1.5, length(near));
+  return mix(c, vec3(0.22,0.15,0.09), peg);
+}
+
 void main(){
   if (mesh > 0) { o = vec4(mix(building(), L_BACKGROUND, fog(wpos)), 1.0); return; }
+  if (abs(col.a*255.0 - 249.0) < 0.5) { o = vec4(mix(pit(), L_BACKGROUND, fog(wpos)), 1.0); return; }
   bool platform = col.a < 0.75;
   vec3 a = abs(vn);
   vec2 uv = a.x > 0.5 ? lpos.zy*sz.zy : a.y > 0.5 ? lpos.xz*sz.xz : lpos.xy*sz.xy;
@@ -66,6 +105,7 @@ void main(){
   }
   vec3 c = mix(paper, ink, hatch*0.6);
   c *= 0.93 + 0.07*light;
+  if (platform && vn.y > 0.5 && L_SINK > 0.0) c = strings(c, uv, ext);
   vec3 pic = texture(tiles, vec3(lpos.xz, float(max(layer, 0)))).rgb;
   bool symbol = layer >= L_PREVIEWS;
   if (symbol && vn.y > 0.5) c = mix(c, ink*0.9, pic.g);                       // the symbol, inked

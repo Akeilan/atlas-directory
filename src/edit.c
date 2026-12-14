@@ -133,7 +133,7 @@ void draw_pins(Mat4 vp, int w, int h)
         uint32_t i = pins[k];
         if (!tree_alive(&tree, i) || tree.n[i].kind != K_DIR || !tree_visible(&tree, i, show_hidden)) continue;
         const Node *d = &tree.n[i];
-        float x = d->x, y = node_y(d) + PLATFORM_H, z = d->z;
+        float x = d->x, y = deck_y(d), z = d->z;
         float *q = poles + 6 * np++;             /* the pole */
         q[0] = x; q[1] = y; q[2] = z; q[3] = x; q[4] = y + H; q[5] = z;
         for (int r = 0; r <= FILL; r++) {        /* a pennant, in close strokes, with a ripple */
@@ -172,7 +172,7 @@ void draw_sel_rays(Mat4 vp)
         const Node *n = &tree.n[i];
         if (n->kind == K_DIR || n->parent == NONE || !tree_visible(&tree, n->parent, show_hidden)) continue;
         if (n->hidden && !show_hidden) continue;
-        render_rays(vp, n->x, node_y(n) + PLATFORM_H + n->h, n->z, n->w, n->d);
+        render_rays(vp, n->x, deck_y(n) + n->h, n->z, n->w, n->d);
         shown++;
     }
     sel_rays_shown = shown;

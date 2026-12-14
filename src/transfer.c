@@ -50,7 +50,7 @@ static int street_path(uint32_t b, uint32_t g, float *P, int max)
     if (!nc || max < 2 + 3 * nc) return 0;
     const Node *p = &tree.n[b];
     int a = p->arm;                                 /* worked out in its arm's frame */
-    float y = node_y(p) + PLATFORM_H;               /* up in the sky, for the network */
+    float y = deck_y(p);               /* up in the sky, for the network */
     P[n * 3] = p->x; P[n * 3 + 1] = y; P[n * 3 + 2] = p->z; n++;
     for (int k = nc - 1; k >= 0; k--) {
         const Node *c = &tree.n[chain[k]];
@@ -74,7 +74,7 @@ static int road_to_hub(uint32_t r, float *P, int max)
     int n = 0;
     if (max < 4) return 0;
     const Node *nr = &tree.n[r];
-    P[0] = nr->x; P[1] = node_y(nr) + PLATFORM_H; P[2] = nr->z; n = 1;
+    P[0] = nr->x; P[1] = deck_y(nr); P[2] = nr->z; n = 1;
     for (int k = 0; k < nisl; k++)
         for (int p = 0; p < isl[k].nparts; p++) {
             if (isl[k].root[p] != r) continue;
@@ -116,7 +116,7 @@ static int road_path(uint32_t a, uint32_t b, float *P, int max)
     uint32_t ra = top_of(a), rb = top_of(b);
     uint32_t down = c != NONE ? c : ra, up = c != NONE ? c : rb;
     if ((m = street_path(down, a, T, 200)) > 1) { ADD(T, m - 1, -1, -1) }        /* a back down to there */
-    else { if (n >= max) return 0; P[0] = tree.n[a].x; P[1] = node_y(&tree.n[a]) + PLATFORM_H; P[2] = tree.n[a].z; n = 1; }
+    else { if (n >= max) return 0; P[0] = tree.n[a].x; P[1] = deck_y(&tree.n[a]); P[2] = tree.n[a].z; n = 1; }
     if (c == NONE) {
         if ((m = road_to_hub(ra, T, 200)) > 1) { ADD(T, 1, m, 1) }
         if ((m = road_to_hub(rb, T, 200)) > 1) { ADD(T, m - 2, -1, -1) }
@@ -237,8 +237,8 @@ void draw_transfer(Mat4 vp, int w, int h)
         uint32_t a = shown_folder(xs.from), b = shown_folder(xs.into);
         if (a != NONE && b != NONE) {
             const Node *na = &tree.n[a], *nb = &tree.n[b];
-            A[0] = na->x; A[1] = node_y(na) + PLATFORM_H; A[2] = na->z;
-            B[0] = nb->x; B[1] = node_y(nb) + PLATFORM_H; B[2] = nb->z;
+            A[0] = na->x; A[1] = deck_y(na); A[2] = na->z;
+            B[0] = nb->x; B[1] = deck_y(nb); B[2] = nb->z;
             D = hypotf(B[0] - A[0], B[2] - A[2]);
             nm = a != b ? road_path(a, b, M, 400) : 0;
             if (nm < 2) {                      /* into the same place: a little hop across it */
@@ -437,7 +437,7 @@ void draw_downloads(Mat4 vp, int w, int h)
         if (sl) *(sl == dir ? sl + 1 : sl) = 0;
         uint32_t b = shown_folder(dir);
         if (b == NONE) continue;
-        float B[3] = {tree.n[b].x, node_y(&tree.n[b]) + PLATFORM_H, tree.n[b].z};
+        float B[3] = {tree.n[b].x, deck_y(&tree.n[b]), tree.n[b].z};
         float head = (float)(fl->clock / ARC_TRAVEL), tail = fl->phase == 2 ? (float)((fl->clock - fl->t_end) / ARC_TRAVEL) : 0;
         if (head > 1) head = 1;
         if (tail > 1) tail = 1;
@@ -487,7 +487,7 @@ void draw_downloads_pct(Mat4 vp)
         if (sl) *(sl == dir ? sl + 1 : sl) = 0;
         uint32_t b = shown_folder(dir);
         float sx, sy, depth;
-        if (b == NONE || !project(vp, tree.n[b].x + tree.n[b].w / 2, node_y(&tree.n[b]) + PLATFORM_H, tree.n[b].z, view_w(), win_h, &sx, &sy, &depth)) continue;
+        if (b == NONE || !project(vp, tree.n[b].x + tree.n[b].w / 2, deck_y(&tree.n[b]), tree.n[b].z, view_w(), win_h, &sx, &sy, &depth)) continue;
         char l[48];
         if (fl->total > 0) snprintf(l, sizeof l, "%d%%", (int)(100.0 * (fl->phase == 2 ? 1 : (double)fl->have / fl->total)));
         else human((uint64_t)fl->have, l, sizeof l);

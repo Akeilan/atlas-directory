@@ -151,6 +151,7 @@ it as constants, so a shader can use any colour by name:
 const vec3 L_BACKGROUND = vec3(0.90, 0.84, 0.70);
 const vec3 L_ROAD = vec3(0.66, 0.15, 0.11);
 // ... every colour from look.ini, its key in capitals: L_FOLDER, L_TEXT, L_ACCENT ...
+const float L_SINK = ...;     // [look] sink, or 0 (see "Folders in the ground")
 const int L_PREVIEWS = ...;   // in box.frag: tile layers below this are pictures, from it up symbols
 ```
 
@@ -280,7 +281,30 @@ to side (two sine waves), and each step is placed off that line to the left
 or right, turned the way the walker is going. Each print is two ellipses, a
 sole and a heel.
 
-## 8. Pictures
+## 8. Folders in the ground
+
+A look can sink every folder into the ground, in a pit of its own:
+
+```ini
+[look]
+sink = 0.6
+```
+
+The folder's floor and everything standing on it go down by that much (up to
+5). Atlas cuts an opening in the ground over each folder and draws the pit's
+four walls. Labels, picking, the copy arcs and the save rays all follow the
+folders down. The desktop isn't sunk.
+
+The walls come to `box.frag` like any block, from the inside, with `col.a` at
+249 (out of 255). `lpos.y` runs from the pit's bottom (0) to its rim (1), and
+`vn` points out of the pit, so turn it round for the light. `L_SINK` tells the
+shader the depth, or 0 when the look doesn't sink.
+
+Expedition's folders are excavation sites. The walls are bands of soil,
+darker going down, with a few stones and pencil strokes on the shaded side.
+The floors are earth, pegged out in squares with red string.
+
+## 9. Pictures
 
 In box.frag, a tile below `L_PREVIEWS` is a picture's thumbnail. Solar shows it
 as it is. Expedition turns it into a sepia print:
@@ -290,7 +314,7 @@ float g = dot(pic, vec3(0.3, 0.59, 0.11));
 c = mix(vec3(0.20, 0.14, 0.08), vec3(0.95, 0.88, 0.72), g);
 ```
 
-## 9. When something's wrong
+## 10. When something's wrong
 
 Run Atlas from a terminal to see what it says (a single process, not the desktop):
 
@@ -307,7 +331,7 @@ ATLAS_LOOK=moonlight atlas
   block.
 - A `road.frag` that doesn't compile is reported, and the roads are lines.
 
-## 10. Share it
+## 11. Share it
 
 Zip the folder. Whoever unzips it into `~/.local/share/atlas/looks/` will find
 it under **Look…**. Put the licence of anything you didn't make (fonts,
