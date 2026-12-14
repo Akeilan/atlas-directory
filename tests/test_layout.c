@@ -152,6 +152,38 @@ int main(void)
         CHECK_EQ(agree, drawn);
         free(s.boxes); free(s.lines); free(s.beams); free(s.dbeams); free(s.dirs); free(s.groups);
     }
+
+    /* Radial, the test layout: it loads, its boxes agree with their nodes, no two
+     * folders' platforms overlap, and the subfolders stand round the start folder */
+    CHECK_EQ(layout_use("layouts/radial.so"), 0);
+    CHECK_STR(layout_id(), "radial");
+    {
+        Scene s;
+        memset(&s, 0, sizeof s);
+        layout_build(&t, &s, 0, NULL, 0);
+        CHECK(s.nboxes > 0 && s.ndirs > 1 && s.nlines > 0);
+        uint32_t agree = 0, drawn = 0;
+        for (uint32_t b = 0; b < s.nboxes; b++) {
+            const Box *q = &s.boxes[b];
+            if (q->id >= t.count) continue;
+            drawn++;
+            const Node *n = &t.n[q->id];
+            if (fabsf(q->x - n->x) < 1e-4f && fabsf(q->z - n->z) < 1e-4f && fabsf(q->w - n->w) < 1e-4f) agree++;
+        }
+        CHECK(drawn > 0);
+        CHECK_EQ(agree, drawn);
+        for (uint32_t i = 0; i < s.ndirs; i++)
+            for (uint32_t j = i + 1; j < s.ndirs; j++) {
+                const Node *a = &t.n[s.dirs[i]], *b = &t.n[s.dirs[j]];
+                CHECK(fabsf(a->x - b->x) * 2 >= a->w + b->w || fabsf(a->z - b->z) * 2 >= a->d + b->d);
+            }
+        const Node *r = &t.n[0];
+        for (uint32_t i = 1; i < s.ndirs; i++) {
+            const Node *k = &t.n[s.dirs[i]];
+            CHECK(hypotf(k->x - r->x, k->z - r->z) > (r->w + r->d) / 2);
+        }
+        free(s.boxes); free(s.lines); free(s.beams); free(s.dbeams); free(s.dirs); free(s.groups);
+    }
     return check_done("layout lib");
 #else
     return check_done("layout");
