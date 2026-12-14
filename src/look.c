@@ -345,6 +345,30 @@ const char *look_font(void) { return font_; }
 int look_ink_lines(void) { return ink; }
 const char *look_symbol_font(int *bold) { if (bold) *bold = sbold; return sfont_; }
 
+char *look_mesh(int kind)
+{
+    if (!dir || kind <= LK_FOLDER || kind > LK_OTHER) return NULL;
+    char *name = mine ? g_key_file_get_string(mine, "shapes", KEYS[kind].key, NULL) : NULL;
+    if (!name) return NULL;
+    char *file = g_strdup_printf("%s.obj", g_strstrip(name));
+    char *p = g_build_filename(dir, "meshes", file, NULL);
+    g_free(file);
+    if (!g_file_test(p, G_FILE_TEST_IS_REGULAR)) {
+        fprintf(stderr, "atlas: look %s: [shapes] %s = %s: there's no %s; it's a block\n", id_, KEYS[kind].key, name, p);
+        g_free(p); p = NULL;
+    }
+    g_free(name);
+    return p;
+}
+
+float look_road_width(void)
+{
+    char *v = value("look", "road_width");
+    float w = v ? (float)g_ascii_strtod(v, NULL) : 0;
+    g_free(v);
+    return w > 0.05f && w < 20 ? w : 1.0f;
+}
+
 char *look_symbol(const char *shape)
 {
     if (!dir) return NULL;

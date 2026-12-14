@@ -141,8 +141,18 @@ void apply_marks(void)                /* selected boxes glow pink */
 
 uint32_t layout_gen = 0;              /* counts layouts */
 
+/* which kind of file a box is, for a look's [shapes]: files only (folders'
+ * platforms, drives, a file being saved and the desktop stay blocks) */
+static int box_kind(const Box *b)
+{
+    if (desk_mode || b->id >= tree.count || (b->a != 255 && b->a != 254)) return -1;
+    const Node *n = &tree.n[b->id];
+    return n->kind == K_DIR ? -1 : n->cat;
+}
+
 void relayout(void)
 {
+    render_kind_of = box_kind;
     if (desk_mode) { desk_relayout(); return; }
     layout_gen++;
     orders_apply(&tree);
