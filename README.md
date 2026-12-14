@@ -158,6 +158,12 @@ desktop's own list (`~/.local/share/recently-used.xbel`), the one Nemo and
 other apps use, and files opened from Atlas (Open, Open with) go on it too.
 Files that aren't on the map (somewhere outside it) are counted, not shown.
 
+**Network:** the **Network** button beside Recent takes the network's places
+off the map, and the map is laid out again without them; press it again to
+bring them back. What's connected stays connected meanwhile. Atlas remembers
+it for the next window (in `~/.config/atlas/network-shown`), and connecting
+somewhere (or `atlas --network`) puts them back.
+
 **Renaming several at once:** select them and press F2 (or right-click →
 Rename them…). Type a name with **#** for a number and **\*** for each one's
 own name: `Trip ##` gives Trip 01.jpg, Trip 02.jpg…, `* small` gives

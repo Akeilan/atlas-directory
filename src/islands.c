@@ -82,6 +82,33 @@ static void refresh_trashes(void)
     is->nparts = np;
 }
 
+/* the network's places on the map or not: the Network button, remembered in
+ * ~/.config/atlas/network-shown ("0" when they're off). Off, they're left out
+ * like a drive that's gone: what's connected stays connected. */
+static int net_on = -1;
+static char *net_shown_path(void) { return g_build_filename(g_get_user_config_dir(), "atlas", "network-shown", NULL); }
+
+int net_shown(void)
+{
+    if (net_on < 0) {
+        char *p = net_shown_path(), *v = NULL;
+        net_on = !(g_file_get_contents(p, &v, NULL, NULL) && v[0] == '0');
+        g_free(v); g_free(p);
+    }
+    return net_on;
+}
+
+void net_show(int on)
+{
+    if (net_shown() == !!on) return;
+    net_on = !!on;
+    char *p = net_shown_path(), *d = g_path_get_dirname(p);
+    g_mkdir_with_parents(d, 0700);
+    if (!g_file_set_contents(p, net_on ? "1\n" : "0\n", -1, NULL)) fprintf(stderr, "atlas: couldn't save the Network button in %s\n", p);
+    g_free(d); g_free(p);
+    refresh_islands();
+}
+
 /* the drive list changed (or arrived): islands to match; what was unmounted
  * leaves the picture */
 void refresh_islands(void)
@@ -129,6 +156,7 @@ void refresh_islands(void)
         for (int d = 0; d < ndrv && nisl <= MAX_DRIVES * 2; d++) {
             Drive *dv = &drv[d];
             if (d == home || !dv->nparts || (dv->net ? 2 : (dv->removable || dv->rom)) != pass) continue;
+            if (dv->net && !net_shown()) continue;   /* the Network button's off */
             Island *is = &isl[nisl];
             memset(is, 0, sizeof *is);
             is->sky = dv->net;
