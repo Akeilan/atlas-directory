@@ -29,29 +29,69 @@ typedef struct {
     uint32_t *id, *from;      /* the nodes, and where they were (moves, Trash) */
     char **name;              /* Trash: name inside the Trash; rename: old name; restore: where it went */
     XferDone *x;              /* a background copy or move: what it made */
+    char *tmpl;               /* a new file: the template it was made from (NULL: empty) */
 } Op;
 
 #define UNDO_MAX 64
 static Op undo[UNDO_MAX];
 static int nundo;
 
+/* redo: what each undo took back, to do again. Anything new done empties it. */
+typedef struct {
+    int kind, n;
+    uint32_t *id, to;         /* the nodes; where they go */
+    char **a, **b, **c;       /* by kind: names, paths, Trash names, link targets */
+} Redo;
+static Redo redo[UNDO_MAX];
+static int nredo, redoing;    /* redoing: what it does is not "something new" */
+
+static void drop_redo(Redo *r)
+{
+    for (int k = 0; k < r->n; k++) { free(r->a[k]); free(r->b[k]); free(r->c[k]); }
+    free(r->id); free(r->a); free(r->b); free(r->c);
+    memset(r, 0, sizeof *r);
+}
+
+static Redo *push_redo(int kind, int n)
+{
+    if (nredo == UNDO_MAX) {
+        drop_redo(&redo[0]);
+        memmove(redo, redo + 1, (UNDO_MAX - 1) * sizeof *redo);
+        nredo--;
+    }
+    Redo *r = &redo[nredo++];
+    r->kind = kind; r->n = n; r->to = NONE;
+    r->id = calloc((size_t)n + 1, sizeof *r->id);
+    r->a = calloc((size_t)n + 1, sizeof *r->a);
+    r->b = calloc((size_t)n + 1, sizeof *r->b);
+    r->c = calloc((size_t)n + 1, sizeof *r->c);
+    return r;
+}
+
+static void something_new(void)            /* the redo list no longer follows on */
+{
+    if (redoing) return;
+    while (nredo) drop_redo(&redo[--nredo]);
+}
+
 static void drop_op(Op *o)
 {
     for (int k = 0; k < o->n; k++) if (o->name) free(o->name[k]);
-    free(o->id); free(o->from); free(o->name);
+    free(o->id); free(o->from); free(o->name); free(o->tmpl);
     xfer_free(o->x);
-    o->x = NULL;
+    o->x = NULL; o->tmpl = NULL;
 }
 
 static Op *push_op(int kind, int n)
 {
+    if (kind != U_XFER) something_new();       /* a background job's end was new when it started */
     if (nundo == UNDO_MAX) {                  /* forget the oldest */
         drop_op(&undo[0]);
         memmove(undo, undo + 1, (UNDO_MAX - 1) * sizeof *undo);
         nundo--;
     }
     Op *o = &undo[nundo++];
-    o->kind = kind; o->n = n; o->x = NULL;
+    o->kind = kind; o->n = n; o->x = NULL; o->tmpl = NULL;
     o->id = calloc((size_t)n + 1, sizeof *o->id);
     o->from = calloc((size_t)n + 1, sizeof *o->from);
     o->name = calloc((size_t)n + 1, sizeof *o->name);
@@ -172,6 +212,7 @@ int ops_move(const uint32_t *ids, int n, uint32_t to)
     if (!done) { drop_op(o); nundo--; }
     if (nbg && !tree_path(T, to, path, sizeof path)) {
         char *dst[1] = {path};
+        something_new();
         xfer_start(X_MOVE, bg, nbg, dst, 1, NULL, 0, NULL, NULL, 0);
     }
     for (int k = 0; k < nbg; k++) free(bg[k]);
@@ -191,6 +232,7 @@ void ops_copy(const uint32_t *ids, int n, uint32_t to)
 {
     char dst[PATH_MAX];
     if (to == NONE || n <= 0 || tree_path(T, to, dst, sizeof dst)) return;
+    something_new();
     char **src = calloc((size_t)n, sizeof *src), path[PATH_MAX];
     int m = 0;
     for (int k = 0; k < n; k++)
@@ -205,6 +247,7 @@ void ops_paths(char *const *src, int n, uint32_t to, int move)
 {
     char dst[PATH_MAX];
     if (to == NONE || n <= 0 || tree_path(T, to, dst, sizeof dst)) return;
+    something_new();
     char *d[1] = {dst};
     xfer_start(move ? X_MOVE : X_COPY, src, n, d, 1, NULL, 0, NULL, NULL, 0);
 }
@@ -212,6 +255,7 @@ void ops_paths(char *const *src, int n, uint32_t to, int move)
 void ops_to_path(char *const *src, int n, const char *dst, int move)   /* into a folder that isn't on the map */
 {
     if (n <= 0 || !dst) return;
+    something_new();
     char *d[1] = {(char *)dst};
     xfer_start(move ? X_MOVE : X_COPY, src, n, d, 1, NULL, 0, NULL, NULL, 0);
 }
@@ -438,6 +482,7 @@ uint32_t ops_new_file(uint32_t parent, const char *tmpl, const char *base)
     if (i == NONE) return NONE;
     Op *o = push_op(U_NEWFILE, 1);
     o->id[0] = i;
+    o->tmpl = tmpl ? strdup(tmpl) : NULL;
     char was[64];                               /* as it was made: undo only takes it back unchanged */
     snprintf(was, sizeof was, "%lld %lld", (long long)st.st_size, (long long)st.st_mtime);
     o->name[0] = strdup(was);
@@ -525,29 +570,45 @@ int ops_undo(void)
     if (ops_copying()) { say("Wait for the copy to finish"); return 0; }
     if (!nundo) { say("Nothing to undo"); return 0; }
     Op *o = &undo[--nundo];
-    int changed = 0, failed = 0;
+    int changed = 0, failed = 0, redo_was = nredo;
     char path[PATH_MAX], dir[PATH_MAX], from[PATH_MAX];
     switch (o->kind) {
-    case U_MOVE:
+    case U_MOVE: {
+        Redo *r = push_redo(U_MOVE, o->n);
+        r->n = 0;
+        r->to = o->n && tree_alive(T, o->id[0]) ? T->n[o->id[0]].parent : NONE;
         for (int k = o->n - 1; k >= 0; k--)
-            if (tree_alive(T, o->id[k]) && tree_alive(T, o->from[k]) && move_one(o->id[k], o->from[k], 1) == 1) changed = 1;
+            if (tree_alive(T, o->id[k]) && tree_alive(T, o->from[k]) && move_one(o->id[k], o->from[k], 1) == 1) { changed = 1; r->id[r->n++] = o->id[k]; }
             else failed++;
-        if (changed) sayf("Moved %s back", o->n == 1 ? tree_name(T, o->id[0]) : "them");
+        if (changed) sayf("Moved %s back   Ctrl+Y: redo", o->n == 1 ? tree_name(T, o->id[0]) : "them");
         break;
-    case U_TRASH:
+    }
+    case U_TRASH: {
+        Redo *r = push_redo(U_TRASH, o->n);
+        r->n = 0;
         for (int k = 0; k < o->n; k++) {
             uint32_t i = o->id[k], p = o->from[k];
             if (!o->name[k][0] || !tree_alive(T, p) || tree_path(T, p, dir, sizeof dir) ||
                 join(path, sizeof path, dir, tree_name(T, i)) || trash_take_back(o->name[k], path)) { failed++; continue; }
             tree_restore(T, i, p);
+            r->id[r->n++] = i;
             changed = 1;
         }
-        if (changed) { sayf("Took %s back out of the Trash", o->n == 1 ? tree_name(T, o->id[0]) : "them"); resync_trash(); }
+        if (changed) { sayf("Took %s back out of the Trash   Ctrl+Y: redo", o->n == 1 ? tree_name(T, o->id[0]) : "them"); resync_trash(); }
         break;
+    }
     case U_RENAMES: {
         char err[300] = "";
-        if (rename_set(o->id, o->name, o->n, err, sizeof err)) { sayf("Renamed %d back", o->n); changed = 1; }
+        char **now = calloc((size_t)o->n + 1, sizeof *now);
+        for (int k = 0; k < o->n; k++) now[k] = strdup(tree_alive(T, o->id[k]) ? tree_name(T, o->id[k]) : "");
+        if (rename_set(o->id, o->name, o->n, err, sizeof err)) {
+            sayf("Renamed %d back   Ctrl+Y: redo", o->n); changed = 1;
+            Redo *r = push_redo(U_RENAMES, o->n);
+            for (int k = 0; k < o->n; k++) { r->id[k] = o->id[k]; r->a[k] = now[k]; now[k] = NULL; }
+        }
         else sayf("Couldn't rename them back: %s", err);
+        for (int k = 0; k < o->n; k++) free(now[k]);
+        free(now);
         break;
     }
     case U_RENAME: {
@@ -555,8 +616,10 @@ int ops_undo(void)
         if (!tree_alive(T, i) || tree_path(T, i, from, sizeof from) ||
             tree_path(T, T->n[i].parent, dir, sizeof dir) || join(path, sizeof path, dir, o->name[0]) ||
             (strcasecmp(o->name[0], tree_name(T, i)) && exists(path)) || rename(from, path) != 0) { failed++; break; }
+        Redo *r = push_redo(U_RENAME, 1);
+        r->id[0] = i; r->a[0] = strdup(tree_name(T, i));
         tree_rename(T, i, o->name[0]);
-        sayf("Renamed back to %s", o->name[0]);
+        sayf("Renamed back to %s   Ctrl+Y: redo", o->name[0]);
         changed = 1;
         break;
     }
@@ -565,20 +628,34 @@ int ops_undo(void)
         if (!tree_alive(T, i) || tree_path(T, i, path, sizeof path) || rmdir(path) != 0) {
             say("The new folder isn't empty any more: left it"); break;
         }
+        Redo *r = push_redo(U_NEWDIR, 1);
+        r->to = T->n[i].parent; r->a[0] = strdup(tree_name(T, i));
         tree_remove(T, i);
-        say("Removed the new folder");
+        say("Removed the new folder   Ctrl+Y: redo");
         changed = 1;
         break;
     }
     case U_NEWLINK: {                          /* only what is still a link */
         int gone = 0;
+        Redo *r = push_redo(U_NEWLINK, o->n);
         for (int k = 0; k < o->n; k++) {
             uint32_t i = o->id[k];
             struct stat st;
+            char to[PATH_MAX];
+            ssize_t tl;
             if (!tree_alive(T, i) || tree_path(T, i, path, sizeof path) || lstat(path, &st) || !S_ISLNK(st.st_mode)) continue;
-            if (unlink(path) == 0) { tree_remove(T, i); gone++; }
+            if ((tl = readlink(path, to, sizeof to - 1)) < 0) continue;
+            to[tl] = 0;
+            uint32_t d = T->n[i].parent;
+            char *name = strdup(tree_name(T, i));
+            if (unlink(path) == 0) {
+                tree_remove(T, i);
+                r->id[gone] = d; r->a[gone] = name; r->c[gone] = strdup(to);
+                gone++;
+            } else free(name);
         }
-        sayf("Removed %d link%s", gone, gone == 1 ? "" : "s");
+        r->n = gone;
+        sayf("Removed %d link%s%s", gone, gone == 1 ? "" : "s", gone ? "   Ctrl+Y: redo" : "");
         changed = gone > 0;
         break;
     }
@@ -590,25 +667,35 @@ int ops_undo(void)
         snprintf(now, sizeof now, "%lld %lld", (long long)st.st_size, (long long)st.st_mtime);
         if (strcmp(now, o->name[0])) { say("The new file has been changed since: left it"); break; }
         if (unlink(path) != 0) { sayf("Couldn't remove the new file: %s", strerror(errno)); break; }
+        Redo *r = push_redo(U_NEWFILE, 1);
+        r->to = T->n[i].parent; r->a[0] = strdup(tree_name(T, i)); r->b[0] = o->tmpl ? strdup(o->tmpl) : NULL;
         tree_remove(T, i);
-        say("Removed the new file");
+        say("Removed the new file   Ctrl+Y: redo");
         changed = 1;
         break;
     }
     case U_RESTORE: {                          /* back into the Trash */
         int n = 0;
+        Redo *r = push_redo(U_RESTORE, o->n);
         for (int k = 0; k < o->n; k++) {
             char *tn = trash_put(o->name[k]);
             if (!tn) { failed++; continue; }
-            free(tn); n++;
+            r->b[n] = strdup(o->name[k]); r->c[n] = tn; n++;   /* where it was; its name in the Trash */
             parent_of(o->name[k], dir, sizeof dir);
             resync_path(dir);
         }
-        if (n) { sayf("Put %s back in the Trash", n == 1 ? base_of(o->name[0]) : "them"); resync_trash(); changed = 1; }
+        r->n = n;
+        if (n) { sayf("Put %s back in the Trash   Ctrl+Y: redo", n == 1 ? base_of(o->name[0]) : "them"); resync_trash(); changed = 1; }
         break;
     }
     case U_XFER: {
         XferDone *x = o->x;
+        Redo *r = push_redo(U_XFER, x->n);     /* again: the same from the same places to the same places */
+        r->to = x->kind;
+        for (int k = 0; k < x->n; k++) {
+            parent_of(x->made[k], dir, sizeof dir);
+            r->a[k] = strdup(x->orig[k]); r->b[k] = strdup(dir); r->c[k] = strdup(base_of(x->made[k]));
+        }
         if (x->kind == X_COPY) {               /* the copies go to the Trash; anything they replaced comes back */
             int n = 0;
             for (int k = 0; k < x->n; k++) {
@@ -621,7 +708,7 @@ int ops_undo(void)
             for (int k = 0; k < x->nrep; k++)
                 if (!trash_take_back(x->rep_name[k], x->rep_path[k])) { parent_of(x->rep_path[k], dir, sizeof dir); resync_path(dir); }
             resync_trash();
-            if (n) { sayf("Put the %d cop%s in the Trash", n, n == 1 ? "y" : "ies"); changed = 1; }
+            if (n) { sayf("Put the %d cop%s in the Trash   Ctrl+Y: redo", n, n == 1 ? "y" : "ies"); changed = 1; }
         } else {                               /* a move: back where each came from, in the background */
             char **dst = calloc((size_t)x->n + 1, sizeof *dst), **name = calloc((size_t)x->n + 1, sizeof *name);
             for (int k = 0; k < x->n; k++) {
@@ -639,7 +726,91 @@ int ops_undo(void)
     }
     }
     if (failed && !changed) say("Couldn't undo that: things have changed since");
+    while (nredo > redo_was && (!changed || !redo[nredo - 1].n)) drop_redo(&redo[--nredo]);   /* nothing to do again */
     drop_op(o);
+    return changed;
+}
+
+/* ---- redo: do again what undo took back -------------------------------------------- */
+
+int ops_redo(void)
+{
+    if (ops_copying()) { say("Wait for the copy to finish"); return 0; }
+    if (!nredo) { say("Nothing to redo"); return 0; }
+    Redo r = redo[--nredo];
+    int changed = 0;
+    char path[PATH_MAX], dir[PATH_MAX];
+    redoing = 1;
+    switch (r.kind) {
+    case U_MOVE: {
+        int m = 0;
+        for (int k = 0; k < r.n; k++) if (tree_alive(T, r.id[k])) r.id[m++] = r.id[k];
+        if (m && tree_alive(T, r.to)) changed = ops_move(r.id, m, r.to);
+        break;
+    }
+    case U_TRASH: {
+        int m = 0;
+        for (int k = 0; k < r.n; k++) if (tree_alive(T, r.id[k])) r.id[m++] = r.id[k];
+        changed = ops_trash(r.id, m);
+        break;
+    }
+    case U_RENAME:
+        if (tree_alive(T, r.id[0])) changed = ops_rename(r.id[0], r.a[0]);
+        break;
+    case U_RENAMES:
+        changed = ops_rename_many(r.id, r.a, r.n);
+        break;
+    case U_NEWDIR:
+        if (tree_alive(T, r.to) && ops_make_folder(r.to, r.a[0]) != NONE) { say("Made the folder again"); changed = 1; }
+        break;
+    case U_NEWFILE:
+        if (tree_alive(T, r.to) && ops_new_file(r.to, r.b[0], r.a[0]) != NONE) { say("Made the file again"); changed = 1; }
+        break;
+    case U_NEWLINK: {
+        uint32_t made[r.n > 0 ? r.n : 1];
+        int nm = 0;
+        for (int k = 0; k < r.n; k++) {
+            struct stat st;
+            if (!tree_alive(T, r.id[k]) || tree_path(T, r.id[k], dir, sizeof dir) || join(path, sizeof path, dir, r.a[k]) ||
+                symlink(r.c[k], path) != 0 || lstat(path, &st)) continue;
+            uint32_t i = tree_add_sorted(T, r.id[k], r.a[k], K_LINK, (uint64_t)st.st_size, st.st_mtime, 0);
+            if (i != NONE) made[nm++] = i;
+        }
+        if (nm) {
+            Op *o = push_op(U_NEWLINK, nm);
+            for (int k = 0; k < nm; k++) o->id[k] = made[k];
+            sayf("Made %d link%s again", nm, nm == 1 ? "" : "s");
+            changed = 1;
+        }
+        break;
+    }
+    case U_RESTORE: {                          /* out of the Trash again, to where they'd gone */
+        int m = 0;
+        Op *o = push_op(U_RESTORE, r.n);
+        for (int k = 0; k < r.n; k++) {
+            if (!r.c[k] || !r.c[k][0] || trash_take_back(r.c[k], r.b[k])) continue;
+            o->name[m++] = strdup(r.b[k]);
+            parent_of(r.b[k], dir, sizeof dir);
+            resync_path(dir);
+        }
+        o->n = m;
+        if (!m) { drop_op(o); nundo--; break; }
+        resync_trash();
+        sayf("Put %s back again", m == 1 ? base_of(o->name[0]) : "them");
+        changed = 1;
+        break;
+    }
+    case U_XFER:
+        if (r.n) {
+            xfer_start(r.to == X_COPY ? X_COPY : X_MOVE, r.a, r.n, r.b, r.n, r.c, 0, NULL, NULL, 0);
+            say(r.to == X_COPY ? "Copying them again…" : "Moving them again…");
+            changed = 1;
+        }
+        break;
+    }
+    redoing = 0;
+    if (!changed) say("Couldn't redo that: things have changed since");
+    drop_redo(&r);
     return changed;
 }
 

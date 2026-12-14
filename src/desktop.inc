@@ -887,7 +887,7 @@ static void desk_item_menu(uint32_t t, int x, int y)
 {
     open_menu(t, x, y);
     for (int k = 0; k < nmenu; k++) {               /* here, "in a window": there's no map to go to */
-        if (menu_items[k].act == A_NEMO) {
+        if (menu_items[k].act == A_WINDOW) {
             menu_items[k].act = A_D_SHOWIN;
             snprintf(menu_items[k].label, sizeof menu_items[k].label, "%s", tree.n[t].kind == K_DIR ? "Open in a new window" : "Show in Atlas");
         }
@@ -1175,7 +1175,7 @@ static int desk_event(SDL_Event *ev)
             else { sel_clear(); desk_pick_spec(-1); }
             return 1;
         }
-        if (ctrl && k == SDLK_z) return 0;
+        if (ctrl && (k == SDLK_z || k == SDLK_y)) return 0;   /* undo, redo: Atlas's own */
         if (ctrl && (k == SDLK_c || k == SDLK_x)) { if (nsel) do_copy(NONE, k == SDLK_x); return 1; }
         if (ctrl && k == SDLK_v) { do_paste(0); return 1; }
         if (ctrl && k == SDLK_a) { sel_clear(); desk_pick_spec(-1); for (int j = 0; j < nditem; j++) if (ditem[j].id < DESK_IDS) sel_add(ditem[j].id); return 1; }

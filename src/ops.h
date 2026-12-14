@@ -29,6 +29,7 @@ int      ops_copying(void);
 int      ops_poll(void);                              /* background jobs finishing */
 extern int ops_hush, ops_hushed;                         /* a clean finish says nothing; how many did */
 int      ops_undo(void);
+int      ops_redo(void);                              /* again what undo took back */
 int      ops_resync(uint32_t dir);                    /* re-read one folder from disk */
 
 #endif
