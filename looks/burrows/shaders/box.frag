@@ -108,6 +108,42 @@ vec3 shingles(vec2 ab, vec2 rows, vec3 a, vec3 b){  // ab: a up the slope, b alo
 }
 vec3 kind_paint(vec3 k){ return mix(k, vec3(1.0), 0.06); }
 
+// the meadow, as grid.frag paints it, for hills to rise out of seamlessly
+float fbm_g(vec2 p){ return vn2(p)*0.55 + vn2(p*2.03 + 7.1)*0.3 + vn2(p*4.1 + 3.3)*0.15; }
+vec3 meadow_g(vec2 p){
+  float pw = max(length(fwidth(p)), 1e-4);
+  float e = 1.5;
+  float h0 = fbm_g(p*0.03), hx = fbm_g((p + vec2(e, 0.0))*0.03), hz = fbm_g((p + vec2(0.0, e))*0.03);
+  vec3 n = normalize(vec3(-(hx - h0)*9.0/e, 1.0, -(hz - h0)*9.0/e));
+  float sun = clamp(0.62 + 0.55*dot(n, normalize(vec3(-0.43, 0.80, 0.42))), 0.8, 1.12);
+  float big = fbm_g(p*0.07 + 3.1);
+  vec3 g = mix(vec3(0.33, 0.54, 0.20), vec3(0.47, 0.68, 0.27), smoothstep(0.32, 0.68, big));
+  g = mix(g, vec3(0.62, 0.68, 0.32), smoothstep(0.6, 0.85, fbm_g(p*0.045 + 9.0))*0.55);
+  float near = clamp(1.0 - pw*7.0, 0.0, 1.0), close = clamp(1.0 - pw*30.0, 0.0, 1.0);
+  g *= 1.0 + (vn2(p*0.9) - 0.5)*0.12*near + (vn2(p*3.1) - 0.5)*0.1*near;
+  float blades = vn2(p*vec2(36.0, 7.0) + vn2(p*2.5)*3.0);
+  g *= 1.0 + (blades - 0.5)*0.24*close;
+  // clover
+  float cl = smoothstep(0.62, 0.7, vn2(p*1.7 + 40.0))*near;
+  g = mix(g, vec3(0.27, 0.50, 0.20), cl*0.45);
+  // daisies and buttercups
+  vec2 q = p*1.9, c = floor(q), f = fract(q) - 0.5;
+  float hh = h2(c);
+  if (hh > 0.8) {
+    vec2 off = (vec2(h2(c + 1.3), h2(c + 2.7)) - 0.5)*0.6;
+    float r = length(f - off), w = fwidth(q.x)*1.2;
+    float fade = clamp(1.0 - pw*14.0, 0.0, 1.0);
+    vec3 fc = hh > 0.93 ? vec3(0.99, 0.86, 0.30) : hh > 0.9 ? vec3(0.92, 0.62, 0.78) : vec3(0.99, 0.98, 0.95);
+    float petals = 1.0 - smoothstep(0.1 - w, 0.1 + w, r);
+    g = mix(g, fc, petals*fade);
+    g = mix(g, vec3(0.98, 0.78, 0.20), (1.0 - smoothstep(0.035 - w, 0.035 + w, r))*fade*step(hh, 0.93));
+  }
+  // far off (a pixel covers much ground): calmer and calmer, so the village stands out
+  float calm = smoothstep(0.03, 0.35, pw);
+  vec3 even = vec3(0.42, 0.62, 0.25)*(0.97 + 0.06*vn2(p*0.004));
+  return mix(g*sun, even, calm*0.85);
+}
+
 struct Surf { vec3 alb; float emit; float shine; bool hard; };
 
 Surf material(float m, vec2 ab, vec3 L, vec3 n, vec3 kind, float seed){
@@ -240,7 +276,24 @@ Surf material(float m, vec2 ab, vec3 L, vec3 n, vec3 kind, float seed){
   } else if (m < 33.5) { s.alb = vec3(0.25, 0.17, 0.11);
   } else if (m < 34.5) { s.alb = vec3(0.84, 0.18, 0.14); s.shine = 0.7; s.hard = false;
   } else if (m < 35.5) { s.alb = wood(fp*1.4, seed)*0.82;
-  } else { s.alb = vec3(0.26, 0.34, 0.55); s.hard = false; }
+  } else if (m < 36.5) { s.alb = vec3(0.26, 0.34, 0.55); s.hard = false;
+  } else if (m < 37.5) {                                            // a hill: the meadow itself, shaded by its slope
+    vec3 up = lit(vec3(1.0), vec3(0.0, 1.0, 0.0), 1.0), here = lit(vec3(1.0), n, 1.0);
+    s.alb = meadow_g(wpos.xz)*clamp(here/up, 0.6, 1.25);
+    s.emit = 1.0; s.hard = false;
+  } else if (m < 38.5) {                                            // still water: the sky in it, ripples, shallows
+    vec3 v = normalize(eye - wpos);
+    float fr = 0.12 + 0.88*pow(1.0 - max(v.y, 0.0), 4.0);
+    vec2 q = wpos.xz*3.0;
+    float rip = vn2(q + vec2(t*0.3, 0.0))*0.5 + vn2(q*2.3 - vec2(0.0, t*0.4))*0.5;
+    vec3 deep = mix(vec3(0.16, 0.34, 0.38), vec3(0.30, 0.52, 0.50), smoothstep(0.5, 0.0, ab.x));
+    vec3 c = mix(deep, L_BACKGROUND*1.08, fr*0.8);
+    c += vec3(0.9, 0.95, 0.9)*smoothstep(0.78, 0.9, rip)*0.12;
+    s.alb = c; s.emit = 1.0; s.shine = 1.0; s.hard = false;
+  } else {                                                          // wool: curly, cream
+    float curl = vn3(L*70.0 + seed)*0.6 + vn3(L*150.0)*0.4;
+    s.alb = vec3(0.93, 0.90, 0.82)*(0.82 + 0.25*curl); s.hard = false;
+  }
   return s;
 }
 
@@ -253,7 +306,8 @@ vec3 building(){
   bool porter = abs(a255 - 247.0) < 0.5;
   bool chosen = abs(a255 - 254.0) < 0.5;
   vec3 kind = porter ? vec3(0.5) : col.rgb;
-  float seed = float(id % 977u);
+  bool scenery = abs(a255 - 246.0) < 0.5;                         // a tree, a hill...: its own seed in its colour
+  float seed = scenery ? floor(col.r*255.0) + floor(col.g*255.0)*0.37 : float(id % 977u);
   Surf s;
   bool soft = suv.y > 5.0;
   if (suv.x > -50.0) {                                             // the front door (or a sign): the symbol on it
@@ -274,6 +328,7 @@ vec3 building(){
     if (soft) s.hard = false;
   }
   float ao = mix(0.55, 1.0, smoothstep(0.0, 0.2, hgt));
+  if (scenery) ao = mix(0.62, 1.0, smoothstep(0.0, 0.5, hgt));
   vec3 c = lit(s.alb, N, ao)*(1.0 - s.emit) + s.alb*s.emit + spec(N, s.shine)*0.35;
   float px = fwidth(edge);
   if (s.hard) c = mix(c, c*0.45, (1.0 - smoothstep(0.4*px, 1.4*px, edge))*0.85);   // a picture book's outline

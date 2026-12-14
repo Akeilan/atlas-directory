@@ -295,6 +295,33 @@ things it uses that Expedition doesn't:
 Copies come in baskets, moves in a chest between two villagers, downloads by
 a running post-boy (`[carriers]`).
 
+### Scenery
+
+A look can scatter models over the open ground: trees, hills, rocks, ponds,
+sheep. Name each in `[scenery]`, with how many to put per 1000 square units of
+ground, the smallest and largest width, and where:
+
+```ini
+[scenery]
+hill = 1.6, 7, 16, anywhere
+oak = 13, 2.4, 3.8, groves
+sheep = 5, 0.7, 0.85, open
+```
+
+Each is `meshes/scenery/<name>.obj`, made like a building (x and z from −0.5
+to 0.5, y from 0 up; with `vn` normals for smooth ones), and stretched evenly
+to its width. `groves` puts them together in woods with clearings between;
+`open` puts them in those clearings; `anywhere` scatters them evenly. Atlas
+places them round what's laid out, on a grid fixed to the world, so they stay
+put as folders open and close, and never on a folder, a file, a road or each
+other; the biggest go down first. They can't be clicked, and the desktop
+doesn't have them.
+
+In the shaders they're boxes with `col.a` = 246; their `col.rgb` is random, a
+seed for making each one a little different. Burrows' `box.frag` paints its
+hills with the same meadow as `grid.frag`, so they rise out of the ground with
+no seam, and its `box.vert` stirs the trees' leaves.
+
 ## 7. Roads on the ground
 
 Solar's roads are lines. A look with `shaders/road.frag` draws each road as a

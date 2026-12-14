@@ -28,7 +28,7 @@ static int pic_w, pic_h;
 static GLint bu_time, bu_vp, bu_eye, bu_hover, bu_focus, pu_vp, lu_vp, lu_eye, gu_vp, gu_eye, bu_fog, lu_fog, gu_fog, lu_col, bu_mesh;
 
 /* the models: [0] the block, then the look's (meshes/<name>.obj) */
-#define MESHES 16
+#define MESHES 24
 typedef struct { GLuint vbo, vao, pvao; GLsizei n; } Mesh;
 static Mesh meshes[MESHES];
 static int nmeshes;
@@ -98,6 +98,16 @@ static GLuint road_prog, road_vao, road_vbo;
 static GLuint trail_vao, trail_vbo, carrier_vbo;
 static GLint ru2_span, ru2_col2;
 static int carrier_mesh[CARRIES];              /* [carriers]: the models carrying a copy, a move, a download; 0: none */
+
+/* [scenery]: models scattered over the open ground, clear of everything laid
+ * out; drawn, never picked. Each model's instances together in scen_vbo. */
+#define SCENERY 8
+#define SCENERY_MAX 30000                      /* instances, at most */
+#define SCENERY_ID 0xfffffff0u                 /* their id: nothing to pick (a = 246) */
+static int scen_mesh[SCENERY], nscen;
+static float scen_spec[SCENERY][4];            /* per 1000 square units; smallest, largest width; where */
+static uint32_t scen_at[SCENERY], scen_n[SCENERY];
+static GLuint scen_vbo;
 static float last_eye[3], last_fs = 1e9f, last_fr = 1;   /* as the scene was last drawn: for what's drawn over it */
 static GLint ru2_vp, ru2_eye, ru2_fog, ru2_col, ru2_t, ru2_clip, lu_clip;
 static GLsizei nroadv;
@@ -342,6 +352,30 @@ static void load_meshes(void)
         mesh_arrays(m);
         paths[nmeshes] = p;
         carrier_mesh[mv] = nmeshes++;
+    }
+    char *sp[SCENERY];                          /* the scenery */
+    float spec[SCENERY][4];
+    int ns = look_scenery(sp, spec, SCENERY);
+    nscen = 0;
+    for (int k = 0; k < ns; k++) {
+        char err[200];
+        int n = 0;
+        float *v = nmeshes < MESHES ? mesh_load_obj(sp[k], &n, err, sizeof err) : NULL;
+        if (!v) {
+            fprintf(stderr, "atlas: look %s: %s: %s; left out\n", look_id(), sp[k], nmeshes < MESHES ? err : "too many models");
+            g_free(sp[k]);
+            continue;
+        }
+        Mesh *m = &meshes[nmeshes];
+        glGenBuffers(1, &m->vbo);
+        glBindBuffer(GL_ARRAY_BUFFER, m->vbo);
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)n * MESH_FLOATS * (GLsizeiptr)sizeof(float), v, GL_STATIC_DRAW);
+        free(v);
+        m->n = n;
+        mesh_arrays(m);
+        paths[nmeshes] = sp[k];
+        memcpy(scen_spec[nscen], spec[k], sizeof spec[k]);
+        scen_mesh[nscen++] = nmeshes++;
     }
     for (int j = 0; j < MESHES; j++) g_free(paths[j]);
 }
@@ -720,6 +754,160 @@ static int by_top(const void *a, const void *b)
     return x < y ? -1 : x > y;
 }
 
+/* ---- scenery ---------------------------------------------------------------- */
+
+/* where the ground is taken (by what's laid out, a road, or scenery already
+ * placed): a grid of cells over the scene and round it */
+static uint8_t *taken;
+static int tw, th;
+static float tx0, tz0, tc;
+static void take_disc(float x, float z, float r)
+{
+    int i0 = (int)floorf((x - r - tx0) / tc), i1 = (int)floorf((x + r - tx0) / tc);
+    int j0 = (int)floorf((z - r - tz0) / tc), j1 = (int)floorf((z + r - tz0) / tc);
+    for (int j = j0 < 0 ? 0 : j0; j <= j1 && j < th; j++)
+        for (int i = i0 < 0 ? 0 : i0; i <= i1 && i < tw; i++) {
+            float cx = tx0 + (i + 0.5f) * tc - x, cz = tz0 + (j + 0.5f) * tc - z;
+            if (cx * cx + cz * cz <= (r + tc * 0.71f) * (r + tc * 0.71f)) taken[j * tw + i] = 1;
+        }
+}
+static void take_rect(float x0, float z0, float x1, float z1)
+{
+    int i0 = (int)floorf((x0 - tx0) / tc), i1 = (int)floorf((x1 - tx0) / tc);
+    int j0 = (int)floorf((z0 - tz0) / tc), j1 = (int)floorf((z1 - tz0) / tc);
+    for (int j = j0 < 0 ? 0 : j0; j <= j1 && j < th; j++)
+        for (int i = i0 < 0 ? 0 : i0; i <= i1 && i < tw; i++) taken[j * tw + i] = 1;
+}
+static int free_disc(float x, float z, float r)
+{
+    int i0 = (int)floorf((x - r - tx0) / tc), i1 = (int)floorf((x + r - tx0) / tc);
+    int j0 = (int)floorf((z - r - tz0) / tc), j1 = (int)floorf((z + r - tz0) / tc);
+    if (i0 < 0 || j0 < 0 || i1 >= tw || j1 >= th) return 0;
+    for (int j = j0; j <= j1; j++)
+        for (int i = i0; i <= i1; i++) {
+            float cx = tx0 + (i + 0.5f) * tc - x, cz = tz0 + (j + 0.5f) * tc - z;
+            if (taken[j * tw + i] && cx * cx + cz * cz <= r * r) return 0;
+        }
+    return 1;
+}
+static uint32_t hash3(int32_t a, int32_t b, uint32_t c)
+{
+    uint32_t h = (uint32_t)a * 0x8da6b343u ^ (uint32_t)b * 0xd8163841u ^ c * 0xcb1ab31fu;
+    h ^= h >> 15; h *= 0x2c1b3c6du; h ^= h >> 12; h *= 0x297a2d39u; h ^= h >> 15;
+    return h;
+}
+static float unit(uint32_t h) { return (float)(h >> 8) / 16777216.0f; }
+/* smooth noise 0..1 over the world, for groves and clearings */
+static float grove(float x, float z)
+{
+    float fx = floorf(x), fz = floorf(z), u = x - fx, v = z - fz;
+    u = u * u * (3 - 2 * u); v = v * v * (3 - 2 * v);
+    int ix = (int)fx, iz = (int)fz;
+    float a = unit(hash3(ix, iz, 7)), b = unit(hash3(ix + 1, iz, 7)), c = unit(hash3(ix, iz + 1, 7)), d = unit(hash3(ix + 1, iz + 1, 7));
+    return (a + (b - a) * u) + ((c + (d - c) * u) - (a + (b - a) * u)) * v;
+}
+
+/* Scatter the look's scenery over the ground round what's laid out: on a grid
+ * fixed to the world (so it stays put as folders open and close), jittered,
+ * in groves, never on anything, a road, or another one. The biggest first. */
+static void scatter(const Scene *s)
+{
+    for (int k = 0; k < SCENERY; k++) scen_at[k] = scen_n[k] = 0;
+    if (!nscen || desktop || !s->nboxes || !(s->maxx > s->minx)) return;
+    float hi_w = 0;
+    for (int k = 0; k < nscen; k++) hi_w = fmaxf(hi_w, scen_spec[k][2]);
+    float pad = 30 + hi_w;
+    tx0 = s->minx - pad; tz0 = s->minz - pad;
+    float W = s->maxx - s->minx + 2 * pad, D = s->maxz - s->minz + 2 * pad;
+    tc = 0.5f;
+    while ((W / tc) * (D / tc) > 4e6f) tc *= 1.5f;
+    tw = (int)ceilf(W / tc); th = (int)ceilf(D / tc);
+    taken = calloc((size_t)tw * (size_t)th, 1);
+    Box *out = malloc(SCENERY_MAX * sizeof *out);
+    if (!taken || !out) { free(taken); free(out); taken = NULL; return; }
+    const float M = 0.6f;                                  /* kept clear round everything */
+    for (uint32_t b = 0; b < s->nboxes; b++) {
+        const Box *x = &s->boxes[b];
+        if (x->y > 30) continue;                           /* up in the sky */
+        if (x->bend != 0) {                                /* bent round a circle: along it */
+            float R = 1.0f / x->bend, c = cosf(x->yaw), sn = sinf(x->yaw);
+            int n = 2 + (int)(x->w / 0.5f);
+            for (int i = 0; i <= n; i++) {
+                float th_ = (-x->w / 2 + x->w * i / n) * x->bend;
+                float lx = R * sinf(th_), lz = R - R * cosf(th_);
+                take_disc(x->x + lx * c + lz * sn, x->z - lx * sn + lz * c, x->d / 2 + M);
+            }
+        } else if (x->yaw != 0) take_disc(x->x, x->z, sqrtf(x->w * x->w + x->d * x->d) / 2 + M);
+        else take_rect(x->x - x->w / 2 - M, x->z - x->d / 2 - M, x->x + x->w / 2 + M, x->z + x->d / 2 + M);
+    }
+    for (uint32_t l = 0; l + 1 < s->nlines; l += 2) {     /* the roads */
+        const Vec3 *a = &s->lines[l], *b = &s->lines[l + 1];
+        if (a->y > 30 || b->y > 30) continue;
+        float dx = b->x - a->x, dz = b->z - a->z, L = sqrtf(dx * dx + dz * dz);
+        int n = 1 + (int)(L / tc);
+        for (int i = 0; i <= n; i++) take_disc(a->x + dx * i / n, a->z + dz * i / n, road_w / 2 + M);
+    }
+    /* the models, biggest first */
+    int ord[SCENERY];
+    for (int k = 0; k < nscen; k++) ord[k] = k;
+    for (int i = 1; i < nscen; i++)
+        for (int j = i; j > 0 && scen_spec[ord[j]][2] > scen_spec[ord[j - 1]][2]; j--) { int t = ord[j]; ord[j] = ord[j - 1]; ord[j - 1] = t; }
+    uint32_t n = 0;
+    for (int o = 0; o < nscen; o++) {
+        int k = ord[o];
+        float dens = scen_spec[k][0], lo = scen_spec[k][1], hi = scen_spec[k][2];
+        float cell = sqrtf(1000.0f / dens);
+        int where = (int)scen_spec[k][3];                  /* anywhere, in groves, in the clearings */
+        scen_at[k] = n;
+        int i0 = (int)floorf(tx0 / cell), i1 = (int)floorf((tx0 + W) / cell);
+        int j0 = (int)floorf(tz0 / cell), j1 = (int)floorf((tz0 + D) / cell);
+        for (int j = j0; j <= j1 && n < SCENERY_MAX; j++)
+            for (int i = i0; i <= i1 && n < SCENERY_MAX; i++) {
+                uint32_t h = hash3(i, j, (uint32_t)k * 977u + 13u);
+                float x = (i + unit(h)) * cell, z = (j + unit(hash3(i, j, h))) * cell;
+                if (where) {
+                    float g = grove(x / 18.0f, z / 18.0f);
+                    if (unit(hash3(i, j, h ^ 0x51u)) > (where == 1 ? 1.1f * g - 0.2f : 0.9f - 1.4f * g)) continue;
+                }
+                float w = lo + (hi - lo) * unit(hash3(j, i, h));
+                int big = w > 5;
+                if (!free_disc(x, z, big ? w * 0.5f : w * 0.42f)) continue;
+                take_disc(x, z, big ? w * 0.36f : w * 0.3f);
+                uint32_t t = hash3(i, j, h ^ 0xabcdu);
+                float hh = w * (0.85f + 0.3f * unit(t));
+                out[n++] = (Box){x, 0, z, w, hh, w, (uint8_t)(t >> 24), (uint8_t)(t >> 16), (uint8_t)(t >> 8), 246, SCENERY_ID,
+                                 unit(hash3(i, j, t)) * 6.2831853f, 0};
+            }
+        scen_n[k] = n - scen_at[k];
+    }
+    if (!scen_vbo) glGenBuffers(1, &scen_vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, scen_vbo);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(n ? n : 1) * (GLsizeiptr)sizeof(Box), n ? out : NULL, GL_STATIC_DRAW);
+    free(out);
+    free(taken); taken = NULL;
+}
+
+static void draw_scenery(Mat4 vp, const float eye[3], float fs, float fr)
+{
+    if (!nscen || desktop || !scen_vbo) return;
+    glUseProgram(box_prog);
+    glUniformMatrix4fv(bu_vp, 1, GL_FALSE, vp.m);
+    glUniform3fv(bu_eye, 1, eye);
+    glUniform2f(bu_fog, fs, fr);
+    glUniform1ui(bu_hover, 0);
+    glUniform1ui(bu_focus, 0);
+    glUniform1f(bu_time, (float)(SDL_GetTicks() % 1000000) / 1000.0f);
+    for (int k = 0; k < nscen; k++) {
+        if (!scen_n[k] || scen_mesh[k] >= nmeshes) continue;
+        glUniform1i(bu_mesh, scen_mesh[k]);
+        glBindVertexArray(meshes[scen_mesh[k]].vao);
+        instance_attribs_from(scen_vbo, scen_at[k]);
+        glDisableVertexAttribArray(6);
+        glVertexAttribI1i(6, -1);
+        glDrawArraysInstanced(GL_TRIANGLES, 0, meshes[scen_mesh[k]].n, (GLsizei)scen_n[k]);
+    }
+}
+
 void render_upload(const Scene *s)
 {
     int sinking = sink > 0 && !desktop, digging = sinking || (ndigs_in && !desktop);
@@ -814,6 +1002,7 @@ void render_upload(const Scene *s)
         glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)(s->nlines + s->nbeams) * (GLintptr)sizeof(Vec3),
                         (GLsizeiptr)s->ndbeams * (GLsizeiptr)sizeof(Vec3), s->dbeams);
     nboxes = s->nboxes;
+    scatter(s);
     if (layers_in) upload_layers();            /* in the new order (or back in the scene's) */
     upload_roads(s);
     nlines = s->nlines;
@@ -961,10 +1150,11 @@ void render_scene(Mat4 vp, const float eye[3], float dist, uint32_t hover, uint3
     glBindVertexArray(grid_vao);
     glDrawArrays(GL_TRIANGLES, 0, 6);
     draw_lines(vp, eye, fs, fr, npits ? 2 : 0);
-    if (npits) return;
+    if (npits) { draw_scenery(vp, eye, fs, fr); return; }
 
 boxes:
     draw_boxes(vp, eye, fs, fr, hover, focus, 1);
+    draw_scenery(vp, eye, fs, fr);
 }
 
 /* ---- previews ------------------------------------------------------------------ */
