@@ -12,7 +12,7 @@ Atlas comes with:
 - **Terraces** (`examples/layouts/terraces.c`, about 300 lines): each folder's
   subfolders in a terrace behind it. It's the worked example in this guide,
   small on purpose: everything a layout must do, nothing more.
-- **Radial** (`examples/layouts/radial.c`, about 370 lines): a test layout.
+- **Radial** (`examples/layouts/radial.c`, about 400 lines): a test layout.
   Each folder's subfolders stand on a ring round it, each in a wedge of the
   circle as wide as what's open under it needs, so roads never cross. It's
   built the way Terraces is: `make layouts/radial.so`.
