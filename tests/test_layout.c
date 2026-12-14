@@ -131,6 +131,27 @@ int main(void)
     }
 
 #ifdef LIB
+    /* the example layout in docs/making-a-layout.md loads, and what it draws
+     * agrees with where it says things stand */
+    CHECK_EQ(layout_use("layouts/terraces.so"), 0);
+    CHECK_STR(layout_id(), "terraces");
+    {
+        Scene s;
+        memset(&s, 0, sizeof s);
+        layout_build(&t, &s, 0, NULL, 0);
+        CHECK(s.nboxes > 0 && s.ndirs > 0 && s.minx < s.maxx);
+        uint32_t agree = 0, drawn = 0;
+        for (uint32_t b = 0; b < s.nboxes; b++) {
+            const Box *q = &s.boxes[b];
+            if (q->id >= t.count) continue;
+            drawn++;
+            const Node *n = &t.n[q->id];
+            if (fabsf(q->x - n->x) < 1e-4f && fabsf(q->z - n->z) < 1e-4f && fabsf(q->w - n->w) < 1e-4f) agree++;
+        }
+        CHECK(drawn > 0);
+        CHECK_EQ(agree, drawn);
+        free(s.boxes); free(s.lines); free(s.beams); free(s.dbeams); free(s.dirs); free(s.groups);
+    }
     return check_done("layout lib");
 #else
     return check_done("layout");
