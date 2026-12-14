@@ -29,7 +29,7 @@ static const struct { const char *group, *key; } KEYS[LK_COUNT] = {
     [LK_BUTTON_HOT] = {"panels", "button_hot"}, [LK_BUTTON_ON] = {"panels", "button_on"},
     [LK_TRACK] = {"panels", "track"}, [LK_MARK] = {"panels", "mark"}, [LK_NEW_TEXT] = {"panels", "new_text"},
     [LK_NEW_BG] = {"panels", "new_bg"}, [LK_PREVIEW_PAPER] = {"panels", "preview_paper"},
-    [LK_PREVIEW_INK] = {"panels", "preview_ink"},
+    [LK_PREVIEW_INK] = {"panels", "preview_ink"}, [LK_CHOSEN_TEXT] = {"panels", "chosen_text"},
     [LK_DESK_COMPUTER] = {"desktop", "computer"}, [LK_DESK_HOME] = {"desktop", "home"},
     [LK_DESK_TRASH] = {"desktop", "trash"}, [LK_DESK_NETWORK] = {"desktop", "network"},
     [LK_DESK_DRIVE] = {"desktop", "drive"},
@@ -40,7 +40,7 @@ static GKeyFile *mine;                  /* the look in use, if it isn't the buil
 static char *dir;                       /* its folder */
 static char id_[256] = "solar";
 static char font_[1024], sfont_[256];
-static int sbold;
+static int sbold, ink;
 
 static const char *builtin(const char *name)
 {
@@ -112,6 +112,9 @@ static void apply(void)
         }
         snprintf(font_, sizeof font_, "%s", f ? f : "sans-serif");
     }
+    g_free(f);
+    f = value("look", "lines");
+    ink = f && !strcmp(g_strstrip(f), "ink");
     g_free(f);
     f = value("fonts", "symbols");
     const char *s = f ? f : "sans-serif:bold";
@@ -312,6 +315,7 @@ char *look_shader(const char *file, int previews, int solar)
 }
 
 const char *look_font(void) { return font_; }
+int look_ink_lines(void) { return ink; }
 const char *look_symbol_font(int *bold) { if (bold) *bold = sbold; return sfont_; }
 
 char *look_symbol(const char *shape)

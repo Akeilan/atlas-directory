@@ -16,7 +16,7 @@ enum {
     LK_PIN_FLAG, LK_PIN_POLE,
     /* [panels] */
     LK_TEXT, LK_TEXT_DIM, LK_FILE_TEXT, LK_ACCENT, LK_ACCENT2, LK_PANEL, LK_SURFACE, LK_CARD, LK_BUTTON,
-    LK_BUTTON_HOT, LK_BUTTON_ON, LK_TRACK, LK_MARK, LK_NEW_TEXT, LK_NEW_BG, LK_PREVIEW_PAPER, LK_PREVIEW_INK,
+    LK_BUTTON_HOT, LK_BUTTON_ON, LK_TRACK, LK_MARK, LK_NEW_TEXT, LK_NEW_BG, LK_PREVIEW_PAPER, LK_PREVIEW_INK, LK_CHOSEN_TEXT,
     /* [desktop]: by kind of icon, in the order of DS_COMPUTER..DS_VOLUME */
     LK_DESK_COMPUTER, LK_DESK_HOME, LK_DESK_TRASH, LK_DESK_NETWORK, LK_DESK_DRIVE,
     LK_COUNT
@@ -41,6 +41,7 @@ int         look_list(char ***ids, char ***names);
 void        look_list_free(char **ids, char **names, int n);
 
 char       *look_shader(const char *file, int previews, int solar);   /* "box.frag": its text, ready to compile (solar: Solar's); free it */
+int         look_ink_lines(void);              /* [look] lines = ink: glows and rays darken, as ink on paper */
 const char *look_font(void);                   /* a font file, or a fontconfig name */
 const char *look_symbol_font(int *bold);       /* a font family, for cairo */
 char       *look_symbol(const char *shape);    /* the look's own svg for a shape, or NULL; free it */

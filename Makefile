@@ -10,6 +10,7 @@ all: atlas
 
 # The Solar look is built in, from looks/solar; other looks are folders like it.
 LOOK    = looks/solar/look.ini $(sort $(wildcard looks/solar/shaders/*))
+LOOKS_SHIPPED = expedition
 src/look_builtin.h: $(LOOK) tools/embed.sh
 	tools/embed.sh $(LOOK) > $@
 
@@ -63,6 +64,9 @@ install: atlas
 	rm -rf $(HOME)/.local/share/doc/atlas/solar
 	mkdir -p $(HOME)/.local/share/doc/atlas $(HOME)/.local/share/atlas/looks
 	cp -r looks/solar $(HOME)/.local/share/doc/atlas/solar
+	# the looks that come with Atlas (replaced on each install: make your own under another name)
+	for l in $(LOOKS_SHIPPED); do rm -rf $(HOME)/.local/share/atlas/looks/$$l && mkdir -p $(HOME)/.local/share/atlas/looks/$$l && \
+	  cp -r looks/$$l/look.ini looks/$$l/shaders looks/$$l/symbols $(HOME)/.local/share/atlas/looks/$$l/; done
 	-update-desktop-database $(HOME)/.local/share/applications
 .PHONY: install
 
