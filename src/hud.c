@@ -103,7 +103,7 @@ void draw_labels(Mat4 vp)
         float sx, sy, depth;
         float gx, gz;
         node_front(&scene, g, &gx, &gz);
-        if (project(vp, gx, node_y(g) + PLATFORM_H + g->h, gz, view_w(), win_h, &sx, &sy, &depth)) {
+        if (project(vp, gx, deck_y(g) + g->h, gz, view_w(), win_h, &sx, &sy, &depth)) {
             char h[PATH_MAX];
             fit_name(tree_name(&tree, ghost), 14, 420, h, sizeof h);
             float w = text_width(14, h);
@@ -116,7 +116,7 @@ void draw_labels(Mat4 vp)
     /* the search neighbourhood: its heading, then every result's name */
     if (nresults) {
         float sx, sy, depth;
-        if (project(vp, sbase.x, PLATFORM_H, sbase.z + sbase.d / 2, view_w(), win_h, &sx, &sy, &depth)) {
+        if (project(vp, sbase.x, deck_base(), sbase.z + sbase.d / 2, view_w(), win_h, &sx, &sy, &depth)) {
             char h[320];
             if (recent_on) snprintf(h, sizeof h, "Recent");
             else snprintf(h, sizeof h, "Search: “%s”", shown_query);
@@ -127,7 +127,7 @@ void draw_labels(Mat4 vp)
             }
         }
         for (uint32_t k = 0; k < nresults; k++)
-            label(vp, results[k], spots[k].x, PLATFORM_H + spots[k].h, spots[k].z + spots[k].d / 2, 12, 140);
+            label(vp, results[k], spots[k].x, deck_base() + spots[k].h, spots[k].z + spots[k].d / 2, 12, 140);
     }
 
     drive_labels(vp, 1);
@@ -142,7 +142,7 @@ void draw_labels(Mat4 vp)
         uint32_t id = scene.dirs[k];
         Node *d = &tree.n[id];
         float sx, sy, depth;
-        if (!project(vp, d->x, node_y(d) + PLATFORM_H, d->z, view_w(), win_h, &sx, &sy, &depth)) continue;
+        if (!project(vp, d->x, deck_y(d), d->z, view_w(), win_h, &sx, &sy, &depth)) continue;
         float reach = (d->w > d->d ? d->w : d->d) / 2;
         if (depth - reach > 320 || sx < -win_w || sx > 2 * win_w || sy < -win_h || sy > 2 * win_h) continue;
         cand[n++] = (Cand){sx, sy, depth - reach, id};
@@ -152,7 +152,7 @@ void draw_labels(Mat4 vp)
         const Group *g = &scene.groups[k];
         float sx, sy, depth;
         if (g->count < 2 || g->first >= tree.count ||
-            !project(vp, g->x, node_y(&tree.n[g->first]) + PLATFORM_H, g->z, view_w(), win_h, &sx, &sy, &depth) || depth > 45 + g->w * 5) continue;
+            !project(vp, g->x, deck_y(&tree.n[g->first]), g->z, view_w(), win_h, &sx, &sy, &depth) || depth > 45 + g->w * 5) continue;
         const char *type = tree_type(&tree, g->first);
         const Node *f = &tree.n[g->first];
         char h[64];
@@ -172,14 +172,14 @@ void draw_labels(Mat4 vp)
         Node *d = &tree.n[cand[k].id];
         float fx, fz;
         node_front(&scene, d, &fx, &fz);
-        label(vp, cand[k].id, fx, node_y(d) + PLATFORM_H, fz, cand[k].depth < 70 ? 14 : 12, 320);
+        label(vp, cand[k].id, fx, deck_y(d), fz, cand[k].depth < 70 ? 14 : 12, 320);
         shown++;
         if (cand[k].depth < 26)
             for (uint32_t c = d->first; c != NONE; c = tree.n[c].next) {
                 Node *f = &tree.n[c];
                 if (f->kind == K_DIR || (!show_hidden && f->hidden)) continue;
                 node_front(&scene, f, &fx, &fz);
-                label(vp, c, fx, node_y(f) + PLATFORM_H + f->h, fz, 11, 30);
+                label(vp, c, fx, deck_y(f) + f->h, fz, 11, 30);
             }
     }
     drive_labels(vp, 0);

@@ -182,6 +182,10 @@ extern uint32_t pending_fly;
 extern int marks_changed;
 extern int want_previews;
 extern int desk_mode;
+/* the top of a folder's platform, where its files stand: lower by the look's
+ * sink when folders are sunk into the ground (not on the desktop) */
+static inline float deck_y(const Node *n) { return node_y(n) + PLATFORM_H - (desk_mode ? 0 : look_sink()); }
+static inline float deck_base(void) { return PLATFORM_H - (desk_mode ? 0 : look_sink()); }   /* the same, on the ground */
 extern uint32_t dcard;
 extern unsigned long desk_xwin;
 extern float ui_x;

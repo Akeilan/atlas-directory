@@ -33,10 +33,37 @@ typedef struct { GLuint vbo, vao, pvao; GLsizei n; } Mesh;
 static Mesh meshes[MESHES];
 static int nmeshes;
 static int kind_mesh[C_COUNT];                 /* which model each kind of file is */
-static uint32_t group_at[MESHES], group_n[MESHES];   /* where each model's boxes are, in the upload */
+#define GROUND MESHES                          /* a group of its own: drives' islands, when folders are sunk */
+static uint32_t group_at[MESHES + 1], group_n[MESHES + 1];   /* where each group's boxes are, in the upload */
 static Box *sorted;                            /* the boxes grouped by model, when there are models */
 static uint32_t *order, cap_sorted;            /* order[k]: the scene's box that sorted[k] is */
-static int shaped;
+static int shaped;                             /* the boxes went up regrouped (or moved): order[] says how */
+
+/* [look] sink: folders and their files sunk this far into the ground, each in a
+ * pit (its walls: a box drawn from inside, a = 249) whose opening is cut in the
+ * ground (drawn into depth only, before the ground) */
+#define RIM 0.03f                              /* a pit's opening: just over the ground and islands' tops */
+static float sink;
+static int desktop;                          /* on the wallpaper: no ground, nothing far away */
+static Box *pits;
+static uint32_t npits, cap_pits;
+static GLuint pit_vbo, pit_vao, pit_pvao, hole_prog;
+static GLint hu_vp;
+static const char *HOLE_VS =
+    "#version 330 core\n"
+    "layout(location=0) in vec3 p; layout(location=2) in vec3 ipos; layout(location=3) in vec3 isize;\n"
+    "uniform mat4 vp;\n"
+    "void main(){ gl_Position = vp*vec4(ipos.x + p.x*isize.x, ipos.y + isize.y, ipos.z + p.z*isize.z, 1); }\n";
+static const char *HOLE_FS = "#version 330 core\nout vec4 o; void main(){ o = vec4(0); }\n";
+/* for picking, with folders sunk: the ground, nothing to pick, over what's under it */
+static const char *FLOOR_VS =
+    "#version 330 core\n"
+    "uniform mat4 vp;\n"
+    "void main(){ vec2 q = vec2(gl_VertexID == 1 || gl_VertexID >= 4 ? 1.0 : -1.0, gl_VertexID >= 2 && gl_VertexID != 3 ? 1.0 : -1.0);\n"
+    "  gl_Position = vp*vec4(q.x*20000.0, 0.0, q.y*20000.0, 1); }\n";
+static const char *FLOOR_FS = "#version 330 core\nout uint o; void main(){ o = 0u; }\n";
+static GLuint floor_prog, floor_vao;
+static GLint fu_vp;
 static int16_t *layers_in;                     /* the preview layers as given, in the scene's order */
 static uint32_t nlayers_in;
 int (*render_kind_of)(const Box *b);
@@ -161,10 +188,10 @@ static void cube(float *v)
 }
 
 /* the bound vertex array's boxes, from the first-th */
-static void instance_attribs(uint32_t first)
+static void instance_attribs_from(GLuint buf, uint32_t first)
 {
     size_t o = (size_t)first * sizeof(Box);
-    glBindBuffer(GL_ARRAY_BUFFER, inst_vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, buf);
     glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, sizeof(Box), (void *)(o + 0));
     glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, sizeof(Box), (void *)(o + 12));
     glVertexAttribPointer(4, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(Box), (void *)(o + 24));
@@ -173,6 +200,7 @@ static void instance_attribs(uint32_t first)
     glVertexAttribIPointer(6, 1, GL_SHORT, 2, (void *)((size_t)first * 2));
     for (int i = 2; i <= 6; i++) { glEnableVertexAttribArray(i); glVertexAttribDivisor(i, 1); }
 }
+static void instance_attribs(uint32_t first) { instance_attribs_from(inst_vbo, first); }
 
 /* a model's vertex arrays: one to draw it, one to pick with */
 static void mesh_arrays(Mesh *m)
@@ -361,6 +389,7 @@ void render_look(void)
         free(rf);
     }
     road_w = look_road_width();
+    sink = look_sink();
     ru2_vp = glGetUniformLocation(road_prog, "vp");
     ru2_eye = glGetUniformLocation(road_prog, "eye");
     ru2_fog = glGetUniformLocation(road_prog, "fogd");
@@ -399,6 +428,30 @@ void render_init(void)
     glVertexAttribPointer(1, 1, GL_FLOAT, GL_FALSE, 5 * sizeof(float), (void *)12);
     glVertexAttribPointer(2, 1, GL_FLOAT, GL_FALSE, 5 * sizeof(float), (void *)16);
     for (int i = 0; i < 3; i++) glEnableVertexAttribArray(i);
+
+    hole_prog = gl_program(HOLE_VS, HOLE_FS);
+    floor_prog = gl_program(FLOOR_VS, FLOOR_FS);
+    fu_vp = glGetUniformLocation(floor_prog, "vp");
+    glGenVertexArrays(1, &floor_vao);
+    hu_vp = glGetUniformLocation(hole_prog, "vp");
+    glGenBuffers(1, &pit_vbo);
+    GLuint pv[2];
+    glGenVertexArrays(2, pv);
+    pit_vao = pv[0]; pit_pvao = pv[1];
+    for (int i = 0; i < 2; i++) {               /* the block, its instances the pits; no preview layer */
+        glBindVertexArray(pv[i]);
+        glBindBuffer(GL_ARRAY_BUFFER, cube_vbo);
+        const GLsizei st = MESH_FLOATS * sizeof(float);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, st, (void *)0);
+        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, st, (void *)12);
+        glVertexAttribPointer(7, 2, GL_FLOAT, GL_FALSE, st, (void *)24);
+        glVertexAttribPointer(8, 1, GL_FLOAT, GL_FALSE, st, (void *)32);
+        glEnableVertexAttribArray(0); glEnableVertexAttribArray(1);
+        glEnableVertexAttribArray(7); glEnableVertexAttribArray(8);
+        instance_attribs_from(pit_vbo, 0);
+        glDisableVertexAttribArray(6);
+    }
+    glBindVertexArray(0);
 
     glGenVertexArrays(1, &line_vao);
     glGenBuffers(1, &line_vbo);
@@ -452,8 +505,10 @@ static void upload_roads(const Scene *s)
         dx /= L; dz /= L;
         float nx = -dz, nz = dx, s0 = run - h, s1 = run + L + h;
         float ax = a->x - dx * h, az = a->z - dz * h, bx = b->x + dx * h, bz = b->z + dz * h;
-        float q[4][5] = {{ax - nx * h, a->y, az - nz * h, s0, -h}, {ax + nx * h, a->y, az + nz * h, s0, h},
-                         {bx + nx * h, b->y, bz + nz * h, s1, h}, {bx - nx * h, b->y, bz - nz * h, s1, -h}};
+        /* with folders sunk, just under a pit's opening, so it isn't drawn over them */
+        float ya = sink > 0 && !desktop ? a->y - 0.12f + RIM - 0.005f : a->y, yb = sink > 0 && !desktop ? b->y - 0.12f + RIM - 0.005f : b->y;
+        float q[4][5] = {{ax - nx * h, ya, az - nz * h, s0, -h}, {ax + nx * h, ya, az + nz * h, s0, h},
+                         {bx + nx * h, yb, bz + nz * h, s1, h}, {bx - nx * h, yb, bz - nz * h, s1, -h}};
         static const int idx[6] = {0, 1, 2, 0, 2, 3};
         for (int i = 0; i < 6; i++) memcpy(v + (size_t)(nroadv++) * 5, q[idx[i]], sizeof q[0]);
         run += L;
@@ -464,12 +519,19 @@ static void upload_roads(const Scene *s)
     free(v);
 }
 
+/* what's sunk with its folder: folders' platforms and files (and the search's
+ * base); not the computer, the drives' gauges and buttons, the desktop's own */
+static int dig(const Box *b) { return (b->a == 128 || b->a == 127) && (b->id < DESK_IDS || b->id == SEARCH_BASE); }
+static int sinks(const Box *b) { return dig(b) || (b->a >= 253 && b->id < DESK_IDS); }
+
 void render_upload(const Scene *s)
 {
-    /* grouped by model, when the look has any */
-    for (int m = 0; m < MESHES; m++) group_at[m] = group_n[m] = 0;
+    int sinking = sink > 0 && !desktop;
+    /* grouped by model (when the look has any), and the islands on their own
+     * (when folders are sunk: drawn after the pits' openings are cut) */
+    for (int m = 0; m <= MESHES; m++) group_at[m] = group_n[m] = 0;
     shaped = 0;
-    if (nmeshes > 1 && render_kind_of) {
+    if ((nmeshes > 1 && render_kind_of) || sinking) {
         if (s->nboxes > cap_sorted) {
             free(sorted); free(order);
             cap_sorted = s->nboxes + 1024;
@@ -480,28 +542,46 @@ void render_upload(const Scene *s)
         uint8_t *mm = cap_sorted ? malloc(s->nboxes ? s->nboxes : 1) : NULL;
         if (mm) {
             for (uint32_t b = 0; b < s->nboxes; b++) {
-                int c = render_kind_of(&s->boxes[b]);
-                mm[b] = (uint8_t)(c >= 0 && c < C_COUNT ? kind_mesh[c] : 0);
+                const Box *x = &s->boxes[b];
+                int c = render_kind_of && nmeshes > 1 ? render_kind_of(x) : -1;
+                mm[b] = (uint8_t)(sinking && x->a == 251 ? GROUND : c >= 0 && c < C_COUNT ? kind_mesh[c] : 0);
                 group_n[mm[b]]++;
-                if (mm[b]) shaped = 1;
+                if (mm[b] || sinking) shaped = 1;
             }
             if (shaped) {
                 uint32_t at = 0;
-                for (int m = 0; m < nmeshes; m++) { group_at[m] = at; at += group_n[m]; }
-                uint32_t fill[MESHES];
+                for (int m = 0; m <= MESHES; m++) { group_at[m] = at; at += group_n[m]; }
+                uint32_t fill[MESHES + 1];
                 memcpy(fill, group_at, sizeof fill);
                 for (uint32_t b = 0; b < s->nboxes; b++) {
                     uint32_t k = fill[mm[b]]++;
                     sorted[k] = s->boxes[b];
                     order[k] = b;
+                    if (sinking && sinks(&sorted[k])) sorted[k].y -= sink;
                 }
             }
             free(mm);
         }
     }
-    if (!shaped) { for (int m = 0; m < MESHES; m++) group_n[m] = 0; group_at[0] = 0; group_n[0] = s->nboxes; }
+    if (!shaped) { for (int m = 0; m <= MESHES; m++) group_n[m] = 0; group_at[0] = 0; group_n[0] = s->nboxes; }
     glBindBuffer(GL_ARRAY_BUFFER, inst_vbo);
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)s->nboxes * (GLsizeiptr)sizeof(Box), shaped ? sorted : s->boxes, GL_STATIC_DRAW);
+
+    /* a pit for each folder's platform, from below it up to just over the ground */
+    npits = 0;
+    if (sinking && shaped)
+        for (uint32_t b = 0; b < s->nboxes; b++) {
+            const Box *x = &s->boxes[b];
+            if (!dig(x)) continue;
+            if (npits == cap_pits) {
+                Box *q = realloc(pits, (cap_pits ? cap_pits * 2 : 256) * sizeof *q);
+                if (!q) break;
+                pits = q; cap_pits = cap_pits ? cap_pits * 2 : 256;
+            }
+            pits[npits++] = (Box){x->x, x->y - sink, x->z, x->w, sink + RIM, x->d, x->r, x->g, x->b, 249, x->id};
+        }
+    glBindBuffer(GL_ARRAY_BUFFER, pit_vbo);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)npits * (GLsizeiptr)sizeof(Box), pits, GL_STATIC_DRAW);
     glBindBuffer(GL_ARRAY_BUFFER, line_vbo);
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(s->nlines + s->nbeams + s->ndbeams) * (GLsizeiptr)sizeof(Vec3), NULL, GL_STATIC_DRAW);
     glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)s->nlines * (GLsizeiptr)sizeof(Vec3), s->lines);
@@ -519,8 +599,40 @@ void render_upload(const Scene *s)
     ndbeams = s->ndbeams;
 }
 
-static int desktop;                          /* on the wallpaper: no ground, nothing far away */
 void render_desktop(int on) { desktop = on; }
+
+/* which: 0 the models' groups and the pits, 2 the islands' group, 1 all but the pits */
+static void draw_boxes(Mat4 vp, const float eye[3], float fs, float fr, uint32_t hover, uint32_t focus, int which)
+{
+    glUseProgram(box_prog);
+    glUniformMatrix4fv(bu_vp, 1, GL_FALSE, vp.m);
+    glUniform3fv(bu_eye, 1, eye);
+    glUniform2f(bu_fog, fs, fr);
+    glUniform1ui(bu_hover, hover);
+    glUniform1f(bu_time, (float)(SDL_GetTicks() % 1000000) / 1000.0f);
+    glUniform1ui(bu_focus, focus);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, tiles);
+    for (int m = 0; m <= MESHES; m++) {
+        if (!group_n[m] || (m < MESHES && m >= nmeshes)) continue;
+        if ((which == 0 && m == GROUND) || (which == 2 && m != GROUND)) continue;
+        const Mesh *me = &meshes[m == GROUND ? 0 : m];
+        glBindVertexArray(me->vao);
+        if (shaped) instance_attribs(group_at[m]);
+        glUniform1i(bu_mesh, m == GROUND ? 0 : m);
+        glDrawArraysInstanced(GL_TRIANGLES, 0, me->n, (GLsizei)group_n[m]);
+    }
+    if (which == 0 && npits) {                   /* the pits' walls, seen from inside */
+        glBindVertexArray(pit_vao);
+        glVertexAttribI1i(6, -1);
+        glUniform1i(bu_mesh, 0);
+        glEnable(GL_CULL_FACE);
+        glCullFace(GL_FRONT);
+        glDrawArraysInstanced(GL_TRIANGLES, 0, 36, (GLsizei)npits);
+        glDisable(GL_CULL_FACE);
+        glCullFace(GL_BACK);
+    }
+}
 
 void render_scene(Mat4 vp, const float eye[3], float dist, uint32_t hover, uint32_t focus, int w, int h)
 {
@@ -533,6 +645,15 @@ void render_scene(Mat4 vp, const float eye[3], float dist, uint32_t hover, uint3
     glEnable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
     if (desktop) goto boxes;
+    if (npits) {                                   /* folders sunk: what's in the pits first, then their openings */
+        draw_boxes(vp, eye, fs, fr, hover, focus, 0);
+        glUseProgram(hole_prog);
+        glUniformMatrix4fv(hu_vp, 1, GL_FALSE, vp.m);
+        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+        glBindVertexArray(pit_vao);
+        glDrawArraysInstanced(GL_TRIANGLES, 0, 36, (GLsizei)npits);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    }
 
     glUseProgram(grid_prog);
     glUniformMatrix4fv(gu_vp, 1, GL_FALSE, vp.m);
@@ -571,22 +692,7 @@ void render_scene(Mat4 vp, const float eye[3], float dist, uint32_t hover, uint3
     }
 
 boxes:
-    glUseProgram(box_prog);
-    glUniformMatrix4fv(bu_vp, 1, GL_FALSE, vp.m);
-    glUniform3fv(bu_eye, 1, eye);
-    glUniform2f(bu_fog, fs, fr);
-    glUniform1ui(bu_hover, hover);
-    glUniform1f(bu_time, (float)(SDL_GetTicks() % 1000000) / 1000.0f);
-    glUniform1ui(bu_focus, focus);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D_ARRAY, tiles);
-    for (int m = 0; m < nmeshes; m++) {
-        if (!group_n[m]) continue;
-        glBindVertexArray(meshes[m].vao);
-        if (shaped) instance_attribs(group_at[m]);
-        glUniform1i(bu_mesh, m);
-        glDrawArraysInstanced(GL_TRIANGLES, 0, meshes[m].n, (GLsizei)group_n[m]);
-    }
+    draw_boxes(vp, eye, fs, fr, hover, focus, npits ? 2 : 1);
 }
 
 /* ---- previews ------------------------------------------------------------------ */
@@ -690,11 +796,35 @@ uint32_t render_pick(Mat4 vp, int w, int h, int mx, int my)
     glEnable(GL_DEPTH_TEST);
     glUseProgram(pick_prog);
     glUniformMatrix4fv(pu_vp, 1, GL_FALSE, vp.m);
-    for (int m = 0; m < nmeshes; m++) {
-        if (!group_n[m]) continue;
-        glBindVertexArray(meshes[m].pvao);
-        if (shaped) instance_attribs(group_at[m]);
-        glDrawArraysInstanced(GL_TRIANGLES, 0, meshes[m].n, (GLsizei)group_n[m]);
+    /* as it's drawn: with folders sunk, what's in the pits, their openings,
+     * then the ground (nothing) and the islands over the rest */
+    for (int pass = 0; pass < 2; pass++) {
+        for (int m = 0; m <= MESHES; m++) {
+            if (!group_n[m] || (m < MESHES && m >= nmeshes) || (m == GROUND) != (pass == 1)) continue;
+            const Mesh *me = &meshes[m == GROUND ? 0 : m];
+            glBindVertexArray(me->pvao);
+            if (shaped) instance_attribs(group_at[m]);
+            glDrawArraysInstanced(GL_TRIANGLES, 0, me->n, (GLsizei)group_n[m]);
+        }
+        if (pass == 0 && npits) {
+            glBindVertexArray(pit_pvao);             /* a pit's walls are its folder's */
+            glEnable(GL_CULL_FACE);
+            glCullFace(GL_FRONT);
+            glDrawArraysInstanced(GL_TRIANGLES, 0, 36, (GLsizei)npits);
+            glDisable(GL_CULL_FACE);
+            glCullFace(GL_BACK);
+            glUseProgram(hole_prog);
+            glUniformMatrix4fv(hu_vp, 1, GL_FALSE, vp.m);
+            glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+            glBindVertexArray(pit_vao);
+            glDrawArraysInstanced(GL_TRIANGLES, 0, 36, (GLsizei)npits);
+            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+            glUseProgram(floor_prog);
+            glUniformMatrix4fv(fu_vp, 1, GL_FALSE, vp.m);
+            glBindVertexArray(floor_vao);
+            glDrawArrays(GL_TRIANGLES, 0, 6);
+            glUseProgram(pick_prog);
+        }
     }
     GLuint id = 0;
     glReadPixels(mx, h - 1 - my, 1, 1, GL_RED_INTEGER, GL_UNSIGNED_INT, &id);
