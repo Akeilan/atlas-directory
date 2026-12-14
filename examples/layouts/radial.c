@@ -118,11 +118,10 @@ static uint32_t *radial_files(const Tree *t, uint32_t dir, int show_hidden, uint
 
 /* ---- per folder: its wedge of the circle ------------------------------------------ */
 
-static float *weight, *phi, *wedge;  /* by node: how much of the ring it needs, its angle, its wedge */
+static float *weight, *phi, *wedge;  /* by node: the angle it and what's under it need, its angle, its wedge */
 static uint32_t cap_w;
 static float ring[MAX_DEPTH + 2];    /* each ring's radius, for the circle being laid out */
-static float widest[MAX_DEPTH + 2];  /* the widest folder on each ring (its diagonal) */
-static float need[MAX_DEPTH + 2];    /* the radius each ring needs for its folders to fit their wedges */
+static float thick[MAX_DEPTH + 2];   /* the deepest folder on each ring, across it (in to out) */
 static int deepest;
 
 static float diag(const Node *n) { return sqrtf(n->w * n->w + n->d * n->d); }
@@ -141,37 +140,50 @@ static void measure(Tree *t, uint32_t i, int depth, int show_hidden)
     n->h = PLATFORM_H;
     n->area = n->w * n->d;
     if (depth > deepest) deepest = depth;
-    if (diag(n) > widest[depth]) widest[depth] = diag(n);
-    float kids = 0;
+    if (depth > 1 && n->d > thick[depth]) thick[depth] = n->d;
     if (!n->collapsed && depth < MAX_DEPTH)
         for (uint32_t c = n->first; c != NONE; c = t->n[c].next) {
             if (!is_dir(t, c, show_hidden)) continue;
             measure(t, c, depth + 1, show_hidden);
-            kids += weight[c];
             n->area += t->n[c].area;
         }
-    weight[i] = fmaxf(diag(n) + SIB_GAP, kids);
 }
 
-/* pass 2: each folder's angle, its subfolders sharing its wedge by what they need */
+/* pass 2, once the rings are known: the angle each folder needs, its own arc
+ * along its ring (a folder's an arc: only its width counts, not its diagonal)
+ * or what's under it, whichever is more */
+static float angle_need(Tree *t, uint32_t i, int depth, int show_hidden)
+{
+    Node *n = &t->n[i];
+    float kids = 0;
+    if (!n->collapsed && depth < MAX_DEPTH)
+        for (uint32_t c = n->first; c != NONE; c = t->n[c].next)
+            if (is_dir(t, c, show_hidden)) kids += angle_need(t, c, depth + 1, show_hidden);
+    return weight[i] = fmaxf((n->w + SIB_GAP) / ring[depth], kids);
+}
+
+/* the road round a ring: in the middle of the gap outside it */
+static float arc_r(int depth) { return ring[depth] + thick[depth] / 2 + RING_GAP / 2; }
+
+/* pass 3: each folder's angle, its subfolders sharing its wedge: each what
+ * it needs, and what's spare split evenly between them (not by size: a big
+ * folder doesn't get a big gap round it) */
 static void share(Tree *t, uint32_t i, float a0, float a1, int depth, int show_hidden)
 {
     phi[i] = (a0 + a1) / 2;
     wedge[i] = a1 - a0;
-    if (depth > 0) {                                   /* the ring must be big enough for it to fit its wedge */
-        float r = (diag(&t->n[i]) + SIB_GAP) / fmaxf(wedge[i], 1e-4f);
-        if (wedge[i] < (float)M_PI) r = fmaxf(r, (diag(&t->n[i]) / 2 + SIB_GAP / 2) / sinf(wedge[i] / 2));
-        if (r > need[depth]) need[depth] = r;
-    }
     if (t->n[i].collapsed || depth >= MAX_DEPTH) return;
     float total = 0;
+    int nk = 0;
     for (uint32_t c = t->n[i].first; c != NONE; c = t->n[c].next)
-        if (is_dir(t, c, show_hidden)) total += weight[c];
+        if (is_dir(t, c, show_hidden)) { total += weight[c]; nk++; }
     if (total <= 0) return;
+    float spare = (a1 - a0) - total, fit = spare < 0 ? (a1 - a0) / total : 1;   /* (short: all shrunk alike) */
+    if (spare < 0) spare = 0;
     float a = a0;
     for (uint32_t c = t->n[i].first; c != NONE; c = t->n[c].next) {
         if (!is_dir(t, c, show_hidden)) continue;
-        float b = a + (a1 - a0) * weight[c] / total;
+        float b = a + weight[c] * fit + spare / nk;
         share(t, c, a, b, depth + 1, show_hidden);
         a = b;
     }
@@ -228,12 +240,12 @@ static float place(Tree *t, Scene *s, uint32_t i, float cx, float cz, int depth,
     for (uint32_t c = n->first; c != NONE; c = t->n[c].next) {
         if (!is_dir(t, c, show_hidden) || n->collapsed) continue;
         Node *k = &t->n[c];
-        float a = phi[c], s0 = depth ? (r + rk) / 2 : n->d / 2, s1 = rk - k->d / 2;   /* to its arc's inner edge */
+        float a = phi[c], s0 = depth ? arc_r(depth) : n->d / 2, s1 = rk - k->d / 2;   /* to its arc's inner edge */
         road(s, y, cx + s0 * sinf(a), cz - s0 * cosf(a), cx + s1 * sinf(a), cz - s1 * cosf(a));
     }
     if (!depth) return reach;                          /* from the middle: straight out to each */
     /* out to its own ring, halfway to the next, and round it */
-    float rm = (r + rk) / 2, a = phi[i], e = n->d / 2;                  /* from its arc's outer edge */
+    float rm = arc_r(depth), a = phi[i], e = n->d / 2;                  /* from its arc's outer edge */
     road(s, y, n->x + e * sinf(a), n->z - e * cosf(a), cx + rm * sinf(a), cz - rm * cosf(a));
     lo = fminf(lo, a); hi = fmaxf(hi, a);
     int steps = (int)ceilf((hi - lo) / ARC_STEP);
@@ -259,8 +271,6 @@ typedef struct {
 static Place pl[MAX_PLACES];
 static int npl;
 
-/* its island round its base: the gauge and name go in front of it */
-static float island_diag(float w, float d) { return hypotf(w + 3.2f, d + 4.5f) + 1.0f; }
 
 /* where a place's island starts, in towards the computer, and how far it reaches out */
 #define ISLE_IN  3.3f                /* room for the gauge and the drive's name, in front */
@@ -326,8 +336,7 @@ static void radial_build(Tree *t, Scene *s, int show_hidden, Island *isl, int ni
 
     /* every place, with what's open under it: how much of the circle each needs */
     deepest = 1;
-    memset(widest, 0, sizeof widest);
-    memset(need, 0, sizeof need);
+    memset(thick, 0, sizeof thick);
     npl = 0;
     for (int k = 0; k < (nisl ? nisl : 1); k++) {
         Island *is = nisl ? &isl[k] : NULL;
@@ -341,33 +350,45 @@ static void radial_build(Tree *t, Scene *s, int show_hidden, Island *isl, int ni
                 measure(t, q->root, 1, show_hidden);
                 q->w = t->n[q->root].w; q->d = t->n[q->root].d;
             } else q->w = q->d = 3.4f;
-            q->pad = is ? island_diag(q->w, q->d) : hypotf(q->w, q->d);
-            q->weight = fmaxf(q->pad + SIB_GAP, q->root != NONE ? weight[q->root] : 0);
-            if (q->pad > widest[1]) widest[1] = q->pad;
+            q->pad = is ? q->w + 3.2f : q->w;          /* along the ring: its island, a little wider than its base */
+            float th = q->d + 2 * ISLE_IN;              /* across it: room for the gauge and name in front */
+            if (th > thick[1]) thick[1] = th;
         }
     }
-    /* round the circle, the start folder's place at the back, facing you across the computer */
+    /* the rings, each as close in as its folders' depth across it allows: the places' first, clear of the computer */
+    ring[0] = 0;
+    for (int d = 1; d <= deepest + 1; d++)
+        ring[d] = (d == 1 ? hypotf(HUB_W, HUB_D) / 2 : ring[d - 1] + thick[d - 1] / 2) + RING_GAP + thick[d] / 2;
+    /* the angle each place needs; if it's more than the circle, every ring
+     * out further alike (each angle needed shrinks as its ring grows) */
     float total = 0;
-    for (int i = 0; i < npl; i++) total += pl[i].weight;
-    float a = -TAU * pl[0].weight / total / 2;
     for (int i = 0; i < npl; i++) {
         Place *q = &pl[i];
-        float b = a + TAU * q->weight / total;
+        q->weight = fmaxf((q->pad + SIB_GAP) / ring[1], q->root != NONE ? angle_need(t, q->root, 1, show_hidden) : 0);
+        total += q->weight;
+    }
+    if (total > TAU) {
+        float k = total / TAU * 1.0001f;
+        for (int d = 0; d <= deepest + 1; d++) ring[d] *= k;
+        total = 0;
+        for (int i = 0; i < npl; i++) {
+            Place *q = &pl[i];
+            q->weight = fmaxf((q->pad + SIB_GAP) / ring[1], q->root != NONE ? angle_need(t, q->root, 1, show_hidden) : 0);
+            total += q->weight;
+        }
+    }
+    /* round the circle, the start folder's place at the back, facing you across
+     * the computer; what's spare split evenly between the places */
+    float spare = fmaxf(TAU - total, 0) / npl, fit = total > TAU ? TAU / total : 1;
+    float a = -(pl[0].weight * fit + spare) / 2;
+    for (int i = 0; i < npl; i++) {
+        Place *q = &pl[i];
+        float b = a + q->weight * fit + spare;
         q->phi = (a + b) / 2;
         q->wedge = b - a;
-        float r = (q->pad + SIB_GAP) / q->wedge;
-        if (q->wedge < (float)M_PI) r = fmaxf(r, (q->pad / 2 + SIB_GAP / 2) / sinf(q->wedge / 2));
-        if (npl > 1 && r > need[1]) need[1] = r;
         if (q->root != NONE) share(t, q->root, a, b, 1, show_hidden);
         a = b;
     }
-    /* the rings: the places' first, clear of the computer */
-    ring[0] = 0;
-    for (int d = 1; d <= deepest; d++) {
-        float in = d == 1 ? hypotf(HUB_W, HUB_D) / 2 + RING_GAP : ring[d - 1] + widest[d - 1] / 2 + RING_GAP;
-        ring[d] = fmaxf(in + widest[d] / 2, need[d]);
-    }
-    ring[deepest + 1] = ring[deepest] + widest[deepest] + RING_GAP;
 
     /* each place, and what's under it, out in its own wedge */
     for (int i = 0; i < npl; i++) {
@@ -474,7 +495,7 @@ static int radial_way(const Tree *t, const Scene *s, const Island *isl, int nisl
     uint32_t p = from;
     for (int k = nc - 1; k >= 0; k--, df++) {          /* out to p's own ring, round it, out to the next */
         uint32_t c = chain[k];
-        float rm = (ring[df] + ring[df + 1]) / 2, a0 = phi[p], a1 = phi[c];
+        float rm = arc_r(df), a0 = phi[p], a1 = phi[c];
         int steps = (int)ceilf(fabsf(a1 - a0) / ARC_STEP);
         for (int j = 0; j <= steps; j++) {
             float a = a0 + (a1 - a0) * (steps ? (float)j / steps : 0);
