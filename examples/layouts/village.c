@@ -195,12 +195,40 @@ static void file_slot(uint32_t k, int cols, float cell, int *col, float *in)
     }
     *col = 0; *in = cell / 2;
 }
-/* how far in a group starts, and how wide it is */
-static float group_in(uint32_t r, int cols, float cell)
+/* By type, as City has it: every type on a patch of its own, its files in a
+ * square-ish grid of their own size, the patches in rows with aisles between.
+ * After village_files: each patch's place in from the green's front-left
+ * corner, its size, its grid; and how much room they all take. */
+#define AISLE   0.9f                 /* between the patches of different types */
+#define PATCH_H 0.05f
+typedef struct { float x, z, w, d, cell; int cols; } Patch;
+static Patch *pat;
+static uint32_t cap_pat;
+
+static void lay_patches(const Tree *t, const uint32_t *f, float *W, float *D)
 {
-    float z = 0;
-    for (uint32_t q = 0; q < r; q++) z += (float)((runs[q].n + (uint32_t)cols - 1) / (uint32_t)cols) * cell + GROUP_GAP;
-    return z;
+    grow((void **)&pat, &cap_pat, nruns ? nruns : 1, sizeof *pat);
+    float area = 0;
+    for (uint32_t r = 0; r < nruns; r++) {
+        Patch *p = &pat[r];
+        p->cell = 0;
+        for (uint32_t k = runs[r].at; k < runs[r].at + runs[r].n; k++) p->cell = fmaxf(p->cell, foot(&t->n[f[k]]));
+        p->cell += CELL_GAP;
+        p->cols = (int)ceilf(sqrtf((float)runs[r].n));
+        p->w = p->cols * p->cell;
+        p->d = (float)((runs[r].n + (uint32_t)p->cols - 1) / (uint32_t)p->cols) * p->cell;
+        area += (p->w + AISLE) * (p->d + AISLE);
+    }
+    float roww = sqrtf(area) * 1.25f, x = 0, z = 0, rowd = 0, w = 0;
+    for (uint32_t r = 0; r < nruns; r++) {
+        Patch *p = &pat[r];
+        if (x > 0 && x + p->w > roww) { z += rowd + AISLE; x = 0; rowd = 0; }
+        p->x = x; p->z = z;
+        if (x + p->w > w) w = x + p->w;
+        x += p->w + AISLE;
+        if (p->d > rowd) rowd = p->d;
+    }
+    *W = w; *D = z + rowd;
 }
 static void add_group(Scene *s, float x, float z, float w, uint32_t r)
 {
@@ -365,8 +393,10 @@ static void green(Tree *t, uint32_t i, int show_hidden, int *cols_out, float *ce
     for (uint32_t k = 0; k < nf; k++) if (foot(&t->n[f[k]]) > cell) cell = foot(&t->n[f[k]]);
     cell += CELL_GAP;
     int cols = nf ? (int)ceilf(sqrtf((float)nf)) : 1;
-    n->w = fmaxf(2.4f, cols * cell + 2 * MARGIN);
-    n->d = fmaxf(2.4f, files_depth(cols, cell) + 2 * MARGIN);
+    float fw = cols * cell, fd = files_depth(cols, cell);
+    if (n->order == O_TYPE && nf) lay_patches(t, f, &fw, &fd);
+    n->w = fmaxf(2.4f, fw + 2 * MARGIN);
+    n->d = fmaxf(2.4f, fd + 2 * MARGIN);
     n->h = PLATFORM_H;
     if (cols_out) *cols_out = cols;
     if (cell_out) *cell_out = cell;
@@ -507,25 +537,40 @@ static void place(Tree *t, Scene *s, uint32_t i, float x, float z, float back, i
     int cols; float cell;
     green(t, i, show_hidden, &cols, &cell);
     uint32_t nf, *f = village_files(t, i, show_hidden, &nf);
+    int by_type = n->order == O_TYPE && nf;
+    float pw, pd;
+    if (by_type) lay_patches(t, f, &pw, &pd);
+    uint32_t pr = 0;                                    /* (by type: the patch file k is on) */
     for (uint32_t k = 0; k < nf; k++) {
         Node *fn = &t->n[f[k]];
         fn->w = fn->d = foot(fn);
         fn->h = height(fn);
         fn->arm = 0;
-        int col; float in;
-        file_slot(k, cols, cell, &col, &in);
-        float lx = -n->w / 2 + MARGIN + cell * ((float)col + 0.5f);
-        float lz = n->d / 2 - MARGIN - in;                       /* from the front, by the way in */
+        float lx, lz;                                   /* from the front, by the way in */
+        if (by_type) {
+            while (k >= runs[pr].at + runs[pr].n) pr++;
+            const Patch *p = &pat[pr];
+            uint32_t j = k - runs[pr].at;
+            lx = -n->w / 2 + MARGIN + p->x + p->cell * ((float)(j % (uint32_t)p->cols) + 0.5f);
+            lz = n->d / 2 - MARGIN - p->z - p->cell * ((float)(j / (uint32_t)p->cols) + 0.5f);
+        } else {
+            int col; float in;
+            file_slot(k, cols, cell, &col, &in);
+            lx = -n->w / 2 + MARGIN + cell * ((float)col + 0.5f);
+            lz = n->d / 2 - MARGIN - in;
+        }
         fn->x = x + rot_x(lx, lz, yw);
         fn->z = z + rot_z(lx, lz, yw);
         H->kind_colour(fn, rgb);
         box(s, fn->x, y + PLATFORM_H, fn->z, fn->w, fn->h, fn->d, rgb, 255, f[k])->yaw = yw;
     }
-    if (n->order == O_TYPE)                             /* each type's heading, at the front of its rows */
-        for (uint32_t r = 0; r < nruns; r++) {
-            float gw = (float)(runs[r].n < (uint32_t)cols ? runs[r].n : (uint32_t)cols) * cell;
-            float lx = -n->w / 2 + MARGIN + gw / 2, lz = n->d / 2 - MARGIN - group_in(r, cols, cell) + 0.05f;
-            add_group(s, x + rot_x(lx, lz, yw), z + rot_z(lx, lz, yw), gw, r);
+    if (by_type)                                        /* each type's patch, its heading at the front */
+        for (uint32_t q = 0; q < nruns; q++) {
+            const Patch *p = &pat[q];
+            float lx = -n->w / 2 + MARGIN + p->x + p->w / 2, lz = n->d / 2 - MARGIN - p->z, mz = lz - p->d / 2;
+            H->kind_colour(&t->n[runs[q].id], rgb);
+            box(s, x + rot_x(lx, mz, yw), y + PLATFORM_H, z + rot_z(lx, mz, yw), p->w + 0.1f, PATCH_H, p->d + 0.1f, rgb, 128, i)->yaw = yw;
+            add_group(s, x + rot_x(lx, lz + 0.05f, yw), z + rot_z(lx, lz + 0.05f, yw), p->w, q);
         }
     if (!open_under(t, i, depth)) return;
 
