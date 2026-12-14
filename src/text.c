@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 /* Atlas: on-screen text (FreeType glyphs cached in one texture, drawn in one batch). */
+#include <math.h>
 #include "text.h"
 #include "look.h"
 #include <epoxy/gl.h>
@@ -167,11 +168,29 @@ static uint32_t utf8_next(const char **s)
     return c;
 }
 
+static int turned;
+static float turn_ox, turn_oy, turn_c = 1, turn_s;
+
+void text_turn(float ox, float oy, float rad)
+{
+    turned = rad != 0;
+    turn_ox = ox; turn_oy = oy; turn_c = cosf(rad); turn_s = sinf(rad);
+}
+
+static void turn(Vert *v)
+{
+    if (!turned) return;
+    float dx = v->x - turn_ox, dy = v->y - turn_oy;
+    v->x = turn_ox + dx * turn_c - dy * turn_s;
+    v->y = turn_oy + dx * turn_s + dy * turn_c;
+}
+
 static void quad(float x0, float y0, float x1, float y1, float u0, float v0, float u1, float v1, const uint8_t c[4])
 {
     if (nverts + 6 > cap) { cap = cap ? cap * 2 : 8192; verts = realloc(verts, cap * sizeof *verts); }
     Vert a = {x0, y0, u0, v0, c[0], c[1], c[2], c[3]}, b = {x1, y0, u1, v0, c[0], c[1], c[2], c[3]};
     Vert d = {x0, y1, u0, v1, c[0], c[1], c[2], c[3]}, e = {x1, y1, u1, v1, c[0], c[1], c[2], c[3]};
+    turn(&a); turn(&b); turn(&d); turn(&e);
     verts[nverts++] = a; verts[nverts++] = b; verts[nverts++] = e;
     verts[nverts++] = a; verts[nverts++] = e; verts[nverts++] = d;
 }
