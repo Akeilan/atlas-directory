@@ -120,6 +120,10 @@ int desk_stop(void)
     ssize_t a = readlink(exe, other, sizeof other - 1), b = readlink("/proc/self/exe", self, sizeof self - 1);
     if (a <= 0 || b <= 0) { close(fd); return -1; }
     other[a] = self[b] = 0;
+    for (char *x = other; x; x = x == other ? self : NULL) {   /* a program replaced since it started: "… (deleted)" */
+        size_t l = strlen(x);
+        if (l > 10 && !strcmp(x + l - 10, " (deleted)")) x[l - 10] = 0;
+    }
     const char *on = strrchr(other, '/'), *sn = strrchr(self, '/');
     if (strcmp(on ? on : other, sn ? sn : self)) { close(fd); return -1; }
     kill((pid_t)pid, SIGTERM);
