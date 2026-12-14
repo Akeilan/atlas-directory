@@ -86,7 +86,7 @@ enum { Q_NONE, Q_PURGE, Q_EMPTY };
 static int confirm = Q_NONE, ask_all = 0;
 static uint32_t *confirm_ids; static int nconfirm;
 typedef struct { float x, y, w, h; int act; } Btn;
-enum { B_STOP, B_REPLACE, B_SKIP, B_BOTH, B_ALL, B_YES, B_NO, B_TRASH, B_EMPTY };
+enum { B_STOP, B_REPLACE, B_SKIP, B_BOTH, B_ALL, B_YES, B_NO, B_TRASH, B_EMPTY, B_RECENT };
 static Btn btns[8]; static int nbtn;
 static float box_x0, box_y0, box_x1 = -1, box_y1;
 static float button_w(const char *key, const char *label);
@@ -110,6 +110,8 @@ static uint32_t scope[MAX_SCOPE], nscope = 0;   /* search only inside these fold
 static uint32_t shown_scope[MAX_SCOPE], nshown_scope = 0;   /* where the results on screen came from */
 static Spot spots[MAX_RESULTS], sbase;
 static char shown_query[256];
+static int recent_on;                        /* the results are the files opened lately */
+static uint32_t recent_away;                 /* and how many of those aren't on the map */
 static uint32_t marked = NONE;               /* glows after "go to its location" */
 
 /* the text box: searching, renaming */
@@ -455,6 +457,90 @@ static void fit_all(void)
     fly_to(cx, cz, dist);
 }
 
+/* ---- Recent: the desktop's own list of files opened lately (what Nemo's Recent
+ * and every GTK app read and write), ~/.local/share/recently-used.xbel ---- */
+static char *recent_file(void) { return g_build_filename(g_get_user_data_dir(), "recently-used.xbel", NULL); }
+
+static void recent_add(const char *path)          /* a file Atlas opened goes on the list */
+{
+    char *xb = recent_file(), *uri = g_filename_to_uri(path, NULL, NULL);
+    if (uri) {
+        GBookmarkFile *bf = g_bookmark_file_new();
+        g_bookmark_file_load_from_file(bf, xb, NULL);    /* none yet: a new list */
+        char *ct = g_content_type_guess(path, NULL, 0, NULL), *mt = ct ? g_content_type_get_mime_type(ct) : NULL;
+        g_bookmark_file_set_mime_type(bf, uri, mt ? mt : "application/octet-stream");
+        g_bookmark_file_add_application(bf, uri, "Atlas", "atlas %u");
+        GDateTime *t = g_date_time_new_now_utc();
+        g_bookmark_file_set_visited_date_time(bf, uri, t);
+        g_date_time_unref(t);
+        g_bookmark_file_to_file(bf, xb, NULL);
+        g_bookmark_file_free(bf);
+        g_free(ct); g_free(mt);
+    }
+    g_free(uri); g_free(xb);
+}
+
+static uint32_t find_any(const char *path)       /* a file or a folder, if it's on the map */
+{
+    uint32_t d = tree_find(&tree, path);
+    if (d != NONE) return d;
+    char dir[PATH_MAX];
+    snprintf(dir, sizeof dir, "%s", path);
+    char *sl = strrchr(dir, '/');
+    if (!sl || !sl[1]) return NONE;
+    *sl = 0;
+    uint32_t p = tree_find(&tree, dir[0] ? dir : "/");
+    if (p == NONE) return NONE;
+    for (uint32_t c = tree.n[p].first; c != NONE; c = tree.n[c].next)
+        if (!strcmp(tree_name(&tree, c), sl + 1)) return c;
+    return NONE;
+}
+
+typedef struct { uint32_t id; gint64 when; } RecentHit;
+static int cmp_recent(const void *a, const void *b)
+{
+    gint64 x = ((const RecentHit *)a)->when, y = ((const RecentHit *)b)->when;
+    return x < y ? 1 : x > y ? -1 : 0;           /* newest first */
+}
+
+static void clear_search(void);
+static void show_recent(void)
+{
+    char *xb = recent_file();
+    GBookmarkFile *bf = g_bookmark_file_new();
+    gsize n = 0;
+    char **uris = g_bookmark_file_load_from_file(bf, xb, NULL) ? g_bookmark_file_get_uris(bf, &n) : NULL;
+    RecentHit *hit = calloc(n + 1, sizeof *hit);
+    uint32_t nh = 0;
+    recent_away = 0;
+    for (gsize k = 0; k < n; k++) {
+        char *path = g_str_has_prefix(uris[k], "file://") ? g_filename_from_uri(uris[k], NULL, NULL) : NULL;
+        uint32_t i = path ? find_any(path) : NONE;
+        if (i != NONE && tree_alive(&tree, i) && !top(i)) {
+            GDateTime *v = g_bookmark_file_get_visited_date_time(bf, uris[k], NULL),
+                      *m = g_bookmark_file_get_modified_date_time(bf, uris[k], NULL);
+            gint64 tv = v ? g_date_time_to_unix(v) : 0, tm = m ? g_date_time_to_unix(m) : 0;
+            hit[nh].id = i; hit[nh].when = tv > tm ? tv : tm; nh++;
+        } else if (path && access(path, F_OK) == 0) recent_away++;   /* still there, outside what's mapped */
+        g_free(path);
+    }
+    g_strfreev(uris);
+    g_bookmark_file_free(bf);
+    g_free(xb);
+    qsort(hit, nh, sizeof *hit, cmp_recent);
+    clear_search();
+    nresults = 0;
+    for (uint32_t k = 0; k < nh && nresults < 200; k++) results[nresults++] = hit[k].id;
+    free(hit);
+    total_matches = nresults;
+    nshown_scope = 0;
+    recent_on = 1;
+    trash_on = 0;
+    relayout_soon();
+    if (nresults) pending_fly = SEARCH_BASE;
+    else say("Nothing on the Recent list yet (it fills as files are opened)");
+}
+
 static void spawn(char *const argv[])
 {
     ow_spawn(argv);
@@ -474,6 +560,7 @@ static void open_node(uint32_t i)
     }
     char *argv[] = {"xdg-open", path, NULL};
     spawn(argv);
+    recent_add(path);
 }
 
 static void open_in_nemo(uint32_t i)
@@ -726,6 +813,7 @@ static void scope_words(const uint32_t *sc, uint32_t n, char *out, size_t cap)  
 static void run_search(const char *q)
 {
     nresults = total_matches = 0;
+    recent_on = 0;
     for (uint32_t k = 0; k < nscope; k++) {
         if (!tree_alive(&tree, scope[k])) { scope[k--] = scope[--nscope]; continue; }
     }
@@ -747,8 +835,9 @@ static void run_search(const char *q)
 
 static void clear_search(void)
 {
-    if (!nresults && !shown_query[0]) return;
+    if (!nresults && !shown_query[0] && !recent_on) return;
     nresults = total_matches = 0;
+    recent_on = 0;
     shown_query[0] = 0;
     if (focus == NONE) focus = 0;
     relayout_soon();
@@ -2123,7 +2212,8 @@ static void menu_do(int k)
         }
         if (a >= A_APP) {
             char msg[512];
-            ow_launch(a - A_APP, ow_paths, ow_n, ow_make_usual, msg, sizeof msg);
+            if (ow_launch(a - A_APP, ow_paths, ow_n, ow_make_usual, msg, sizeof msg) == 0)
+                for (int q = 0; q < ow_n; q++) recent_add(ow_paths[q]);
             menu_open = 0;
             say(msg);
             return;
@@ -2655,9 +2745,14 @@ static void draw_panel(void)
         text_draw(x0 + 14, top + 42, 12, sub, DIM);
         if (tn) button_draw(x0 + PANEL_W - 14 - button_w("", "Empty"), top + 6, "", "Empty", B_EMPTY, 0);
     } else if (focus == NONE) {
-        snprintf(title, sizeof title, "Search: %s", shown_query);
         group(nresults, a, sizeof a);
-        snprintf(sub, sizeof sub, "%s result%s", a, nresults == 1 ? "" : "s");
+        if (recent_on) {
+            snprintf(title, sizeof title, "Recent");
+            snprintf(sub, sizeof sub, "%s opened lately · newest first", a);
+        } else {
+            snprintf(title, sizeof title, "Search: %s", shown_query);
+            snprintf(sub, sizeof sub, "%s result%s", a, nresults == 1 ? "" : "s");
+        }
     } else {
         snprintf(title, sizeof title, "%s", short_name(focus));
         Node *f = &tree.n[focus];
@@ -2704,8 +2799,14 @@ static void draw_panel(void)
         } else human(n->size, right, sizeof right);
         float rw = text_width(12, right);
         fit_name(tree_name(&tree, id), 13, PANEL_W - 52 - rw - 14, fitted, sizeof fitted);
-        text_draw(x0 + 32, y + 17, 13, fitted, n->kind == K_DIR ? WHITE : n->ghost ? (const uint8_t[4]){120, 255, 210, 255}
+        float ne = text_draw(x0 + 32, y + 17, 13, fitted, n->kind == K_DIR ? WHITE : n->ghost ? (const uint8_t[4]){120, 255, 210, 255}
                                                                   : (const uint8_t[4]){216, 212, 240, 255});
+        if (recent_on && focus == NONE && n->parent != NONE && !trash_on) {   /* which one: its folder after it */
+            char in[300], fin[300];
+            snprintf(in, sizeof in, "in %s", tree_name(&tree, n->parent));
+            float room = x0 + PANEL_W - 14 - rw - 10 - (ne + 8);
+            if (room > 40) { fit_name(in, 12, room, fin, sizeof fin); text_draw(ne + 8, y + 17, 12, fin, DIM); }
+        }
         text_draw(x0 + PANEL_W - 14 - rw, y + 17, 12, right, DIM);
     }
     if ((int)nrows > fit) {                    /* scroll bar */
@@ -2831,7 +2932,8 @@ static void draw_labels(Mat4 vp)
         float sx, sy, depth;
         if (project(vp, sbase.x, PLATFORM_H, sbase.z + sbase.d / 2, view_w(), win_h, &sx, &sy, &depth)) {
             char h[320];
-            snprintf(h, sizeof h, "Search: “%s”", shown_query);
+            if (recent_on) snprintf(h, sizeof h, "Recent");
+            else snprintf(h, sizeof h, "Search: “%s”", shown_query);
             float w = text_width(15, h);
             if (occupy(sx - w / 2 - 6, sy + 6, sx + w / 2 + 6, sy + 30)) {
                 text_rect(sx - w / 2 - 6, sy + 6, w + 12, 24, LABEL_BG);
@@ -2905,6 +3007,14 @@ static void draw_hud(void)
     text_rect(0, 0, (float)win_w, 34, PANEL);
     float x = text_draw(14, 23, 15, "ATLAS", CYAN);
     if (focus != NONE && !tree_path(&tree, focus, a, sizeof a)) text_draw(x + 16, 23, 14, a, WHITE);
+    else if (recent_on) {
+        char r[200], t1[32];
+        group(nresults, t1, sizeof t1);
+        int o = snprintf(r, sizeof r, "Recent: %s file%s opened lately", t1, nresults == 1 ? "" : "s");
+        if (recent_away) snprintf(r + o, sizeof r - o, " (and %u not on this map)", recent_away);
+        snprintf(r + strlen(r), sizeof r - strlen(r), "   Esc: clear");
+        text_draw(x + 16, 23, 14, r, PINK);
+    }
     else if (nresults || shown_query[0]) {
         char r[400], t1[32], t2[32];
         group(nresults, t1, sizeof t1); group(total_matches, t2, sizeof t2);
@@ -2931,6 +3041,8 @@ static void draw_hud(void)
         if (tn) snprintf(tl, sizeof tl, "Trash · %d", tn); else snprintf(tl, sizeof tl, "Trash");
         int drop = carrying != NONE && !ext_drag && mouse_y < 34 && mouse_x >= sx - button_w("", tl) - 16 && mouse_x < sx - 16;
         button_draw(sx - button_w("", tl) - 16, 3, "", tl, B_TRASH, trash_on || drop);
+        float rx = sx - button_w("", tl) - 16 - button_w("", "Recent") - 8;
+        button_draw(rx, 3, "", "Recent", B_RECENT, recent_on);
     }
 
     if (editing) {                       /* the text box */
@@ -3108,6 +3220,7 @@ static void button_press(int act)
     case B_NO:      do_confirm(0); break;
     case B_TRASH:   trash_on = !trash_on; if (trash_on) { panel_on = 1; inspect(NONE); panel_scroll = 0; } need_pick = 1; break;
     case B_EMPTY:   ask_empty(); break;
+    case B_RECENT:  if (recent_on) clear_search(); else show_recent(); need_pick = 1; break;
     }
 }
 
