@@ -318,9 +318,12 @@ other; the biggest go down first. They can't be clicked, and the desktop
 doesn't have them.
 
 **Bridges.** `[look] bridge = bridge` names a model in `meshes/scenery/`
-that Atlas stands wherever one road crosses another (not where a road starts
-or ends on another): its length (z) along one road, the other passing under
-it along x. Burrows' is a humpbacked bridge of dressed stone, its lane over an
+that Atlas stands wherever one road crosses another, each running on past the
+other (not where one ends on the other): its length (z) along one road, the
+other passing under it along x. A road is the pieces of one link in the
+folder tree, as the layout says (`road_of`), followed end to end; Atlas works
+the crossings out afresh from the roads each time the scene is built. In
+Village, a bridge carries each ring lane over the lane coming in through it. Burrows' is a humpbacked bridge of dressed stone, its lane over an
 arch, parapets either side.
 
 In the shaders they (and bridges) are boxes with `col.a` = 246; their `col.rgb` is random, a

@@ -157,6 +157,7 @@ And in the **Scene**:
 | --- | --- |
 | `boxes` | everything drawn: a `Box` each, `x, y, z` its bottom middle, `w, h, d`, a colour, `a`, and `id` (the node, or one of the special ids below) |
 | `lines` | the roads: pairs of points |
+| `road_of` | optional: by road piece, the link in the tree it's part of: `{a, b}`, a folder and its child (a ring lane round a folder, out to its children: that folder twice; `NONE`: the computer). With it Atlas can follow each road along its pieces, and a look with a bridge puts one wherever two roads cross, each running on past the other. Atlas sets `nroad_of` to 0 before each build; give every piece one, or none |
 | `beams`, `dbeams` | lines up to places on the network: pairs of points (`dbeams` for ones that are offline) |
 | `dirs` | the folders on screen: Atlas writes their names |
 | `groups` | files arranged by type: one label per group (can stay empty) |

@@ -163,6 +163,7 @@ int main(void)
         memset(&s, 0, sizeof s);
         layout_build(&t, &s, 0, NULL, 0);
         CHECK(s.nboxes > 0 && s.ndirs > 1 && s.nlines > 0);
+        CHECK_EQ(s.nroad_of, s.nlines / 2);                 /* every road with its link in the tree */
         uint32_t agree = 0, drawn = 0;
         for (uint32_t b = 0; b < s.nboxes; b++) {
             const Box *q = &s.boxes[b];
@@ -293,6 +294,9 @@ int main(void)
         for (uint32_t b = 0; b < s.nboxes; b++)
             if (s.boxes[b].id == HUB_ID && s.boxes[b].a == 128 && fabsf(s.boxes[b].w * s.boxes[b].bend - 6.2831853f) < 1e-3f) round_sq = 1;
         CHECK(round_sq);
+        /* every road says which link in the tree it's part of (so Atlas knows
+         * which roads meet and which only cross) */
+        CHECK(s.nlines > 0 && s.nroad_of == s.nlines / 2);
 
         free(s.boxes); free(s.lines); free(s.beams); free(s.dbeams); free(s.dirs); free(s.groups);
     }

@@ -832,39 +832,89 @@ static float grove(float x, float z)
 
 /* ---- where roads cross ---- */
 
-/* a point, as a key: to find where roads meet end to end */
+/* one road (the pieces of one link in the tree)? */
+static int same_road(RoadOf p, RoadOf q) { return p.a == q.a && p.b == q.b; }
+
+/* a piece's end, by its point (quantised): to follow a road along its pieces */
+typedef struct { uint64_t k; uint32_t at; } End;
 static uint64_t pkey(const Vec3 *p)
 {
-    int32_t x = (int32_t)lroundf(p->x * 500.0f), z = (int32_t)lroundf(p->z * 500.0f);
+    int32_t x = (int32_t)floorf(p->x * 20.0f), z = (int32_t)floorf(p->z * 20.0f);   /* 5 cm cells */
     return ((uint64_t)(uint32_t)x << 32) | (uint32_t)z;
 }
-static int by_key(const void *a, const void *b)
+static int by_end(const void *a, const void *b)
 {
-    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    uint64_t x = ((const End *)a)->k, y = ((const End *)b)->k;
     return x < y ? -1 : x > y;
 }
-/* how many road pieces end at p (keys sorted) */
-static int ends_at(const uint64_t *keys, uint32_t n, uint64_t k)
+/* How far the road goes on from end e (0 or 1) of piece i, up to want: along
+ * its own pieces (the same link), end to end, until it ends */
+static float goes_on(const Scene *s, const End *ends, uint32_t n, uint32_t i, int e, float want)
 {
-    uint32_t lo = 0, hi = n;
-    while (lo < hi) { uint32_t m = (lo + hi) / 2; if (keys[m] < k) lo = m + 1; else hi = m; }
-    int c = 0;
-    while (lo < n && keys[lo] == k) { c++; lo++; }
-    return c;
+    float d = 0;
+    for (int step = 0; step < 512 && d < want; step++) {
+        const Vec3 *p = &s->lines[2 * i + e];
+        uint32_t next = UINT32_MAX;
+        /* another piece of the same road ending within 5 cm (this cell or one next to it) */
+        for (int dz = -1; dz <= 1 && next == UINT32_MAX; dz++)
+            for (int dx = -1; dx <= 1 && next == UINT32_MAX; dx++) {
+                Vec3 q = {p->x + dx * 0.05f, p->y, p->z + dz * 0.05f};
+                uint64_t k = pkey(&q);
+                uint32_t lo = 0, hi = n;
+                while (lo < hi) { uint32_t m = (lo + hi) / 2; if (ends[m].k < k) lo = m + 1; else hi = m; }
+                for (uint32_t j = lo; j < n && ends[j].k == k; j++) {
+                    uint32_t o = ends[j].at;
+                    if (o / 2 == i || !same_road(s->road_of[o / 2], s->road_of[i])) continue;
+                    if (hypotf(s->lines[o].x - p->x, s->lines[o].z - p->z) > 0.05f) continue;
+                    next = o;
+                    break;
+                }
+            }
+        if (next == UINT32_MAX) return d;                  /* its end */
+        i = next / 2; e = 1 - (int)(next % 2);
+        const Vec3 *a = &s->lines[2 * i], *b = &s->lines[2 * i + 1];
+        d += hypotf(b->x - a->x, b->z - a->z);
+    }
+    return d;
 }
 
-/* Where one road crosses another (each going on past the other: not where a
- * road starts or ends on another, not where pieces of one road meet), a
- * bridge: its length along the first, over the second. On the ground only.
- * Writes at most max into out; how many. */
+/* is (x, z) on something laid out on the ground (a folder, a square, a
+ * meadow): a road there runs under it, and wants no bridge */
+static int on_ground_box(const Scene *s, float x, float z)
+{
+    for (uint32_t b = 0; b < s->nboxes; b++) {
+        const Box *q = &s->boxes[b];
+        if (q->y > 30 || q->a == 246) continue;
+        float c = cosf(q->yaw), sn = sinf(q->yaw);
+        if (q->bend != 0) {                                /* bent round a circle */
+            float R = 1 / q->bend, cx = q->x + sn * R, cz = q->z + c * R;
+            float dx = x - cx, dz = z - cz, r = hypotf(dx, dz);
+            if (fabsf(r - fabsf(R)) > q->d / 2) continue;
+            if (fabsf(q->w / R) >= 6.28f) return 1;
+            float ang = atan2f(c * dx - sn * dz, -sn * dx - c * dz);   /* round from the box's middle */
+            if (fabsf(ang) * fabsf(R) <= q->w / 2) return 1;
+            continue;
+        }
+        float dx = x - q->x, dz = z - q->z, lx = dx * c - dz * sn, lz = dx * sn + dz * c;
+        if (fabsf(lx) <= q->w / 2 && fabsf(lz) <= q->d / 2) return 1;
+    }
+    return 0;
+}
+
+/* Where one road crosses another, each running on past the other (not where
+ * one ends on the other), a bridge: its length along the first, over the
+ * second. A road is the pieces of one link in the tree (the layout says which
+ * each piece is part of); roads the layout didn't say of get none. On the
+ * ground only, not under anything laid out. Writes at most max into out; how
+ * many. */
 static uint32_t crossings(const Scene *s, Box *out, uint32_t max)
 {
-    uint32_t nseg = s->nlines / 2;
+    uint32_t nseg = s->nroad_of < s->nlines / 2 ? s->nroad_of : s->nlines / 2;
     if (nseg < 2 || !max) return 0;
-    uint64_t *keys = malloc((size_t)nseg * 2 * sizeof *keys);
-    if (!keys) return 0;
-    for (uint32_t i = 0; i < nseg * 2; i++) keys[i] = pkey(&s->lines[i]);
-    qsort(keys, (size_t)nseg * 2, sizeof *keys, by_key);
+    End *ends = malloc((size_t)nseg * 2 * sizeof *ends);
+    if (!ends) return 0;
+    for (uint32_t i = 0; i < nseg * 2; i++) ends[i] = (End){pkey(&s->lines[i]), i};
+    qsort(ends, (size_t)nseg * 2, sizeof *ends, by_end);
     /* the pieces in a grid of cells, each in every cell its box touches */
     float x0 = 1e30f, z0 = 1e30f, x1 = -1e30f, z1 = -1e30f;
     for (uint32_t i = 0; i < nseg * 2; i++) {
@@ -900,9 +950,8 @@ static uint32_t crossings(const Scene *s, Box *out, uint32_t max)
         for (uint32_t p = count[c]; p < count[c + 1] && n < max; p++)
             for (uint32_t q = p + 1; q < count[c + 1] && n < max; q++) {
                 uint32_t A = list[p], B = list[q];
+                if (same_road(s->road_of[A], s->road_of[B])) continue;
                 const Vec3 *a = &s->lines[2 * A], *b = &s->lines[2 * A + 1], *c2 = &s->lines[2 * B], *d = &s->lines[2 * B + 1];
-                uint64_t ka = pkey(a), kb = pkey(b), kc = pkey(c2), kd = pkey(d);
-                if (ka == kc || ka == kd || kb == kc || kb == kd) continue;   /* one road's pieces, end to end */
                 float rx = b->x - a->x, rz = b->z - a->z, sx = d->x - c2->x, sz = d->z - c2->z;
                 float den = rx * sz - rz * sx;
                 if (fabsf(den) < 1e-6f) continue;
@@ -911,23 +960,20 @@ static uint32_t crossings(const Scene *s, Box *out, uint32_t max)
                 if (t < 0 || t > 1 || u < 0 || u > 1) continue;
                 float px = a->x + rx * t, pz = a->z + rz * t;
                 if ((int)((px - x0) / cell) + (int)((pz - z0) / cell) * gw != c) continue;   /* found in its own cell only */
-                /* where a road starts or ends: no bridge (a junction) */
-                const Vec3 *e[4] = {a, b, c2, d};
-                uint64_t ke[4] = {ka, kb, kc, kd};
-                int junction = 0;
-                for (int k = 0; k < 4 && !junction; k++)
-                    if (hypotf(e[k]->x - px, e[k]->z - pz) < road_w * 0.75f && ends_at(keys, nseg * 2, ke[k]) == 1) junction = 1;
-                if (junction) continue;
+                /* both run on past it, both ways: a crossing, not one ending on the other */
+                float la = sqrtf(rx * rx + rz * rz), lb = sqrtf(sx * sx + sz * sz), want = road_w * 1.2f;
+                if (t * la + goes_on(s, ends, nseg * 2, A, 0, want) < want || (1 - t) * la + goes_on(s, ends, nseg * 2, A, 1, want) < want ||
+                    u * lb + goes_on(s, ends, nseg * 2, B, 0, want) < want || (1 - u) * lb + goes_on(s, ends, nseg * 2, B, 1, want) < want) continue;
+                if (on_ground_box(s, px, pz)) continue;
                 int dup = 0;
                 for (uint32_t k = 0; k < n && !dup; k++) dup = hypotf(out[k].x - px, out[k].z - pz) < road_w * 2.5f;
                 if (dup) continue;
-                float la = sqrtf(rx * rx + rz * rz), lb = sqrtf(sx * sx + sz * sz);
                 float sn = fabsf(den) / (la * lb);                          /* how square they cross */
-                float y = a->y < 0.5f ? 0 : a->y - 0.12f;
                 float len = road_w * fmaxf(3.2f, 2.0f / fmaxf(sn, 0.45f));
+                float y = a->y < 0.5f ? 0 : a->y - 0.12f;
                 out[n++] = (Box){px, y, pz, road_w * 1.35f, road_w, len, 200, 200, 200, 246, SCENERY_ID, atan2f(rx, rz), 0};
             }
-    free(count); free(list); free(keys);
+    free(count); free(list); free(ends);
     return n;
 }
 
