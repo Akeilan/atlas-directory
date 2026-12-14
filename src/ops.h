@@ -21,6 +21,7 @@ int ops_make_links(const uint32_t *ids, int n, uint32_t dir);   /* symlinks to t
 uint32_t ops_new_file(uint32_t parent, const char *tmpl, const char *base);   /* tmpl NULL: empty; NONE if not */
 void     ops_copy(const uint32_t *ids, int n, uint32_t to);   /* runs in the background */
 void     ops_paths(char *const *src, int n, uint32_t to, int move);   /* from other programs */
+void     ops_to_path(char *const *src, int n, const char *dst, int move);   /* into a folder not on the map */
 int      ops_restore(const uint32_t *ids, int n);     /* out of the Trash, back where they were */
 void     ops_purge(const uint32_t *ids, int n);       /* delete for good, in the background */
 void     ops_purge_paths(char *const *src, int n);

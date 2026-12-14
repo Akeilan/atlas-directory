@@ -131,7 +131,7 @@ static const char *RAY_FS =
     "  float fade = pow(1.0 - uv.y, 1.6) * edgefade;\n"
     "  float pulse = 0.7 + 0.3*sin(t*3.2);\n"
     "  float a = fade * (0.22 + 1.1*ray) * pulse;\n"
-    "  o = vec4(vec3(0.35,1.0,0.8)*a, 1.0); }\n";
+    "  o = vec4(vec3(0.35,1.0,0.8)*a, a); }\n";
 
 static const char *PICK_VS =
     "#version 330 core\n"
@@ -216,7 +216,8 @@ static const char *GLOW_FS =
     "#version 330 core\n"
     "in float a; uniform vec3 col; uniform float alpha; out vec4 o;\n"
     "void main() { float f = 1.0 - abs(a); float v = f * f * 0.55 + smoothstep(0.55, 0.95, f) * 0.9;\n"
-    "  o = vec4(mix(col, vec3(1.0), smoothstep(0.8, 1.0, f) * 0.5) * v * alpha, 1.0); }\n";
+    "  vec3 c = mix(col, vec3(1.0), smoothstep(0.8, 1.0, f) * 0.5) * v * alpha;\n"
+    "  o = vec4(c, max(c.r, max(c.g, c.b))); }\n";
 static GLuint glow_prog, glow_vao, glow_vbo;
 static GLint gu_col, gu_alpha;
 
@@ -377,14 +378,20 @@ void render_upload(const Scene *s)
     ndbeams = s->ndbeams;
 }
 
+static int desktop;                          /* on the wallpaper: no ground, nothing far away */
+void render_desktop(int on) { desktop = on; }
+
 void render_scene(Mat4 vp, const float eye[3], float dist, uint32_t hover, uint32_t focus, int w, int h)
 {
     float fs = dist * 1.6f + 30, fr = dist * 5.0f + 150;
+    if (desktop) { fs = 1e9f; fr = 1; }
     glViewport(0, 0, w, h);
-    glClearColor(0.043f, 0.031f, 0.125f, 1);
+    if (desktop) glClearColor(0, 0, 0, 0);          /* see-through: the wallpaper shows */
+    else glClearColor(0.043f, 0.031f, 0.125f, 1);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     glEnable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
+    if (desktop) goto boxes;
 
     glUseProgram(grid_prog);
     glUniformMatrix4fv(gu_vp, 1, GL_FALSE, vp.m);
@@ -410,6 +417,7 @@ void render_scene(Mat4 vp, const float eye[3], float dist, uint32_t hover, uint3
         glDrawArrays(GL_LINES, (GLint)(nlines + nbeams), (GLsizei)ndbeams);
     }
 
+boxes:
     glUseProgram(box_prog);
     glUniformMatrix4fv(bu_vp, 1, GL_FALSE, vp.m);
     glUniform3fv(bu_eye, 1, eye);

@@ -209,6 +209,13 @@ void ops_paths(char *const *src, int n, uint32_t to, int move)
     xfer_start(move ? X_MOVE : X_COPY, src, n, d, 1, NULL, 0, NULL, NULL, 0);
 }
 
+void ops_to_path(char *const *src, int n, const char *dst, int move)   /* into a folder that isn't on the map */
+{
+    if (n <= 0 || !dst) return;
+    char *d[1] = {(char *)dst};
+    xfer_start(move ? X_MOVE : X_COPY, src, n, d, 1, NULL, 0, NULL, NULL, 0);
+}
+
 int ops_copying(void) { return xfer_busy(); }
 
 /* ---- Trash ------------------------------------------------------------------- */

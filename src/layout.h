@@ -22,6 +22,7 @@ typedef struct { float x, z, w, d, h; } Spot;     /* where a search result stand
 
 #define SEARCH_BASE 0xfffffffeu                    /* id of the search neighbourhood's base */
 #define HUB_ID      0xfffffffdu                    /* the computer at the hub: just to look at */
+#define DESK_IDS    0xfe000000u                    /* the desktop's own icons (Computer, Home, Trash...): DESK_IDS + k */
 
 /* The drives: each one an island, its partitions bases on it. What's drawn for
  * them (that isn't a folder) has ids of its own: */

@@ -14,4 +14,6 @@ int  actions_match(char *const *paths, const int *isdir, int n, const char *pare
 void actions_label(int k, char *const *paths, int n, const char *parent, char *out, size_t len);
 int  actions_run(int k, char *const *paths, int n, const char *parent, char *msg, size_t len);   /* 0: started */
 
+void actions_desktop(int on);            /* this is the desktop: its own actions show too */
+
 #endif

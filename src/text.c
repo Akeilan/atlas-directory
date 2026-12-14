@@ -187,7 +187,7 @@ void text_flush(int w, int h)
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(nverts * sizeof *verts), verts, GL_STREAM_DRAW);
     glDisable(GL_DEPTH_TEST);
     glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);   /* see-through windows add up right too */
     glDrawArrays(GL_TRIANGLES, 0, (GLsizei)nverts);
     nverts = 0;
 }

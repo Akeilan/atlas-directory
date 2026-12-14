@@ -247,7 +247,38 @@ Pasting a copy next to its original names it "name (copy)".
 **As your file manager:** `make install` also registers Atlas for folders.
 To make it what opens folders: `xdg-mime default atlas.desktop inode/directory`;
 to go back to Nemo: `xdg-mime default nemo.desktop inode/directory`. Nemo still
-draws the desktop icons, and while it does, Firefox's "Show in folder" goes to Nemo.
+draws the desktop icons, and while it does, Firefox's "Show in folder" goes to Nemo
+(unless `make install-show-in-folder` is in).
+
+**The desktop:** `atlas --desktop` draws the desktop's icons in place of Nemo's:
+the files in your Desktop folder as blocks and platforms, seen from above at the
+map's own angle, on a see-through window under everything else, across every
+monitor. `make install-desktop` starts it as you log in and switches Nemo's
+desktop off (org.nemo.desktop show-desktop-icons, which is what Cinnamon uses to
+decide whether to start it); `make uninstall-desktop` puts Nemo's back. It reads
+Nemo's own desktop settings, and Cinnamon's Desktop settings change it live:
+the Computer, Home, Trash, Network and drive icons, which monitors get icons,
+the grid, how many lines a name may take. Where you put each icon is kept
+(spots Nemo had are taken over the first time).
+
+- Click, Ctrl/Shift+click, drag a box round them; arrows and typing a name pick too.
+- Double-click or Enter opens: folders in an Atlas window, files in their program,
+  archives opened in Atlas. Launchers start (one that isn't marked safe asks
+  first, as Nemo does); programs and scripts ask whether to run them or show them.
+- Drag icons to new spots (they snap to the grid unless that's off), onto a folder
+  to move them in (Ctrl copies, Ctrl+Shift links), onto the Trash, Home or a drive,
+  onto a launcher to open them with it, or out onto another program. Things
+  dragged in from other programs stand where they're dropped.
+- Right-click an icon for Atlas's own menu (Open with, Cut/Copy, Rename, Trash,
+  Compress, Make link, Who may use it, Actions, Properties); right-click the
+  desktop for New folder, New file, Paste, Open a terminal, Arrange the icons
+  (by name, size, type or date, or where you put them), Change the background,
+  Desktop settings and Actions.
+- Ctrl+C/X/V, Ctrl+Z, F2, Delete, Shift+Delete, Ctrl+A, Ctrl+Shift+N, Ctrl+H,
+  F5, and Ctrl+wheel or Ctrl+= / Ctrl+- / Ctrl+0 for the icon size.
+- `atlas --computer`, `--trash`, `--network`, `--connect` and `--open FILE` are
+  what the desktop's own icons open; they work from anywhere.
+  `atlas --desktop-quit` stops the desktop.
 
 Colours: pink pictures, amber video, green audio, cyan documents, mint code,
 lilac archives, orange programs, white everything else.
