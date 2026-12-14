@@ -47,9 +47,10 @@ static int occupy_strip(float x, float y, float dx, float dy, float len, float h
     return 1;
 }
 
-/* a file's name as a tag: turned 45 degrees to the right, its right-hand end
- * on a short stem from the top of the file, the rest sticking up and away to
- * the left, so its neighbours' tags stand beside it */
+/* a name as a tag: turned 45 degrees to the right, its right-hand end on a
+ * short stem from the file's top (or the folder's front edge), the rest
+ * sticking up and away to the left, so its neighbours' tags stand beside it.
+ * Past 60% of maxd it fades. */
 #define TAG_TURN 0.78539816f
 static void tag(Mat4 vp, uint32_t id, float wx, float wy, float wz, int px, float maxd)
 {
@@ -60,10 +61,11 @@ static void tag(Mat4 vp, uint32_t id, float wx, float wy, float wz, int px, floa
     float w = text_width(px, buf), stem = 7, pad = 5, hh = (px + 8) / 2.0f;
     const float ux = -0.70710678f, uy = -0.70710678f;   /* from the file, up and to the left */
     if (!occupy_strip(sx + ux * stem, sy + uy * stem, ux, uy, w + 2 * pad, hh - 5)) return;   /* (the cells round up: a tag's own height, near enough) */
-    uint8_t fg[4] = {LC(LK_TEXT), 255};
+    float fade = depth < maxd * 0.6f ? 1 : 1 - (depth - maxd * 0.6f) / (maxd * 0.4f);
+    uint8_t fg[4] = {LC(LK_TEXT), (uint8_t)(255 * fade)};
     if (tree.n[id].kind != K_DIR) memcpy(fg, LB(LK_FILE_TEXT), 3);
     if (is_sel(id)) memcpy(fg, LB(LK_CHOSEN_TEXT), 3);
-    uint8_t bg[4] = {LABEL_BG[0], LABEL_BG[1], LABEL_BG[2], LABEL_BG[3] > 200 ? LABEL_BG[3] : 200};
+    uint8_t bg[4] = {LABEL_BG[0], LABEL_BG[1], LABEL_BG[2], (uint8_t)((LABEL_BG[3] > 200 ? LABEL_BG[3] : 200) * fade)};
     text_turn(sx, sy, TAG_TURN);
     float x0 = sx - stem - w - 2 * pad;                                 /* (laid out square, then turned round the file) */
     text_rect(sx - stem, sy - 0.75f, stem, 1.5f, fg);                   /* the stem */
@@ -71,6 +73,49 @@ static void tag(Mat4 vp, uint32_t id, float wx, float wy, float wz, int px, floa
     text_rect(sx - stem - 2, sy - hh, 2, 2 * hh, fg);                   /* its edge on the stem's side */
     text_draw(x0 + pad - 1, sy + px * 0.36f, px, buf, fg);
     text_turn(0, 0, 0);
+}
+
+/* a folder's name lying along the last stretch of road into it, reading the
+ * way the road runs (kept the right way up), up against the folder's edge:
+ * where the layout gives its roads
+ * (its way). 0: it doesn't, or the name won't go there */
+static int road_label(Mat4 vp, uint32_t id, int px, float maxd)
+{
+    const Node *n = &tree.n[id];
+    uint32_t from = n->parent != NONE && tree.n[n->parent].kind == K_DIR ? n->parent : NONE;
+    float P[64 * 3];
+    int np = layout_way(&tree, &scene, isl, nisl, from, id, P, 64);
+    if (np < 2) return 0;
+    float *a = &P[(np - 2) * 3], *b = &P[(np - 1) * 3];   /* the last stretch: to the folder's middle */
+    float dx = b[0] - a[0], dz = b[2] - a[2], l = sqrtf(dx * dx + dz * dz);
+    if (l < 1e-3f) return 0;
+    float in = n->d / 2 < l * 0.9f ? n->d / 2 : l * 0.9f;  /* stop at its edge */
+    float ex = b[0] - dx / l * in, ez = b[2] - dz / l * in, y = deck_y(n) - n->h + 0.15f;
+    float s0x, s0y, s1x, s1y, d0, d1;
+    if (!project(vp, a[0], y, a[2], view_w(), win_h, &s0x, &s0y, &d0) ||
+        !project(vp, ex, y, ez, view_w(), win_h, &s1x, &s1y, &d1)) return 0;
+    float depth = (d0 + d1) / 2;
+    if (depth > maxd) return 1;                           /* too far to name: no name at all, as before */
+    float ux = s1x - s0x, uy = s1y - s0y, ul = sqrtf(ux * ux + uy * uy);
+    if (ul < 1) return 0;                                 /* end on: the road's no use */
+    ux /= ul; uy /= ul;
+    float ox = ux, oy = uy;                               /* towards the folder */
+    if (ux < 0 || (ux == 0 && uy > 0)) { ux = -ux; uy = -uy; }   /* the right way up */
+    char buf[96];
+    snprintf(buf, sizeof buf, "%s", short_name(id));
+    float w = text_width(px, buf), pad = 4, hh = (px + 8) / 2.0f;
+    float back = w / 2 + pad + 3;                         /* up against the folder's edge */
+    float cx = s1x - ox * back, cy = s1y - oy * back;
+    if (!occupy_strip(cx - ux * (w / 2 + pad), cy - uy * (w / 2 + pad), ux, uy, w + 2 * pad, hh - 5)) return 1;
+    float fade = depth < maxd * 0.6f ? 1 : 1 - (depth - maxd * 0.6f) / (maxd * 0.4f);
+    uint8_t fg[4] = {LC(LK_TEXT), (uint8_t)(255 * fade)};
+    if (is_sel(id)) memcpy(fg, LB(LK_CHOSEN_TEXT), 3);
+    uint8_t bg[4] = {LABEL_BG[0], LABEL_BG[1], LABEL_BG[2], (uint8_t)(LABEL_BG[3] * fade)};
+    text_turn(cx, cy, atan2f(uy, ux));
+    text_rect(cx - w / 2 - pad, cy - hh, w + 2 * pad, 2 * hh, bg);
+    text_draw(cx - w / 2, cy + px * 0.36f, px, buf, fg);
+    text_turn(0, 0, 0);
+    return 1;
 }
 
 static void label(Mat4 vp, uint32_t id, float wx, float wy, float wz, int px, float maxd)
@@ -219,7 +264,8 @@ void draw_labels(Mat4 vp)
         Node *d = &tree.n[cand[k].id];
         float fx, fz;
         node_front(&scene, d, &fx, &fz);
-        label(vp, cand[k].id, fx, deck_y(d), fz, cand[k].depth < 70 ? 14 : 12, 320);
+        if (!road_label(vp, cand[k].id, cand[k].depth < 70 ? 14 : 12, 320))   /* along the road in, where the layout says where that is */
+            label(vp, cand[k].id, fx, deck_y(d), fz, cand[k].depth < 70 ? 14 : 12, 320);
         shown++;
         if (cand[k].depth < FILE_NAMES_IN)   /* close enough: its files' names too */
             for (uint32_t c = d->first; c != NONE; c = tree.n[c].next) {
