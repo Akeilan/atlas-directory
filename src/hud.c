@@ -177,6 +177,30 @@ static void drive_labels(Mat4 vp, int far)
 
 #define FILE_NAMES_IN 32                  /* a folder this near: its files' names show */
 
+/* the Landfill: its sign on its front edge, and close up, what's on it */
+static void landfill_labels(Mat4 vp)
+{
+    float x, z, side, sx, sy, depth;
+    if (!landfill_where(&x, &z, &side) || !project(vp, x, 0, z + side / 2, view_w(), win_h, &sx, &sy, &depth) || depth > 900) return;
+    const char *h = "Landfill";
+    float w = text_width(15, h);
+    if (occupy(sx - w / 2 - 7, sy + 3, sx + w / 2 + 7, sy + 27)) {
+        text_rect(sx - w / 2 - 7, sy + 3, w + 14, 24, LABEL_BG);
+        text_draw(sx - w / 2, sy + 21, 15, h, PINK);
+    }
+    float cx, cy, cd;
+    if (!project(vp, x, 0, z, view_w(), win_h, &cx, &cy, &cd) || cd - side / 2 > FILE_NAMES_IN) return;
+    for (int p = 0; p < trashes.nparts; p++) {
+        uint32_t r = trashes.root[p];
+        if (r >= tree.count) continue;
+        for (uint32_t c = tree.n[r].first; c != NONE; c = tree.n[c].next) {
+            const Node *f = &tree.n[c];
+            if (!show_hidden && f->hidden) continue;
+            tag(vp, c, f->x, deck_y(&tree.n[r]) + f->h, f->z, 13, FILE_NAMES_IN * 2.5f + side);
+        }
+    }
+}
+
 void draw_labels(Mat4 vp)
 {
     int need_w = win_w / OCC_CELL + 1, need_h = win_h / OCC_CELL + 1;
@@ -275,6 +299,7 @@ void draw_labels(Mat4 vp)
                 tag(vp, c, f->x, deck_y(f) + f->h, f->z, 13, FILE_NAMES_IN * 2.5f);   /* from the top of it; that far: always shows while its folder's near */
             }
     }
+    landfill_labels(vp);
     drive_labels(vp, 0);
 }
 
@@ -508,7 +533,7 @@ void button_press(int act)
     case B_NO:      do_confirm(0); break;
     case B_TERM:    confirm = Q_NONE; run_program(confirm_path, 1); break;
     case B_SHOW:    confirm = Q_NONE; show_as_text(confirm_path); break;
-    case B_TRASH:   trash_on = !trash_on; if (trash_on) { panel_on = 1; inspect(NONE); panel_scroll = 0; } need_pick = 1; break;
+    case B_TRASH:   trash_on = !trash_on; if (trash_on) { panel_on = 1; inspect(NONE); panel_scroll = 0; landfill_fly(); } need_pick = 1; break;
     case B_EMPTY:   ask_empty(); break;
     case B_RECENT:  if (recent_on) clear_search(); else show_recent(); need_pick = 1; break;
     case B_NET:     net_show(!net_shown()); say(net_shown() ? "The network's places: on the map" : "The network's places: off the map"); need_pick = 1; break;
