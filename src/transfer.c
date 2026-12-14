@@ -184,6 +184,8 @@ static int poly_piece(const float *P, int n, float s0, float s1, float *seg)
 }
 
 #define STREET_MAX 3.0f                        /* the longest a block spends on the streets, seconds */
+#define WALK_PACE  0.9f                        /* carriers: heights a second, about a person's walk */
+#define WALK_MAX   12.0f                       /* the longest a carrier takes over the way, seconds */
 
 static void wire_cube(const float P[3], float half, float ang, float tilt, float *edges, int *ne)
 {
@@ -281,17 +283,31 @@ void draw_transfer(Mat4 vp, int w, int h)
     if (!arc_paused) clock += dt;
     arc_live = 1;
 
-    float head = (float)(clock / ARC_TRAVEL), tail = arc_phase == 2 ? (float)((clock - t_end) / ARC_TRAVEL) : 0;
+    /* how long the way takes: the blocks fly it in ARC_TRAVEL; carriers walk it,
+     * at a pace for their size, but not for longer than WALK_MAX */
+    float sz = (D * 0.03f + 0.7f) / 2;      /* half what it was: the user's choice */
+    if (sz > 2) sz = 2;                     /* on the roads, not up in the sky */
+    float wsize = 1.5f + sz * 0.8f;           /* a carrier: a figure, so taller than the blocks were */
+    if (wsize > 2.6f) wsize = 2.6f;
+    float travel = ARC_TRAVEL, street_max = STREET_MAX;
+    if (walker) {
+        travel = LM / (wsize * WALK_PACE);
+        if (travel < ARC_TRAVEL) travel = ARC_TRAVEL;
+        if (travel > WALK_MAX) travel = WALK_MAX;
+        street_max = WALK_MAX / 2;
+    }
+    float gap = travel / 6;                   /* one sets off this often: six on the way at once */
+    float head = (float)(clock / travel), tail = arc_phase == 2 ? (float)((clock - t_end) / travel) : 0;
     if (head > 1) head = 1;
 
     /* the street on from the landing to the folder being filled now */
-    float vs = LM / ARC_TRAVEL > 6 ? LM / ARC_TRAVEL : 6;   /* street speed: about the road's */
+    float vs = walker || LM / travel > 6 ? LM / travel : 6;   /* street speed: about the road's */
     static float route[3 * 200], way[3 * 200];
     uint32_t gnow = at_path[0] ? shown_folder(at_path) : NONE;
     int nnow = street_path(bnode, gnow, route, 200);
-    float Lnow = nnow > 1 ? poly_len(route, nnow) : 0, vnow = Lnow / vs > STREET_MAX ? Lnow / STREET_MAX : vs;
+    float Lnow = nnow > 1 ? poly_len(route, nnow) : 0, vnow = Lnow / vs > street_max ? Lnow / street_max : vs;
     if (gnow != lit_g) { lit_g = gnow; lit = 0; }      /* a new street: drawn afresh */
-    float last_s = tail >= 1 ? (tail - 1) * ARC_TRAVEL * vnow : 0;   /* the last block, on it */
+    float last_s = tail >= 1 ? (tail - 1) * travel * vnow : 0;   /* the last block, on it */
 
     if (tail >= 1 && last_s >= Lnow) {         /* the last block has landed */
         arc_phase = 0; arc_live = 0; ops_hush = 0;
@@ -320,26 +336,22 @@ void draw_transfer(Mat4 vp, int w, int h)
         render_glow(vp, w, h, seg, n, PINKF, 1.0f, 2.5f);
     }
 
-    /* the blocks: one sets off every ARC_GAP while it's under way, and one more at the end */
-    float sz = (D * 0.03f + 0.7f) / 2;      /* half what it was: the user's choice */
-    if (sz > 2) sz = 2;                     /* on the roads, not up in the sky */
+    /* the blocks: one sets off every gap while it's under way, and one more at the end */
     static float edges[16 * 12 * 6];
     int ne = 0;
     static Box walkers[64];
     int nw = 0;
-    float wsize = 1.5f + sz * 0.8f;           /* a carrier: a figure, so taller than the blocks were */
-    if (wsize > 2.6f) wsize = 2.6f;
     double stop_at = arc_phase == 2 ? t_end : clock;
-    int k0 = (int)((clock - ARC_TRAVEL - STREET_MAX - 0.5) / ARC_GAP);   /* those long since in: skipped */
+    int k0 = (int)((clock - travel - street_max - 0.5) / gap);   /* those long since in: skipped */
     for (int k = k0 > 0 ? k0 : 0; ; k++) {
-        double s0 = k * ARC_GAP;
+        double s0 = k * gap;
         int last = 0;
         if (s0 > stop_at) {
             if (arc_phase != 2) break;
             s0 = t_end; last = 1;
         }
         double age = clock - s0;
-        float u = (float)(age / ARC_TRAVEL);
+        float u = (float)(age / travel);
         if (u < 0 || ne >= 15 * 12) { if (last) break; continue; }
         uint32_t g = gnow;                     /* where it goes on to: fixed when it sets off */
         if (!last) {
@@ -357,8 +369,8 @@ void draw_transfer(Mat4 vp, int w, int h)
                 wire_cube(P, sz / 2 * life, u * 3.3f + k * 1.1f, -0.6f, edges, &ne);
             }
         } else if (np > 1) {                   /* on along the streets */
-            float L = poly_len(R, np), v = L / vs > STREET_MAX ? L / STREET_MAX : vs;
-            float s = (float)(age - ARC_TRAVEL) * v;
+            float L = poly_len(R, np), v = L / vs > street_max ? L / street_max : vs;
+            float s = (float)(age - travel) * v;
             if (g == gnow && (s < L ? s : L) > lit) lit = s < L ? s : L;
             if (s < L) {
                 float fin = sz * 1.5f, life = L - s < fin ? (L - s) / fin : 1;
