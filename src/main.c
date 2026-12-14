@@ -232,10 +232,15 @@ static void eye_of(const Cam *c, float e[3])
     e[2] = c->tz + c->dist * cosf(c->yaw) * cosf(c->pitch);
 }
 
+/* how near and far the view sees: further, the further out it is (a whole
+ * map with every folder open can be miles across) */
+static float near_of(float dist) { return fmaxf(0.3f, dist / 4000); }
+static float far_of(float dist) { return fmaxf(4000, dist * 3); }
+
 static Mat4 view_proj(float eye[3])
 {
     eye_of(&cam, eye);
-    Mat4 p = mat_perspective(0.9f, (float)view_w() / (float)win_h, 0.3f, 4000);
+    Mat4 p = mat_perspective(0.9f, (float)view_w() / (float)win_h, near_of(cam.dist), far_of(cam.dist));
     Mat4 v = mat_lookat(eye[0], eye[1], eye[2], cam.tx, cam.ty + 0.6f, cam.tz);
     return mat_mul(p, v);
 }
@@ -393,7 +398,7 @@ static void fit_all(void)
             c.dist = dist;
             float e[3];
             eye_of(&c, e);
-            Mat4 vp = mat_mul(mat_perspective(0.9f, aspect, 0.3f, 4000), mat_lookat(e[0], e[1], e[2], c.tx, c.ty + 0.6f, c.tz));
+            Mat4 vp = mat_mul(mat_perspective(0.9f, aspect, near_of(c.dist), far_of(c.dist)), mat_lookat(e[0], e[1], e[2], c.tx, c.ty + 0.6f, c.tz));
             int in = 1;
             for (int q = 0; q < 8 && in; q++) {
                 float sx, sy, d;
@@ -860,7 +865,8 @@ int main(int argc, char **argv)
                 } else {
                     cam.dist *= powf(0.87f, (float)ev.wheel.y);
                     if (cam.dist < 2) cam.dist = 2;
-                    if (cam.dist > 6000) cam.dist = 6000;
+                    float most = fmaxf(6000, 1.5f * fmaxf(scene.maxx - scene.minx, scene.maxz - scene.minz));   /* out to see it all, however big */
+                    if (cam.dist > most) cam.dist = most;
                     anim_t = 1;
                 }
                 need_pick = 1; dirty = 1;
