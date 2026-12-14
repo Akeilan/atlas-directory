@@ -1,11 +1,11 @@
 # Atlas: make && ./atlas [FOLDER]
-PKGS    = sdl2 epoxy freetype2 fontconfig gdk-pixbuf-2.0 gio-2.0 gio-unix-2.0 cairo x11 libudev xfixes json-glib-1.0
+PKGS    = sdl2 epoxy freetype2 fontconfig gdk-pixbuf-2.0 gio-2.0 gio-unix-2.0 cairo x11 libudev xfixes xrender json-glib-1.0
 CFLAGS ?= -O2 -g
 CFLAGS += -std=c11 -Wall -Wextra -Wno-unused-parameter -Wno-format-truncation $(shell pkg-config --cflags $(PKGS))
 LDLIBS  = $(shell pkg-config --libs $(PKGS)) -lm -lpthread
 SRC     = $(wildcard src/*.c)
 
-atlas: $(SRC) $(wildcard src/*.h)
+atlas: $(SRC) $(wildcard src/*.h) $(wildcard src/*.inc)
 	$(CC) $(CFLAGS) -o $@ $(SRC) $(LDLIBS)
 
 clean:
@@ -71,3 +71,27 @@ uninstall-show-in-folder:
 	rm -f $(HOME)/.config/systemd/user/atlas-show.service $(HOME)/.local/libexec/atlas-show
 	systemctl --user daemon-reload
 .PHONY: uninstall-show-in-folder
+
+# Atlas draws the desktop's icons, in place of nemo-desktop. Undo with: make uninstall-desktop
+# Nemo's own desktop is switched off the way Cinnamon expects (org.nemo.desktop
+# show-desktop-icons), so the session no longer starts it. The Commodore Solar live
+# wallpaper, if it's there, is updated so it doesn't start nemo-desktop again.
+AUTOSTART = $(HOME)/.config/autostart/atlas-desktop.desktop
+SOLAR    ?= $(HOME)/src/commodore-solar
+WALLPAPER = $(HOME)/.local/share/retro-theme/live-wallpaper.py
+install-desktop: install
+	mkdir -p $(dir $(AUTOSTART))
+	printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Atlas desktop' \
+		'Comment=The desktop icons, drawn by Atlas' \
+		'Exec=$(HOME)/.local/bin/atlas --desktop' 'NoDisplay=true' \
+		'X-GNOME-Autostart-enabled=true' 'X-GNOME-AutoRestart=true' > $(AUTOSTART)
+	if [ -f $(WALLPAPER) ] && [ -f $(SOLAR)/retro-theme/live-wallpaper.py ]; then \
+		install -m755 $(SOLAR)/retro-theme/live-wallpaper.py $(WALLPAPER); fi
+	gsettings set org.nemo.desktop show-desktop-icons false   # nemo-desktop leaves
+	setsid $(HOME)/.local/bin/atlas --desktop >/dev/null 2>&1 </dev/null &
+uninstall-desktop:
+	rm -f $(AUTOSTART)
+	-$(HOME)/.local/bin/atlas --desktop-quit
+	gsettings set org.nemo.desktop show-desktop-icons true
+	pgrep -x nemo-desktop >/dev/null || (setsid nemo-desktop >/dev/null 2>&1 </dev/null &)
+.PHONY: install-desktop uninstall-desktop

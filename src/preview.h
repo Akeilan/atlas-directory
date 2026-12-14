@@ -16,4 +16,7 @@ void preview_assign(const Scene *s);                         /* after the boxes 
 int  preview_take(const Scene *s);                           /* finished ones; 1 if something changed */
 int  preview_pane(uint32_t i, int maxw, int maxh, int *w, int *h);   /* for the card: PV_... */
 
+extern int (*preview_desk_mark)(uint32_t id);              /* the desktop: which mark its own icons wear */
+extern const char *(*preview_alias)(uint32_t id);           /* a picture to show for it instead (a launcher's icon) */
+
 #endif

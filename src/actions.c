@@ -3,7 +3,7 @@
  * Which ones show depends on the selection (Selection, Extensions, Mimetypes,
  * Files, Locations, UriScheme) and on the machine (Dependencies, Conditions).
  * "exec" and "dbus" conditions are checked by a thread, now and then, so a slow
- * check never holds up the menu. "desktop" ones are for Nemo's desktop: left out. */
+ * check never holds up the menu. "desktop" ones show only on the desktop (atlas --desktop). */
 #define _GNU_SOURCE
 #include "actions.h"
 #include <gio/gio.h>
@@ -20,12 +20,14 @@ enum { SEL_S, SEL_M, SEL_ANY, SEL_NONE, SEL_NOTNONE, SEL_NUM };
 typedef struct {
     char *file, *dir;                 /* the .nemo_action's name, and the folder it's in */
     char *name, *comment, *exec, *quote, *sep, *scheme;
-    int sel, selnum, terminal;
+    int sel, selnum, terminal, desktop;     /* desktop: only on the desktop */
     char **ext, **mime, **cond, **files, **locs;
 } Action;
 
 static Action *acts;
 static int nacts;
+static int on_desktop;                   /* this is the desktop (atlas --desktop) */
+void actions_desktop(int on) { on_desktop = on; }
 static unsigned long win_xid;
 
 /* ---- conditions checked in the background: "exec <prog>", "dbus <name>" ---- */
@@ -157,7 +159,7 @@ static void load_dir(const char *dir, char **off)
         char **cond = g_key_file_get_string_list(kf, G, "Conditions", NULL, NULL);
         int desktop = 0;
         for (int k = 0; cond && cond[k]; k++) if (!strcmp(g_strstrip(cond[k]), "desktop")) desktop = 1;
-        if (!active || !name || !exec || !sel || (!ext && !mime) || desktop || !deps_ok(&a, deps)) {
+        if (!active || !name || !exec || !sel || (!ext && !mime) || !deps_ok(&a, deps)) {
             g_free(name); g_free(exec); g_free(sel); g_strfreev(deps); g_strfreev(ext); g_strfreev(mime); g_strfreev(cond);
             g_free(a.file); g_free(a.dir);
             goto next;
@@ -171,6 +173,7 @@ static void load_dir(const char *dir, char **off)
         a.files = g_key_file_get_string_list(kf, G, "Files", NULL, NULL);
         a.locs = g_key_file_get_string_list(kf, G, "Locations", NULL, NULL);
         a.terminal = g_key_file_get_boolean(kf, G, "Terminal", NULL);
+        a.desktop = desktop;
         g_strstrip(sel);
         if (!g_ascii_strcasecmp(sel, "s")) a.sel = SEL_S;
         else if (!g_ascii_strcasecmp(sel, "m")) a.sel = SEL_M;
@@ -334,6 +337,7 @@ int actions_match(char *const *paths, const int *isdir, int n, const char *paren
     int got = 0;
     for (int k = 0; k < nacts && got < max; k++) {
         const Action *a = &acts[k];
+        if (a->desktop && !on_desktop) continue;   /* the desktop's own: only there */
         int s = a->sel;
         if ((s == SEL_S && n != 1) || (s == SEL_M && n < 2) || (s == SEL_NONE && n) || (s == SEL_NOTNONE && !n) ||
             (s == SEL_NUM && n != a->selnum)) continue;
@@ -343,7 +347,7 @@ int actions_match(char *const *paths, const int *isdir, int n, const char *paren
         if (a->scheme) { char *sc = scheme_of(parent); fits = !g_ascii_strcasecmp(sc, a->scheme); g_free(sc); if (!fits) continue; }
         for (int c = 0; a->cond && a->cond[c] && fits; c++) {
             const char *cd = a->cond[c];
-            if (!cd[0]) continue;
+            if (!cd[0] || !strcmp(cd, "desktop")) continue;
             if (!strcmp(cd, "removable")) fits = removable(n ? paths[0] : parent);
             else if (!strncmp(cd, "gsettings ", 10)) fits = gsettings_ok(cd);
             else if (!strncmp(cd, "exec ", 5) || !strncmp(cd, "dbus ", 5)) fits = checked(cd);

@@ -12,6 +12,7 @@
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #define MIN_PX 18.0f                     /* smaller on screen than this: not worth it */
 
@@ -25,6 +26,8 @@ typedef struct {
 typedef struct { uint32_t id; float px; } Want;
 
 static Tree *T;
+int (*preview_desk_mark)(uint32_t id);
+const char *(*preview_alias)(uint32_t id);
 static GHashTable *entries;              /* node -> Entry */
 static uint32_t owner[PREVIEWS];           /* layer -> node */
 static uint32_t round_no = 0;
@@ -62,6 +65,10 @@ void preview_assign(const Scene *s)
             layers[k] = (int16_t)(PREVIEWS + symbol_mark((int)DRV_WHAT(b->id) - DW_EJECT));
             continue;
         }
+        if (b->id >= DESK_IDS && b->id < DRV_IDS) {         /* the desktop's own icons */
+            if (preview_desk_mark) layers[k] = (int16_t)(PREVIEWS + symbol_mark(preview_desk_mark(b->id)));
+            continue;
+        }
         if (b->a < 200 || b->id >= T->count) continue;       /* a platform */
         Entry *e = any ? find(b->id) : NULL;
         layers[k] = (int16_t)(e && e->layer >= 0 ? e->layer : PREVIEWS + symbol_for(T, b->id));
@@ -88,8 +95,12 @@ void preview_update(const Scene *s, Mat4 vp, int w, int h)
         float px = b->w / depth * (float)h * 1.035f;       /* 1 / (2 tan(fov/2)) */
         if (px < MIN_PX || sx < -px || sy < -px || sx > w + px || sy > h + px) continue;
         const Node *f = &T->n[b->id];
-        if (f->net || f->kind != K_FILE || !f->size || (f->cat != C_IMAGE && f->cat != C_VIDEO && f->cat != C_AUDIO)) continue;
-        if (!thumb_can(tree_name(T, b->id))) continue;
+        const char *alias = preview_alias ? preview_alias(b->id) : NULL;   /* a launcher: its program's icon */
+        if (alias) { if (!thumb_can(alias)) continue; }
+        else {
+            if (f->net || f->kind != K_FILE || !f->size || (f->cat != C_IMAGE && f->cat != C_VIDEO && f->cat != C_AUDIO)) continue;
+            if (!thumb_can(tree_name(T, b->id))) continue;
+        }
         if (n == cap) { cap = cap ? cap * 2 : 1024; want = realloc(want, cap * sizeof *want); }
         want[n++] = (Want){b->id, px};
     }
@@ -104,6 +115,13 @@ void preview_update(const Scene *s, Mat4 vp, int w, int h)
         Entry *e = find(i);
         if (e) e->wanted = round_no;
         if (fresh(e, i) || thumb_busy(i) || tree_path(T, i, path, sizeof path)) continue;
+        const char *alias = preview_alias ? preview_alias(i) : NULL;
+        if (alias) {                                       /* the icon's own file, as it is */
+            struct stat st;
+            if (stat(alias, &st)) continue;
+            jobs[nj++] = (ThumbJob){.id = i, .mtime = st.st_mtime, .size = (uint64_t)st.st_size, .path = strdup(alias)};
+            continue;
+        }
         jobs[nj++] = (ThumbJob){.id = i, .mtime = T->n[i].mtime, .size = T->n[i].size, .path = strdup(path)};
     }
     thumb_queue(jobs, nj);
@@ -143,6 +161,7 @@ int preview_take(const Scene *s)
             if (!d.ok || layer >= 0) {
                 if (!e) { e = g_new0(Entry, 1); g_hash_table_insert(entries, GUINT_TO_POINTER(d.id), e); }
                 e->mtime = d.mtime; e->size = d.size; e->layer = layer; e->wanted = round_no;
+                if (preview_alias && preview_alias(d.id) && d.id < T->count) { e->mtime = T->n[d.id].mtime; e->size = T->n[d.id].size; }
             }
             if (layer >= 0) { owner[layer] = d.id; render_tile(layer, d.tile); }
             changed = roofs = 1;

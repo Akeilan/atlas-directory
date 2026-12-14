@@ -16,7 +16,8 @@
 #include <strings.h>
 
 enum { S_FILE, S_TEXT, S_CODE, S_SHELL, S_DATA, S_TABLE, S_SLIDES, S_BOOK, S_FONT, S_PICTURE, S_VIDEO,
-       S_MUSIC, S_ARCHIVE, S_DISC, S_PROGRAM, S_LINK, S_EJECT, S_LOCK, S_RO, S_BIN, S_COUNT };
+       S_MUSIC, S_ARCHIVE, S_DISC, S_PROGRAM, S_LINK, S_EJECT, S_LOCK, S_RO, S_BIN,
+       S_COMPUTER, S_HOME, S_NETWORK, S_DRIVE, S_BINFULL, S_COUNT };
 
 static struct { int shape; char ext[12]; } made[SYMBOLS];
 static int nmade = 0;
@@ -182,6 +183,35 @@ static void shape(cairo_t *c, int s)
         PATH(1, 20, 34, 80, 34, 74, 92, 26, 92);
         line(c, 38, 46, 40, 80); line(c, 50, 46, 50, 80); line(c, 62, 46, 60, 80);
         break;
+    case S_BINFULL:                                  /* the Trash with things in it: the lid off, paper over the top */
+        PATH(1, 20, 40, 80, 40, 74, 94, 26, 94);
+        line(c, 38, 52, 40, 84); line(c, 50, 52, 50, 84); line(c, 62, 52, 60, 84);
+        PATH(1, 26, 40, 30, 18, 50, 24, 46, 40);
+        PATH(1, 50, 40, 58, 10, 78, 16, 70, 40);
+        line(c, 12, 30, 34, 4);
+        break;
+    case S_COMPUTER:                                 /* the desktop's Computer: a screen on a stand */
+        box(c, 6, 10, 88, 60);
+        line(c, 50, 70, 50, 84);
+        line(c, 26, 90, 74, 90);
+        break;
+    case S_HOME:                                     /* your home folder: a house */
+        PATH(0, 6, 48, 50, 10, 94, 48);
+        PATH(0, 18, 38, 18, 92, 82, 92, 82, 38);
+        PATH(0, 40, 92, 40, 64, 60, 64, 60, 92);
+        break;
+    case S_NETWORK:                                  /* other computers: three linked together */
+        box(c, 36, 6, 28, 22);
+        box(c, 4, 70, 28, 22); box(c, 68, 70, 28, 22);
+        PATH(0, 50, 28, 50, 48);
+        PATH(0, 18, 70, 18, 48, 82, 48, 82, 70);
+        break;
+    case S_DRIVE:                                    /* a drive: a box with its light */
+        box(c, 6, 28, 88, 44);
+        line(c, 6, 56, 94, 56);
+        dot(c, 80, 64, 5);
+        line(c, 16, 64, 48, 64);
+        break;
     }
 }
 
@@ -228,10 +258,13 @@ static int add(int s, const char *ext)
     return nmade++;
 }
 
-int symbol_mark(int which)                       /* 0: eject, 1: lock, 2: read-only, 3: the Trash */
+/* 0: eject, 1: lock, 2: read-only, 3: the Trash; the desktop's: 4 computer, 5 home,
+ * 6 network, 7 a drive, 8 the Trash with things in it, 9 a disc */
+int symbol_mark(int which)
 {
     if (!nmade) for (int s = 0; s < S_COUNT; s++) add(s, "");
-    return S_EJECT + (which < 0 || which > 3 ? 0 : which);
+    if (which == 9) return S_DISC;
+    return S_EJECT + (which < 0 || which > 8 ? 0 : which);
 }
 
 int symbol_for(const Tree *t, uint32_t i)

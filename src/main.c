@@ -53,6 +53,9 @@
 #include "watch.h"
 #include "network.h"
 #include "archive.h"
+#include "desk.h"
+#include <signal.h>
+#include <gio/gdesktopappinfo.h>
 #include <gio/gio.h>
 #include <glib.h>
 
@@ -83,11 +86,13 @@ static Atom xa_pos, xa_leave;
 static char **drops; static int ndrops;
 static SDL_Cursor *cur_yes, *cur_no;
 /* the box at the top: a copy going on, a name already taken, or "delete for good?" */
-enum { Q_NONE, Q_PURGE, Q_EMPTY };
+enum { Q_NONE, Q_PURGE, Q_EMPTY, Q_LAUNCH, Q_RUN };   /* LAUNCH: a launcher not marked safe; RUN: a script: run it?
+ */
+static char confirm_path[PATH_MAX];
 static int confirm = Q_NONE, ask_all = 0;
 static uint32_t *confirm_ids; static int nconfirm;
 typedef struct { float x, y, w, h; int act; } Btn;
-enum { B_STOP, B_REPLACE, B_SKIP, B_BOTH, B_ALL, B_YES, B_NO, B_TRASH, B_EMPTY, B_RECENT };
+enum { B_STOP, B_REPLACE, B_SKIP, B_BOTH, B_ALL, B_YES, B_NO, B_TRASH, B_EMPTY, B_RECENT, B_TERM, B_SHOW };
 static Btn btns[8]; static int nbtn;
 static float box_x0, box_y0, box_x1 = -1, box_y1;
 static float button_w(const char *key, const char *label);
@@ -144,7 +149,7 @@ static uint32_t panel_hover = NONE;          /* row under the pointer: a node, o
 /* right-click menu */
 enum { A_OPEN, A_GOTO, A_NEMO, A_CUT, A_COPY, A_PASTE, A_RENAME, A_TRASH, A_NEWDIR, A_PATH, A_SELALL, A_RESTORE, A_PURGE, A_EMPTY,
        A_OPENWITH, A_OWUSUAL, A_NOTHING, A_PAUSE, A_CANCEL, A_PIN, A_UNPIN, A_CONNECT,
-       A_XHERE, A_XTO, A_COMPRESS, A_ZIP, A_TXZ, A_7Z, A_NEWFILE, A_EMPTYFILE, A_GOPATH, A_TERM, A_WHO, A_LINK, A_PERM = 40, A_PERMIN = 50, A_TMPL = 60, A_APP = 100, A_ACTIONS = 4999, A_ACT = 5000 };
+       A_XHERE, A_XTO, A_COMPRESS, A_ZIP, A_TXZ, A_7Z, A_NEWFILE, A_EMPTYFILE, A_GOPATH, A_TERM, A_WHO, A_LINK, A_PERM = 40, A_PERMIN = 50, A_TMPL = 60, A_APP = 100, A_DESK0 = 4900, A_ACTIONS = 4999, A_ACT = 5000 };   /* A_DESK0..: the desktop's */
 typedef struct { int act; char label[96]; } Item;
 #define MENU_MAX 24
 static int perm_mode;                          /* the menu is the tick boxes of who may use perm_id */
@@ -195,6 +200,17 @@ static double changed_at = 0;
 static int want_previews = 0;                /* the view changed: see which blocks are worth a preview */
 
 static double now(void) { return SDL_GetPerformanceCounter() / (double)SDL_GetPerformanceFrequency(); }
+
+/* the desktop (atlas --desktop, in desktop.inc) */
+static int desk_mode;
+static uint32_t dcard = NONE;                  /* its Properties card: about this */
+static void desk_relayout(void);
+static void desk_made(uint32_t id);
+static int desk_menu_do(int a);
+static const char *desk_spec_title(uint32_t id);   /* Computer, Home, Trash...: not in the tree */
+static const char *desk_label(uint32_t id);         /* a launcher's own name */
+static unsigned long desk_xwin;                /* its window, to tell it from other programs' */
+static float ui_x, ui_y, ui_w = 1280, ui_h = 800;   /* where the boxes and notices go: the window, or the desktop's main screen */
 
 static void human(uint64_t b, char *out, size_t n)
 {
@@ -264,7 +280,7 @@ static void relayout_soon(void) { tree_changed = 1; last_layout = 0; }
 
 #define PANEL_W 340
 static int panel_on = 1;
-static int view_w(void) { return panel_on && win_w > PANEL_W * 2 ? win_w - PANEL_W : win_w; }   /* the 3D part */
+static int view_w(void) { return panel_on && !desk_mode && win_w > PANEL_W * 2 ? win_w - PANEL_W : win_w; }   /* the 3D part */
 
 /* ---- camera -------------------------------------------------------------------- */
 
@@ -547,6 +563,138 @@ static void spawn(char *const argv[])
     ow_spawn(argv);
 }
 
+/* ---- launchers (.desktop files) and programs: run, as Nemo does, after asking when it should ---- */
+
+static int launcher_trusted(const char *path)   /* marked runnable (and not marked untrusted by Nemo) */
+{
+    struct stat st;
+    if (stat(path, &st) || !(st.st_mode & S_IXUSR)) return 0;
+    GFile *f = g_file_new_for_path(path);
+    GFileInfo *fi = g_file_query_info(f, "metadata::trusted", G_FILE_QUERY_INFO_NONE, NULL, NULL);
+    int ok = 1;
+    if (fi && g_file_info_has_attribute(fi, "metadata::trusted"))
+        ok = !g_strcmp0(g_file_info_get_attribute_string(fi, "metadata::trusted"), "true");
+    if (fi) g_object_unref(fi);
+    g_object_unref(f);
+    return ok;
+}
+
+static void launcher_trust(const char *path)
+{
+    struct stat st;
+    if (!stat(path, &st)) chmod(path, st.st_mode | S_IXUSR);
+    GFile *f = g_file_new_for_path(path);
+    g_file_set_attribute_string(f, "metadata::trusted", "true", G_FILE_QUERY_INFO_NONE, NULL, NULL);
+    g_object_unref(f);
+}
+
+static int is_launcher_path(const char *path) { const char *d = strrchr(path, '.'); return d && !strcmp(d, ".desktop"); }
+
+static void launch_desktop_file(const char *path)
+{
+    GDesktopAppInfo *ai = g_desktop_app_info_new_from_filename(path);
+    if (!ai) { sayf("%s isn't a launcher that can be read", strrchr(path, '/') + 1); return; }
+    GError *err = NULL;
+    if (!g_app_info_launch(G_APP_INFO(ai), NULL, NULL, &err)) { sayf("Couldn't start it: %s", err->message); g_error_free(err); }
+    else sayf("Starting %s…", g_app_info_get_display_name(G_APP_INFO(ai)));
+    g_object_unref(ai);
+}
+
+static char *term_exec(char **arg)                 /* the desktop's terminal, and how it's told what to run */
+{
+    static const char *schemas[] = {"org.cinnamon.desktop.default-applications.terminal", "org.gnome.desktop.default-applications.terminal"};
+    GSettingsSchemaSource *src = g_settings_schema_source_get_default();
+    *arg = NULL;
+    for (int k = 0; k < 2 && src; k++) {
+        GSettingsSchema *sc = g_settings_schema_source_lookup(src, schemas[k], TRUE);
+        if (!sc) continue;
+        GSettings *gs = g_settings_new(schemas[k]);
+        char *t = g_settings_get_string(gs, "exec");
+        *arg = g_settings_schema_has_key(sc, "exec-arg") ? g_settings_get_string(gs, "exec-arg") : NULL;
+        g_object_unref(gs);
+        g_settings_schema_unref(sc);
+        char *f = t && *t ? g_find_program_in_path(t) : NULL;
+        if (f) { g_free(f); return t; }
+        g_free(t); g_free(*arg); *arg = NULL;
+    }
+    *arg = g_strdup("-e");
+    return g_strdup("x-terminal-emulator");
+}
+
+static void run_program(const char *path, int in_term)
+{
+    char dir[PATH_MAX];
+    snprintf(dir, sizeof dir, "%s", path);
+    char *sl = strrchr(dir, '/');
+    if (sl && sl != dir) *sl = 0;
+    char *targ = NULL, *term = in_term ? term_exec(&targ) : NULL;
+    char *argv[5];
+    int n = 0;
+    if (term) { argv[n++] = term; if (targ && *targ) argv[n++] = targ; }
+    argv[n++] = (char *)path; argv[n] = NULL;
+    GError *err = NULL;
+    if (!g_spawn_async(dir, argv, NULL, (in_term ? G_SPAWN_SEARCH_PATH : 0) | G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL,
+                       NULL, NULL, NULL, &err)) {
+        sayf("Couldn't run it: %s", err->message);
+        g_error_free(err);
+    } else sayf("Running %s%s", strrchr(path, '/') + 1, in_term ? " in a terminal" : "");
+    g_free(term); g_free(targ);
+}
+
+static int is_script(const char *path)            /* runnable text (a script), not a built program */
+{
+    char head[2] = {0};
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    ssize_t r = read(fd, head, 2);
+    close(fd);
+    if (r == 2 && head[0] == '#' && head[1] == '!') return 1;
+    char *ct = g_content_type_guess(path, NULL, 0, NULL);
+    int text = ct && g_content_type_is_a(ct, "text/plain");
+    g_free(ct);
+    return text;
+}
+
+static char *nemo_pref(const char *key)            /* Nemo's own setting, if it's there */
+{
+    GSettingsSchemaSource *src = g_settings_schema_source_get_default();
+    GSettingsSchema *sc = src ? g_settings_schema_source_lookup(src, "org.nemo.preferences", TRUE) : NULL;
+    if (!sc) return NULL;
+    char *v = NULL;
+    if (g_settings_schema_has_key(sc, key)) { GSettings *g = g_settings_new("org.nemo.preferences"); v = g_settings_get_string(g, key); g_object_unref(g); }
+    g_settings_schema_unref(sc);
+    return v;
+}
+
+/* 1: it was a launcher or a program, and is taken care of */
+static int open_runnable(uint32_t i, const char *path)
+{
+    if (tree.n[i].kind == K_DIR || tree.n[i].inarch) return 0;
+    if (is_launcher_path(path)) {
+        if (launcher_trusted(path)) launch_desktop_file(path);
+        else { snprintf(confirm_path, sizeof confirm_path, "%s", path); confirm = Q_LAUNCH; }
+        return 1;
+    }
+    struct stat st;
+    if (stat(path, &st) || !S_ISREG(st.st_mode) || !(st.st_mode & S_IXUSR)) return 0;
+    if (!is_script(path)) {                         /* a built program (or an AppImage): it runs */
+        char *ct = g_content_type_guess(path, NULL, 0, NULL);
+        int prog = ct && (g_content_type_is_a(ct, "application/x-executable") || g_content_type_is_a(ct, "application/x-sharedlib") ||
+                          g_content_type_is_a(ct, "application/vnd.appimage") || g_content_type_is_a(ct, "application/x-iso9660-appimage"));
+        g_free(ct);
+        if (!prog) return 0;
+        run_program(path, 0);
+        return 1;
+    }
+    char *how = nemo_pref("executable-text-activation");
+    int r = 1;
+    if (how && !strcmp(how, "launch")) run_program(path, 0);
+    else if (how && !strcmp(how, "display")) r = 0;
+    else { snprintf(confirm_path, sizeof confirm_path, "%s", path); confirm = Q_RUN; }
+    g_free(how);
+    return r;
+}
+
 /* a file opens in its usual app; a folder opens here */
 static void open_node(uint32_t i)
 {
@@ -559,9 +707,21 @@ static void open_node(uint32_t i)
         char real[PATH_MAX];
         if (realpath(path, real)) { go_path(real); return; }
     }
+    if (open_runnable(i, path)) return;
     char *argv[] = {"xdg-open", path, NULL};
     spawn(argv);
     recent_add(path);
+}
+
+static void show_as_text(const char *path)          /* a script: what's in it, in the usual text editor */
+{
+    GAppInfo *ai = g_app_info_get_default_for_type("text/plain", FALSE);
+    GList *l = g_list_prepend(NULL, g_file_new_for_path(path));
+    GError *err = NULL;
+    if (!ai || !g_app_info_launch(ai, l, NULL, &err)) { sayf("No program to show text with%s%s", err ? ": " : "", err ? err->message : ""); if (err) g_error_free(err); }
+    else recent_add(path);
+    g_list_free_full(l, g_object_unref);
+    if (ai) g_object_unref(ai);
 }
 
 static void open_in_nemo(uint32_t i)
@@ -733,6 +893,7 @@ static uint32_t *targets_for(uint32_t i, int *n)
     return &one;
 }
 
+static int desk_spec_on(uint32_t id);
 static void apply_marks(void)                /* selected boxes glow pink */
 {
     for (uint32_t k = 0; k < scene.nboxes; k++) {
@@ -740,6 +901,7 @@ static void apply_marks(void)                /* selected boxes glow pink */
         int file = b->a >= 200, on = b->id < tree.count && is_sel(b->id);
         if (b->a == 253) continue;               /* the file about to be saved keeps its glow */
         if (b->id >= DRV_IDS && b->id < SEARCH_BASE) continue;   /* the drives' own things */
+        if (b->id >= DESK_IDS && b->id < DRV_IDS) { b->a = desk_spec_on(b->id) ? 254 : 255; continue; }
         b->a = file ? (on ? 254 : 255) : (on ? 127 : 128);
     }
 }
@@ -750,6 +912,7 @@ static uint32_t layout_gen = 0;              /* counts layouts */
 
 static void relayout(void)
 {
+    if (desk_mode) { desk_relayout(); return; }
     layout_gen++;
     orders_apply(&tree);
     layout_build(&tree, &scene, show_hidden, isl, nisl);
@@ -888,10 +1051,51 @@ static float fullness(const Part *q)
     return q->mounted && q->used + q->avail ? (float)((double)q->used / (double)(q->used + q->avail)) : -1;
 }
 
+/* the Trash: home's, and that of any other drive that has one */
+static void refresh_trashes(void)
+{
+    Island *is = &trashes;
+    memset(is, 0, sizeof *is);
+    char td[PATH_MAX], f[PATH_MAX];
+    trash_home(td, sizeof td);
+    snprintf(f, sizeof f, "%s/files", td);
+    trash_ready();
+    int np = 0;
+    is->root[np] = root_for(f);
+    snprintf(trash_lbl[np++], sizeof *trash_lbl, "Trash");
+    for (int d = 0; d < ndrv; d++)
+        for (int p = 0; p < drv[d].nparts && np < ISLAND_PARTS; p++) {
+            const Part *q = &drv[d].parts[p];
+            if (drv[d].net || !q->mounted || !strcmp(q->mount, "/")) continue;
+            for (int form = 0; form < 2; form++) {
+                if (form == 0) snprintf(f, sizeof f, "%s/.Trash-%u/files", q->mount, (unsigned)getuid());
+                else snprintf(f, sizeof f, "%s/.Trash/%u/files", q->mount, (unsigned)getuid());
+                struct stat sb;
+                if (stat(f, &sb) || !S_ISDIR(sb.st_mode)) continue;
+                is->root[np] = root_for(f);
+                snprintf(trash_lbl[np++], sizeof *trash_lbl, "Trash on %s", q->name);
+                break;
+            }
+        }
+    is->nparts = np;
+}
+
 /* the drive list changed (or arrived): islands to match; what was unmounted
  * leaves the picture */
 static void refresh_islands(void)
 {
+    if (desk_mode) {                          /* the desktop: the drives as icons, no islands (nor reading them all) */
+        ndrv = drives_get(drv, MAX_DRIVES);
+        refresh_trashes();
+        uint32_t gone[64];
+        int ngone = 0;
+        for (uint32_t k = 0; k < tree.nroots; k++)
+            if (tree.roots[k] != 0 && !trash_root(tree.roots[k]) && ngone < 64) gone[ngone++] = tree.roots[k];
+        for (int g = 0; g < ngone; g++) tree_drop_root(&tree, gone[g]);
+        if (ngone) sel_prune();
+        relayout_soon();
+        return;
+    }
     Island old[MAX_DRIVES * 2 + 1];
     char oldkey[MAX_DRIVES * 2 + 1][64];
     int nold = nisl;
@@ -950,33 +1154,7 @@ static void refresh_islands(void)
                     memcpy(is->part_x, old[o].part_x, sizeof is->part_x);
             nisl++;
         }
-    /* the Trash: home's, and that of any other drive that has one */
-    {
-        Island *is = &trashes;
-        memset(is, 0, sizeof *is);
-        char td[PATH_MAX], f[PATH_MAX];
-        trash_home(td, sizeof td);
-        snprintf(f, sizeof f, "%s/files", td);
-        trash_ready();
-        int np = 0;
-        is->root[np] = root_for(f);
-        snprintf(trash_lbl[np++], sizeof *trash_lbl, "Trash");
-        for (int d = 0; d < ndrv; d++)
-            for (int p = 0; p < drv[d].nparts && np < ISLAND_PARTS; p++) {
-                const Part *q = &drv[d].parts[p];
-                if (drv[d].net || !q->mounted || !strcmp(q->mount, "/")) continue;
-                for (int form = 0; form < 2; form++) {
-                    if (form == 0) snprintf(f, sizeof f, "%s/.Trash-%u/files", q->mount, (unsigned)getuid());
-                    else snprintf(f, sizeof f, "%s/.Trash/%u/files", q->mount, (unsigned)getuid());
-                    struct stat sb;
-                    if (stat(f, &sb) || !S_ISDIR(sb.st_mode)) continue;
-                    is->root[np] = root_for(f);
-                    snprintf(trash_lbl[np++], sizeof *trash_lbl, "Trash on %s", q->name);
-                    break;
-                }
-            }
-        is->nparts = np;
-    }
+    refresh_trashes();
     /* drives that went away: out of the picture */
     uint32_t gone[64];
     int ngone = 0;
@@ -1189,6 +1367,7 @@ static void ghost_to(uint32_t dir)              /* into another folder */
 
 /* started on files ("Show in folder"): once they're read in, pick them out and go to them */
 static char **reveal;
+static int reveal_open;                      /* atlas --open: the archive revealed opens in place */
 static int nreveal;
 
 static uint32_t find_item(const char *path)    /* a file or a folder */
@@ -1224,6 +1403,8 @@ static void reveal_place(void)
     free(reveal); reveal = NULL; nreveal = 0;
     if (first == NONE) return;
     inspect(first);
+    if (reveal_open && is_archive(first)) arch_open(first, 0);
+    reveal_open = 0;
     first_fit = 0;
     pending_fly = first;                         /* once laid out */
     relayout_soon();
@@ -1784,6 +1965,21 @@ static void ask_purge(uint32_t i)
     if (nconfirm) confirm = Q_PURGE;
 }
 
+/* Shift+Delete: anything, for good, after asking */
+static void ask_purge_any(uint32_t i)
+{
+    int n;
+    uint32_t *t = targets_for(i, &n);
+    free(confirm_ids);
+    confirm_ids = malloc(((size_t)n + 1) * sizeof *confirm_ids);
+    nconfirm = 0;
+    confirm_net = 0;
+    for (int k = 0; k < n; k++)
+        if (!top(t[k]) && !trash_root(t[k]) && !tree.n[t[k]].inarch) { confirm_ids[nconfirm++] = t[k]; confirm_net |= tree.n[t[k]].net; }
+    if (nconfirm) confirm = Q_PURGE;
+    else say("Point at what to delete (or select it), then press Shift+Delete");
+}
+
 static void ask_empty(void)
 {
     uint64_t b;
@@ -1795,6 +1991,13 @@ static void do_confirm(int yes)
 {
     int q = confirm;
     confirm = Q_NONE;
+    if (q == Q_LAUNCH || q == Q_RUN) {
+        if (!yes) return;
+        if (q == Q_LAUNCH) { launcher_trust(confirm_path); launch_desktop_file(confirm_path); }
+        else run_program(confirm_path, 0);
+        recent_add(confirm_path);
+        return;
+    }
     if (!yes) { say(q == Q_EMPTY ? "Left the Trash as it was" : "Kept them"); return; }
     if (q == Q_PURGE) {
         for (int k = 0; k < nconfirm;) if (!tree_alive(&tree, confirm_ids[k])) confirm_ids[k] = confirm_ids[--nconfirm]; else k++;
@@ -1979,6 +2182,7 @@ static void do_new_folder(uint32_t in)
     if (tree.n[in].collapsed) open_dir(in);
     uint32_t f = ops_new_folder(in);
     if (f == NONE) return;
+    desk_made(f);
     relayout_soon();
     name_new(f);
 }
@@ -2022,6 +2226,7 @@ static void do_new_file(uint32_t in, const char *tmpl)
     const char *base = tmpl ? strrchr(tmpl, '/') + 1 : "New file";
     uint32_t f = ops_new_file(in, tmpl, base);
     if (f == NONE) return;
+    desk_made(f);
     relayout_soon();
     name_new(f);
 }
@@ -2214,6 +2419,7 @@ static void menu_do(int k)
     uint32_t t = menu_target;
     if (k >= 0 && k < nmenu) {                /* these keep the menu open */
         int a = menu_items[k].act;
+        if (desk_mode && desk_menu_do(a)) return;
         if (a == A_OPENWITH) { ow_begin(t); return; }
         if (a == A_OWUSUAL) { ow_make_usual = !ow_make_usual; menu_open = 1; return; }
         if (a == A_NOTHING) { menu_open = 1; return; }
@@ -2259,7 +2465,7 @@ static void menu_do(int k)
             menu_open = 1;
             return;
         }
-        if (a >= A_APP && a < A_ACTIONS) {
+        if (a >= A_APP && a < A_DESK0) {
             char msg[512];
             if (ow_launch(a - A_APP, ow_paths, ow_n, ow_make_usual, msg, sizeof msg) == 0)
                 for (int q = 0; q < ow_n; q++) recent_add(ow_paths[q]);
@@ -2431,14 +2637,16 @@ static void draw_menu(void)
     text_rect(menu_x, menu_y, w, h, BG);
     char name[80];
     int n = 0;
-    if (menu_target != NONE) targets_for(menu_target, &n);
-    if (menu_xfer) { XferState xs; xfer_state(&xs); snprintf(name, sizeof name, "%s %d%%", xs.kind == X_MOVE ? "Moving" : "Copying", arc_pct); }
+    int spec = menu_target != NONE && menu_target >= DESK_IDS && menu_target < DRV_IDS;
+    if (menu_target != NONE && !spec) targets_for(menu_target, &n);
+    if (spec) snprintf(name, sizeof name, "%s", desk_spec_title(menu_target));
+    else if (menu_xfer) { XferState xs; xfer_state(&xs); snprintf(name, sizeof name, "%s %d%%", xs.kind == X_MOVE ? "Moving" : "Copying", arc_pct); }
     else if (ow_mode && ow_query[0]) snprintf(name, sizeof name, "Find a program: %s_", ow_query);
     else if (ow_mode) snprintf(name, sizeof name, "Open %s with  (type to find another)", ow_n > 1 ? "them" : short_name(menu_target));
     else if (perm_mode) snprintf(name, sizeof name, "Who may use %s  ·  %s", short_name(perm_id), perm_text);
     else if (menu_target == NONE) snprintf(name, sizeof name, "%s", short_name(here()));
     else if (n > 1) snprintf(name, sizeof name, "%d selected", n);
-    else snprintf(name, sizeof name, "%s", short_name(menu_target));
+    else snprintf(name, sizeof name, "%s", desk_mode ? desk_label(menu_target) : short_name(menu_target));
     text_draw(menu_x + 14, menu_y + 20, 12, name, DIM);
     for (int k = 0; k < nmenu; k++) {
         float y = menu_y + 30 + k * MENU_ROW;
@@ -2480,7 +2688,7 @@ static int pic_space(void)                    /* room kept for it, so nothing ju
 static void card_update(void)
 {
     if (inspected != NONE && !tree_alive(&tree, inspected)) inspected = NONE;
-    pic_state = inspected != NONE && panel_on
+    pic_state = inspected != NONE && (panel_on || dcard != NONE)
               ? preview_pane(inspected, PANEL_W - 36, pic_space(), &pic_w, &pic_h) : PV_NONE;
 }
 
@@ -3048,6 +3256,73 @@ static void draw_labels(Mat4 vp)
     drive_labels(vp, 0);
 }
 
+/* the text box: searching, renaming, going to a path; bx: its left edge, oy: lower than the top by this much */
+static void draw_edit(float bx, float oy)
+{
+    char a[PATH_MAX];
+    (void)a;
+    float bw = 560;
+    const uint8_t EDGE[4] = {255, 79, 216, 255}, BG[4] = {18, 14, 44, 240};
+    char where[300];
+    scope_words(scope, nscope, where, sizeof where);
+    char what[320];
+    if (editing == E_SEARCH) snprintf(what, sizeof what, "Search %s ", where);
+    else if (editing == E_SAVE) {
+        uint32_t d = ghost != NONE ? tree.n[ghost].parent : NONE;
+        char nm[PATH_MAX];
+        if (d != NONE) fit_name(short_name(d), 16, 200, nm, sizeof nm);
+        snprintf(what, sizeof what, d != NONE ? "Save in %s as " : "Save as ", d != NONE ? nm : "");
+    } else if (editing == E_CONNECT) snprintf(what, sizeof what, "Connect to ");
+    else if (editing == E_GOTO) snprintf(what, sizeof what, "Go to ");
+    else if (editing == E_BATCH) snprintf(what, sizeof what, "Rename %d as ", nbatch);
+    else snprintf(what, sizeof what, "Name ");
+    const char *hint = editing == E_SEARCH ? "Enter: find   Esc: cancel" : editing == E_SAVE ? "Enter: save   Esc: cancel"
+                     : editing == E_CONNECT ? "e.g. 192.168.1.20, sftp://me@host   Enter: connect"
+                     : editing == E_GOTO ? "Tab: finish it   End: add to it   Enter: go"
+                     : editing == E_BATCH ? "#: number  *: its name  a/b: replace"
+                     : "Enter: rename   Esc: cancel";
+    text_rect(bx - 1, oy + 45, bw + 2, 46, EDGE);
+    text_rect(bx, oy + 46, bw, 44, BG);
+    float qx = text_draw(bx + 14, oy + 74, 16, what, PINK);
+    float room = bx + bw - text_width(11, hint) - 24 - (qx + 4);
+    const char *shown = edit_buf;            /* too long: its end, where you're typing */
+    while (*shown && text_width(16, shown) > room - text_width(16, "…")) {
+        shown++;
+        while (((unsigned char)*shown & 0xC0) == 0x80) shown++;
+    }
+    if (shown != edit_buf) qx = text_draw(qx + 4, oy + 74, 16, "…", WHITE) - 4;
+    if (edit_fresh) {                        /* marked: the first key replaces it */
+        const uint8_t MARK[4] = {120, 60, 170, 255};
+        text_rect(qx + 2, oy + 57, text_width(16, shown) + 4, 24, MARK);
+    }
+    qx = text_draw(qx + 4, oy + 74, 16, shown, WHITE);
+    if ((SDL_GetTicks() / 500) % 2 == 0) text_rect(qx + 2, oy + 58, 2, 22, WHITE);
+    if (edit_tail[0]) text_draw(qx + 5, oy + 74, 16, edit_tail, DIM);
+    if (editing == E_BATCH) {                /* what they'd be called: the first few */
+        char why[200];
+        char **names = batch_names(edit_buf, why, sizeof why);
+        int show = nbatch < 6 ? nbatch : 5, rows = names ? show + (nbatch > show) : 1;
+        text_rect(bx - 1, oy + 90, bw + 2, 10 + rows * 20.0f + 1, EDGE);
+        text_rect(bx, oy + 90, bw, 10 + rows * 20.0f, BG);
+        if (!names) text_draw(bx + 14, oy + 112, 13, why, DIM);
+        for (int k = 0; names && k < show; k++) {
+            char a[200], b[200];
+            fit_name(tree_name(&tree, batch_ids[k]), 13, bw / 2 - 40, a, sizeof a);
+            fit_name(names[k], 13, bw / 2 - 20, b, sizeof b);
+            text_draw(bx + 14, oy + 112 + k * 20, 13, a, DIM);
+            text_draw(bx + bw / 2 - 18, oy + 112 + k * 20, 13, "->", DIM);
+            text_draw(bx + bw / 2 + 4, oy + 112 + k * 20, 13, b, strcmp(names[k], tree_name(&tree, batch_ids[k])) ? WHITE : DIM);
+        }
+        if (names && nbatch > show) {
+            char more[48];
+            snprintf(more, sizeof more, "and %d more", nbatch - show);
+            text_draw(bx + 14, oy + 112 + show * 20, 13, more, DIM);
+        }
+        batch_free(names);
+    }
+    text_draw(bx + bw - text_width(11, hint) - 12, oy + 74, 11, hint, DIM);
+}
+
 static void draw_hud(void)
 {
     char a[PATH_MAX], b[64], c[64], line[PATH_MAX + 128];
@@ -3094,68 +3369,7 @@ static void draw_hud(void)
         button_draw(rx, 3, "", "Recent", B_RECENT, recent_on);
     }
 
-    if (editing) {                       /* the text box */
-        float bw = 560, bx = (win_w - (panel_on ? PANEL_W : 0) - bw) / 2;
-        const uint8_t EDGE[4] = {255, 79, 216, 255}, BG[4] = {18, 14, 44, 240};
-        char where[300];
-        scope_words(scope, nscope, where, sizeof where);
-        char what[320];
-        if (editing == E_SEARCH) snprintf(what, sizeof what, "Search %s ", where);
-        else if (editing == E_SAVE) {
-            uint32_t d = ghost != NONE ? tree.n[ghost].parent : NONE;
-            char nm[PATH_MAX];
-            if (d != NONE) fit_name(short_name(d), 16, 200, nm, sizeof nm);
-            snprintf(what, sizeof what, d != NONE ? "Save in %s as " : "Save as ", d != NONE ? nm : "");
-        } else if (editing == E_CONNECT) snprintf(what, sizeof what, "Connect to ");
-        else if (editing == E_GOTO) snprintf(what, sizeof what, "Go to ");
-        else if (editing == E_BATCH) snprintf(what, sizeof what, "Rename %d as ", nbatch);
-        else snprintf(what, sizeof what, "Name ");
-        const char *hint = editing == E_SEARCH ? "Enter: find   Esc: cancel" : editing == E_SAVE ? "Enter: save   Esc: cancel"
-                         : editing == E_CONNECT ? "e.g. 192.168.1.20, sftp://me@host   Enter: connect"
-                         : editing == E_GOTO ? "Tab: finish it   End: add to it   Enter: go"
-                         : editing == E_BATCH ? "#: number  *: its name  a/b: replace"
-                         : "Enter: rename   Esc: cancel";
-        text_rect(bx - 1, 45, bw + 2, 46, EDGE);
-        text_rect(bx, 46, bw, 44, BG);
-        float qx = text_draw(bx + 14, 74, 16, what, PINK);
-        float room = bx + bw - text_width(11, hint) - 24 - (qx + 4);
-        const char *shown = edit_buf;            /* too long: its end, where you're typing */
-        while (*shown && text_width(16, shown) > room - text_width(16, "…")) {
-            shown++;
-            while (((unsigned char)*shown & 0xC0) == 0x80) shown++;
-        }
-        if (shown != edit_buf) qx = text_draw(qx + 4, 74, 16, "…", WHITE) - 4;
-        if (edit_fresh) {                        /* marked: the first key replaces it */
-            const uint8_t MARK[4] = {120, 60, 170, 255};
-            text_rect(qx + 2, 57, text_width(16, shown) + 4, 24, MARK);
-        }
-        qx = text_draw(qx + 4, 74, 16, shown, WHITE);
-        if ((SDL_GetTicks() / 500) % 2 == 0) text_rect(qx + 2, 58, 2, 22, WHITE);
-        if (edit_tail[0]) text_draw(qx + 5, 74, 16, edit_tail, DIM);
-        if (editing == E_BATCH) {                /* what they'd be called: the first few */
-            char why[200];
-            char **names = batch_names(edit_buf, why, sizeof why);
-            int show = nbatch < 6 ? nbatch : 5, rows = names ? show + (nbatch > show) : 1;
-            text_rect(bx - 1, 90, bw + 2, 10 + rows * 20.0f + 1, EDGE);
-            text_rect(bx, 90, bw, 10 + rows * 20.0f, BG);
-            if (!names) text_draw(bx + 14, 112, 13, why, DIM);
-            for (int k = 0; names && k < show; k++) {
-                char a[200], b[200];
-                fit_name(tree_name(&tree, batch_ids[k]), 13, bw / 2 - 40, a, sizeof a);
-                fit_name(names[k], 13, bw / 2 - 20, b, sizeof b);
-                text_draw(bx + 14, 112 + k * 20, 13, a, DIM);
-                text_draw(bx + bw / 2 - 18, 112 + k * 20, 13, "->", DIM);
-                text_draw(bx + bw / 2 + 4, 112 + k * 20, 13, b, strcmp(names[k], tree_name(&tree, batch_ids[k])) ? WHITE : DIM);
-            }
-            if (names && nbatch > show) {
-                char more[48];
-                snprintf(more, sizeof more, "and %d more", nbatch - show);
-                text_draw(bx + 14, 112 + show * 20, 13, more, DIM);
-            }
-            batch_free(names);
-        }
-        text_draw(bx + bw - text_width(11, hint) - 12, 74, 11, hint, DIM);
-    }
+    if (editing) draw_edit((win_w - (panel_on ? PANEL_W : 0) - 560) / 2.0f, 0);
 
     /* bottom: what's under the mouse, and the controls */
     text_rect(0, (float)win_h - 66, (float)win_w, 66, PANEL);
@@ -3267,6 +3481,8 @@ static void button_press(int act)
     case B_ALL:     ask_all = !ask_all; break;
     case B_YES:     do_confirm(1); break;
     case B_NO:      do_confirm(0); break;
+    case B_TERM:    confirm = Q_NONE; run_program(confirm_path, 1); break;
+    case B_SHOW:    confirm = Q_NONE; show_as_text(confirm_path); break;
     case B_TRASH:   trash_on = !trash_on; if (trash_on) { panel_on = 1; inspect(NONE); panel_scroll = 0; } need_pick = 1; break;
     case B_EMPTY:   ask_empty(); break;
     case B_RECENT:  if (recent_on) clear_search(); else show_recent(); need_pick = 1; break;
@@ -3291,14 +3507,41 @@ static void draw_box(void)
     if (!confirm && !xs.busy && !xs.asking) return;
     if (!confirm && !xs.asking && arc_phase) return;     /* the arc shows it */
     int question = confirm || xs.asking;
-    float bw = 760, bx = (view_w() - bw) / 2, by = editing ? 100 : 45, bh = question ? 104 : 70;
-    if (bx < 8) bx = 8;
+    float bw = 760, bx = ui_x + (ui_w - bw) / 2, by = ui_y + (editing ? 100 : 45), bh = question ? 104 : 70;
+    if (bx < ui_x + 8) bx = ui_x + 8;
     const uint8_t EDGE[4] = {255, 79, 216, 255}, BG[4] = {18, 14, 44, 245}, TRACK[4] = {40, 36, 90, 255};
     text_rect(bx - 1, by - 1, bw + 2, bh + 2, EDGE);
     text_rect(bx, by, bw, bh, BG);
     box_x0 = bx; box_y0 = by; box_x1 = bx + bw; box_y1 = by + bh;
     char l1[PATH_MAX + 128], l2[PATH_MAX + 256], a[48], b[48];
     float bx2 = bx + 14, row = by + bh - 40;
+    if (confirm == Q_LAUNCH || confirm == Q_RUN) {      /* run something? */
+        const char *nm = strrchr(confirm_path, '/') ? strrchr(confirm_path, '/') + 1 : confirm_path;
+        if (confirm == Q_LAUNCH) {
+            GKeyFile *kf = g_key_file_new();
+            char *ln = g_key_file_load_from_file(kf, confirm_path, G_KEY_FILE_NONE, NULL)
+                     ? g_key_file_get_locale_string(kf, G_KEY_FILE_DESKTOP_GROUP, G_KEY_FILE_DESKTOP_KEY_NAME, NULL, NULL) : NULL;
+            g_key_file_free(kf);
+            snprintf(l1, sizeof l1, "“%s” is a launcher that isn't marked safe to start", ln && *ln ? ln : nm);
+            g_free(ln);
+            snprintf(l2, sizeof l2, "It runs: start it only if you trust where it came from. Starting it marks it trusted, as Nemo's Allow launching does.");
+            text_draw(bx2, by + 26, 16, l1, PINK);
+            text_draw(bx2, by + 48, 12, l2, DIM);
+            button_draw(bx2, row, "Enter", "Trust it and start it", B_YES, 0);
+            button_draw(bx2 + button_w("Enter", "Trust it and start it") + 10, row, "Esc", "Cancel", B_NO, 0);
+        } else {
+            snprintf(l1, sizeof l1, "“%s” is a program you can run (a script)", nm);
+            snprintf(l2, sizeof l2, "Run it, or show what's in it? Run it only if you know what it does.");
+            text_draw(bx2, by + 26, 16, l1, PINK);
+            text_draw(bx2, by + 48, 12, l2, DIM);
+            float x = bx2;
+            button_draw(x, row, "Enter", "Run", B_YES, 0); x += button_w("Enter", "Run") + 8;
+            button_draw(x, row, "T", "Run in a terminal", B_TERM, 0); x += button_w("T", "Run in a terminal") + 8;
+            button_draw(x, row, "D", "Show it", B_SHOW, 0);
+            button_draw(bx + bw - 14 - button_w("Esc", "Cancel"), row, "Esc", "Cancel", B_NO, 0);
+        }
+        return;
+    }
     if (confirm) {
         if (confirm == Q_EMPTY) {
             uint64_t bytes;
@@ -3383,7 +3626,8 @@ static void carry_check(void)
     SDL_GetGlobalMouseState(&gx, &gy);
     SDL_GetWindowPosition(the_win, &wx, &wy);
     SDL_GetWindowSize(the_win, &ww, &wh);
-    int out = gx < wx || gy < wy || gx >= wx + ww || gy >= wy + wh;
+    int out = desk_mode ? desk_over_other(desk_xwin, gx, gy)   /* the desktop is under everything: over another window is out */
+                        : gx < wx || gy < wy || gx >= wx + ww || gy >= wy + wh;
     static int lx = -1, ly = -1;
     if (out && !ext_drag) {
         int n;
@@ -3946,7 +4190,7 @@ static void draw_carry(void)
 static void draw_notice(void)
 {
     if (!notice[0]) return;
-    float w = text_width(14, notice), x = (win_w - (panel_on ? PANEL_W : 0) - w) / 2, y = win_h - (nsel ? 140 : 108);
+    float w = text_width(14, notice), x = ui_x + (ui_w - w) / 2, y = ui_y + ui_h - (desk_mode ? 60 : nsel ? 140 : 108);
     const uint8_t EDGE[4] = {255, 79, 216, 255}, BG[4] = {18, 14, 44, 235};
     text_rect(x - 15, y - 1, w + 30, 34, EDGE);
     text_rect(x - 14, y, w + 28, 32, BG);
@@ -3959,6 +4203,18 @@ static int ignore_x_error(Display *d, XErrorEvent *e) { (void)d; (void)e; return
 
 static int spot_of(uint32_t id, float *ox, float *oz) { return spots_get(&tree, id, ox, oz); }
 
+static int dirty = 1, dragging = 0, button = 0, down_x = 0, down_y = 0;   /* the main loop's: the desktop reads them too */
+
+#include "desktop.inc"
+
+/* atlas --network: once the map's up, go up to the network's places, or ask where to connect */
+static void go_network(void)
+{
+    for (int k = 0; k < nisl; k++)
+        if (isl[k].sky) { fly_to((isl[k].x0 + isl[k].x1) / 2, (isl[k].z0 + isl[k].z1) / 2, 60); cam_to.ty = SKY_Y; return; }
+    start_edit(E_CONNECT, NONE, "", 0);
+}
+
 int main(int argc, char **argv)
 {
     {                                           /* once: what was kept under the old name (Filescape) */
@@ -3968,13 +4224,39 @@ int main(int argc, char **argv)
         g_free(was); g_free(is);
     }
     if (argc > 2 && !strncmp(argv[1], "--net-", 6)) return network_helper(argc, argv);   /* connecting, for the window */
+    /* the desktop's icons open these: the Computer (the whole map), the Trash, the network,
+     * connecting to a server, an archive opened in place */
+    int want_trash = 0, want_network = 0, want_connect = 0;
+    if (argc > 1 && !strcmp(argv[1], "--desktop-quit")) {
+        int r = desk_stop();
+        if (r < 0) fprintf(stderr, "atlas: couldn't stop the desktop\n");
+        return r < 0;
+    }
+    if (argc > 1 && !strcmp(argv[1], "--desktop")) desk_mode = 1;
+    else if (argc > 1 && !strcmp(argv[1], "--computer")) argv[1] = "";
+    else if (argc > 1 && !strcmp(argv[1], "--trash")) { want_trash = 1; argv[1] = ""; }
+    else if (argc > 1 && !strcmp(argv[1], "--network")) { want_network = 1; argv[1] = ""; }
+    else if (argc > 1 && !strcmp(argv[1], "--connect")) { want_connect = 1; argv[1] = ""; }
+    else if (argc > 2 && !strcmp(argv[1], "--open")) { reveal_open = 1; argv++; argc--; }
+    static char desk_dir[PATH_MAX];
+    if (desk_mode) {
+        if (desk_single()) { fprintf(stderr, "atlas: the desktop is already being drawn\n"); return 0; }
+        const char *dd = g_get_user_special_dir(G_USER_DIRECTORY_DESKTOP);
+        if (dd && *dd) snprintf(desk_dir, sizeof desk_dir, "%s", dd);
+        else snprintf(desk_dir, sizeof desk_dir, "%s/Desktop", getenv("HOME") ? getenv("HOME") : "/");
+        g_mkdir_with_parents(desk_dir, 0755);
+        SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");   /* closing it is asked for by signal only, not Alt+F4 */
+        signal(SIGTERM, desk_quit);
+        signal(SIGINT, desk_quit);
+        signal(SIGHUP, desk_quit);
+    }
     spots_load();                               /* where every folder stood: before anything is laid out */
     layout_spot_get = spot_of;
     /* start at home unless given a folder that exists; given a file, its folder */
     char root[PATH_MAX];
     const char *home = getenv("HOME");
     if (!home || !*home) home = "/";
-    const char *start = argc > 1 && argv[1][0] ? argv[1] : home;
+    const char *start = desk_mode ? desk_dir : argc > 1 && argv[1][0] ? argv[1] : home;
     const char *save_name = "", *save_title = "Save";
     unsigned long save_parent = 0;              /* the asking program's window: stay above it */
     if (argc > 1 && !strcmp(argv[1], "--save")) {
@@ -4017,17 +4299,26 @@ int main(int argc, char **argv)
         if (slash && slash != root) *slash = 0; else snprintf(root, sizeof root, "/");
     }
 
+    int smooth = 1;
+    if (desk_mode) smooth = desk_prepare();     /* before SDL starts: the window's kind and a see-through look */
     if (SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
-    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 1);
-    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 4);
+    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, smooth);
+    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, smooth ? 4 : 0);
+    if (desk_mode) SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 8);
     char title[PATH_MAX + 16];
     if (save_mode) snprintf(title, sizeof title, "%s - Atlas", save_title);
+    else if (desk_mode) snprintf(title, sizeof title, "Desktop");
     else snprintf(title, sizeof title, "Atlas - %s", root);
-    SDL_Window *win = SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, win_w, win_h,
-                                       SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
+    int wflags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI, wx = SDL_WINDOWPOS_CENTERED, wy = SDL_WINDOWPOS_CENTERED;
+    if (desk_mode) {                            /* the whole screen, every monitor */
+        ndmon = desk_mons(dmon, DESK_MONS, &dscreen_w, &dscreen_h);
+        win_w = dscreen_w; win_h = dscreen_h; wx = 0; wy = 0;
+        wflags = SDL_WINDOW_OPENGL | SDL_WINDOW_BORDERLESS | SDL_WINDOW_ALLOW_HIGHDPI;
+    }
+    SDL_Window *win = SDL_CreateWindow(title, wx, wy, win_w, win_h, (Uint32)wflags);
     if (!win) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
     if (save_mode) {
         SDL_SysWMinfo wm;
@@ -4043,6 +4334,21 @@ int main(int argc, char **argv)
         SDL_RaiseWindow(win);
     }
     the_win = win;
+    if (desk_mode) {
+        desk_window(win);
+        SDL_SysWMinfo wmi;
+        SDL_VERSION(&wmi.version);
+        if (SDL_GetWindowWMInfo(win, &wmi) && wmi.subsystem == SDL_SYSWM_X11) desk_xwin = (unsigned long)wmi.info.x11.window;
+        ssize_t sl = readlink("/proc/self/exe", desk_self, sizeof desk_self - 1);
+        desk_self[sl > 0 ? sl : 0] = 0;
+        if (!desk_self[0]) snprintf(desk_self, sizeof desk_self, "atlas");
+        render_desktop(1);
+        actions_desktop(1);
+        preview_desk_mark = desk_mark;
+        preview_alias = desk_icon;
+        panel_on = 0; first_fit = 0;
+        show_hidden = desk_arrange()->hidden;
+    }
     dl_init();
     SDL_GLContext gl = SDL_GL_CreateContext(win);
     if (!gl) { fprintf(stderr, "OpenGL 3.3: %s\n", SDL_GetError()); return 1; }
@@ -4052,8 +4358,9 @@ int main(int argc, char **argv)
     render_init();
     if (text_init()) return 1;
 
-    unsigned wake = SDL_RegisterEvents(6), wake_watch = wake + 1, wake_thumb = wake + 2, wake_drives = wake + 3,
-             wake_xfer = wake + 4, wake_share = wake + 5;
+    unsigned wake = SDL_RegisterEvents(7), wake_watch = wake + 1, wake_thumb = wake + 2, wake_drives = wake + 3,
+             wake_xfer = wake + 4, wake_share = wake + 5, wake_desk = wake + 6;
+    if (desk_mode) desk_watch(wake_desk);
     tree_init(&tree);
     orders_load();
     netscan = scan_start_net(wake, network_path);
@@ -4076,7 +4383,7 @@ int main(int argc, char **argv)
     preview_init(&tree, wake_thumb);
     if (watch_init(wake_watch)) fprintf(stderr, "atlas: can't watch for changes on disk\n");
     if (drives_init(wake_drives)) fprintf(stderr, "atlas: can't watch for drives coming and going\n");
-    if (!save_mode) {
+    if (!save_mode && !desk_mode) {
         char self[PATH_MAX];
         ssize_t sl = readlink("/proc/self/exe", self, sizeof self - 1);
         self[sl > 0 ? sl : 0] = 0;
@@ -4085,10 +4392,13 @@ int main(int argc, char **argv)
     refresh_islands();
 
     if (save_mode) start_edit(E_SAVE, NONE, save_name, 0);
-    int dirty = 1, dragging = 0, button = 0, down_x = 0, down_y = 0;
+    if (want_connect) start_edit(E_CONNECT, NONE, "", 0);
+    double started = now();
     double prev = now();
     double spots_saved = 0;
     while (running) {
+        if (dsig_quit) break;
+        if (desk_mode && !editing && !ow_mode && !SDL_IsTextInputActive()) SDL_StartTextInput();   /* typing picks an icon by name */
         if (layout_spots_moved && now() - spots_saved > 3) {   /* where folders stand: kept for next time */
             layout_spots_moved = 0; spots_saved = now();
             spots_save(&tree);
@@ -4103,6 +4413,7 @@ int main(int argc, char **argv)
         if (notice[0] && now() - notice_at > 6) { notice[0] = 0; dirty = 1; }
         if (editing) dirty = 1;
         for (; have; have = SDL_PollEvent(&ev)) {
+            if (desk_mode && desk_event(&ev)) continue;
             switch (ev.type) {
             case SDL_QUIT: running = 0; break;   /* in save mode: cancelled */
             case SDL_WINDOWEVENT:
@@ -4329,9 +4640,11 @@ int main(int argc, char **argv)
                     SDL_SetCursor(SDL_GetDefaultCursor());
                     break;
                 }
-                if (confirm && !menu_open) {        /* delete for good? */
+                if (confirm && !menu_open) {        /* delete for good? run it? */
                     if (k == SDLK_RETURN || k == SDLK_KP_ENTER) do_confirm(1);
                     else if (k == SDLK_ESCAPE) do_confirm(0);
+                    else if (confirm == Q_RUN && k == SDLK_t) button_press(B_TERM);
+                    else if (confirm == Q_RUN && k == SDLK_d) button_press(B_SHOW);
                     break;
                 }
                 if (!menu_open && ops_copying()) {   /* a name's taken: the box's keys */
@@ -4395,6 +4708,7 @@ int main(int argc, char **argv)
                 if (ctrl && k == SDLK_a) { select_all_here(); break; }
                 if (ctrl && k == SDLK_l) { start_goto(); break; }
                 if (ctrl && shift && k == SDLK_n) { do_new_folder(at != NONE ? folder_of(at) : here()); break; }
+                if (k == SDLK_DELETE && shift) { ask_purge_any(at); break; }
                 if (k == SDLK_DELETE) { do_trash(at); break; }
                 if (k == SDLK_F2) { do_rename(at); break; }
                 if (k == SDLK_F9) { panel_on = !panel_on; need_pick = 1; break; }
@@ -4457,6 +4771,7 @@ int main(int argc, char **argv)
                 if (ev.type == wake) { if (scan_merge(scanner, &tree) + scan_merge(netscan, &tree)) tree_changed = 1; }
                 else if (ev.type == wake_thumb) { if (preview_take(&scene)) dirty = 1; }
                 else if (ev.type == wake_xfer) dirty = 1;
+                else if (ev.type == wake_desk) { relayout_soon(); dirty = 1; }
                 else if (ev.type == wake_share) {
                     char **p = NULL;
                     int cut = 0, n = xshare_take(&p, &cut);
@@ -4529,6 +4844,10 @@ int main(int argc, char **argv)
             else if (first_fit) fly_to_node(0);
             if (first_fit && !scan_busy(scanner)) first_fit = 0;
         }
+        if (want_trash && t - started > 0.5) {     /* atlas --trash: once it's in, the Trash's list, as its button does */
+            want_trash = 0; trash_on = 1; panel_on = 1; inspect(NONE); panel_scroll = 0; need_pick = 1; dirty = 1;
+        }
+        if (want_network && t - started > 1.5) { want_network = 0; first_fit = 0; go_network(); }   /* the places it knows are in by now */
         if (marks_changed) { apply_marks(); render_upload(&scene); marks_changed = 0; dirty = 1; }
         if (anim_t < 1) {
             anim_t += (t - prev) / 0.7;
@@ -4546,22 +4865,25 @@ int main(int argc, char **argv)
         static double last_want;
         if (want_previews && anim_t >= 1 && t - last_want > 0.2) {
             float e[3];
-            preview_update(&scene, view_proj(e), view_w(), win_h);
+            preview_update(&scene, desk_mode ? desk_vp(e) : view_proj(e), view_w(), win_h);
             want_previews = 0; last_want = t;
         }
         {                                         /* downloads: look now and then, even when nothing moves */
             static double dl_look;
-            if (!save_mode && t - dl_look > 0.5) { dl_look = t; if (dl_live || dl_scan(dls, 16)) dirty = 1; }
+            if (!save_mode && !desk_mode && t - dl_look > 0.5) { dl_look = t; if (dl_live || dl_scan(dls, 16)) dirty = 1; }
         }
         if (arc_live || dl_live || sel_rays_shown || pins_shown) dirty = 1;   /* things moving: keep drawing */
         if (!dirty) continue;
 
         float eye[3];
-        Mat4 vp = view_proj(eye);
+        Mat4 vp = desk_mode ? desk_vp(eye) : view_proj(eye);
+        if (desk_mode) { ui_x = (float)dmon[0].x; ui_y = (float)dmon[0].y; ui_w = (float)dmon[0].w; ui_h = (float)dmon[0].h; }
+        else { ui_x = 0; ui_y = 0; ui_w = (float)view_w(); ui_h = (float)win_h; }
         static Mat4 last_vp;
         if (memcmp(&vp, &last_vp, sizeof vp)) { last_vp = vp; want_previews = 1; }
         card_update();
         build_rows();
+        if (need_pick && desk_mode) { desk_pick(vp); need_pick = 0; }
         if (need_pick) {          /* the list, or the landscape (not over the bars) */
             int over_bar = mouse_y < 34 || mouse_y > win_h - 66 ||
                            (box_x1 > 0 && mouse_x >= box_x0 && mouse_x <= box_x1 && mouse_y >= box_y0 && mouse_y <= box_y1);
@@ -4578,34 +4900,50 @@ int main(int argc, char **argv)
             need_pick = 0;
         }
         uint32_t lit = carrying != NONE || dropping ? drop_target() : hover != NONE ? hover : drv_hover != NONE ? drv_hover : save_mode ? NONE : marked;
-        render_scene(vp, eye, cam.dist, lit, focus, view_w(), win_h);
+        if (desk_mode) lit = carrying != NONE || dropping ? desk_drop_on() : hover != NONE ? hover : dspec_hover;
+        render_scene(vp, eye, desk_mode ? 1e6f : cam.dist, lit, desk_mode ? NONE : focus, view_w(), win_h);
         draw_transfer(vp, view_w(), win_h);
-        if (!save_mode) draw_downloads(vp, view_w(), win_h);
+        if (!save_mode && !desk_mode) draw_downloads(vp, view_w(), win_h);
         if (ghost_shown()) {
             const Node *g = &tree.n[ghost];
             render_rays(vp, g->x, node_y(g) + PLATFORM_H + g->h, g->z, g->w, g->d);
         }
         draw_sel_rays(vp);
-        if (!save_mode) draw_pins(vp, view_w(), win_h);
+        if (!save_mode && !desk_mode) draw_pins(vp, view_w(), win_h);
         glViewport(0, 0, win_w, win_h);
-        draw_labels(vp);
+        if (desk_mode) desk_labels(); else draw_labels(vp);
         draw_transfer_pct(vp);
-        draw_downloads_pct(vp);
-        draw_panel();
+        if (!desk_mode) draw_downloads_pct(vp);
+        if (!desk_mode) draw_panel();
+        else if (dcard != NONE && tree_alive(&tree, dcard)) {   /* Properties, on the desktop: the card by itself */
+            text_rect(dcard_x - 1, dcard_y - 1, PANEL_W + 2, (float)card_h() + 2, (const uint8_t[4]){79, 227, 255, 160});
+            draw_card(dcard_x, dcard_y);
+        }
         if (pic_state == PV_READY) {            /* over the card, under any menu */
             text_flush(win_w, win_h);
-            render_picture((float)(panel_x() + 4 + (PANEL_W - 4 - pic_w) / 2), (float)(34 + 12 + (pic_space() - pic_h) / 2), win_w, win_h);
+            if (desk_mode) render_picture(dcard_x + 4 + (PANEL_W - 4 - pic_w) / 2.0f, dcard_y + 12 + (pic_space() - pic_h) / 2.0f, win_w, win_h);
+            else render_picture((float)(panel_x() + 4 + (PANEL_W - 4 - pic_w) / 2), (float)(34 + 12 + (pic_space() - pic_h) / 2), win_w, win_h);
         }
-        draw_hud();
+        if (!desk_mode) draw_hud();
+        else if (editing) {                     /* renaming: the box at the icon; anything else: on the main screen */
+            DItem *it = editing == E_RENAME ? desk_item(edit_target) : NULL;
+            float bx = it ? it->cx - 280 : ui_x + (ui_w - 560) / 2, oy = it ? it->ly - 51 : ui_y;
+            int m = it ? dmon_at(it->cx, it->cy, 0) : 0;
+            if (m < 0) m = 0;
+            if (bx < dmon[m].x + 8) bx = (float)dmon[m].x + 8;
+            if (bx + 568 > dmon[m].x + dmon[m].w) bx = (float)(dmon[m].x + dmon[m].w) - 568;
+            draw_edit(bx, oy);
+        }
         draw_box();
         draw_menu();
-        draw_carry();
+        if (desk_mode) { desk_carry_ghost(); desk_carry_words(); } else draw_carry();
         draw_notice();
         text_flush(win_w, win_h);
         SDL_GL_SwapWindow(win);
         dirty = 0;
     }
     if (layout_spots_moved) spots_save(&tree);
+    if (desk_mode) desk_pos_save();
     for (int k = 0; k < narch; k++) if (arch_file[k][0]) archive_unmount(arch_file[k]);   /* open archives: let go of them */
     preview_stop();
     scan_stop(scanner);
