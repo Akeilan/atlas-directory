@@ -2,3 +2,4 @@ atlas
 *.o
 __pycache__/
 *.pyc
+tests/bin/

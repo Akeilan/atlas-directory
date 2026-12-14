@@ -10,7 +10,29 @@ atlas: $(SRC) $(wildcard src/*.h) $(wildcard src/*.inc)
 
 clean:
 	rm -f atlas
+	rm -rf tests/bin
 .PHONY: clean
+
+# Tests that need no window: make test. Each one makes its own temp folder and
+# removes it again; the Trash test points XDG_DATA_HOME there.
+TESTS = tests/bin/test_tree tests/bin/test_layout tests/bin/test_slow tests/bin/test_trash
+test: $(TESTS)
+	@fail=0; for t in $(TESTS); do $$t || fail=1; done; \
+	if [ $$fail = 0 ]; then echo "all tests passed"; else echo "TESTS FAILED"; exit 1; fi
+.PHONY: test
+
+tests/bin/test_tree: tests/test_tree.c tests/check.h src/tree.c src/tree.h
+	@mkdir -p tests/bin
+	$(CC) $(CFLAGS) -o $@ tests/test_tree.c src/tree.c
+tests/bin/test_layout: tests/test_layout.c tests/check.h src/layout.c src/layout.h src/tree.c src/tree.h
+	@mkdir -p tests/bin
+	$(CC) $(CFLAGS) -o $@ tests/test_layout.c src/layout.c src/tree.c -lm
+tests/bin/test_slow: tests/test_slow.c tests/check.h src/slow.c src/slow.h
+	@mkdir -p tests/bin
+	$(CC) $(CFLAGS) -o $@ tests/test_slow.c src/slow.c $(LDLIBS)
+tests/bin/test_trash: tests/test_trash.c tests/check.h src/trash.c src/trash.h
+	@mkdir -p tests/bin
+	$(CC) $(CFLAGS) -o $@ tests/test_trash.c src/trash.c
 
 # put it in your own menu (no root needed)
 install: atlas
