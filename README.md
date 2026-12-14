@@ -404,10 +404,11 @@ windmills (their sails turn while you look about), code glasshouses full of
 tomatoes, music a village hall, videos a striped show tent, everything else a
 garden shed. Each door is painted the file's colour, with its symbol on it.
 Folders are gardens behind dry-stone walls with flower borders; the roads are
-dirt lanes, with a humpbacked stone bridge wherever one crosses another; a drive's gauge is a cabbage patch, filling with tomatoes when the
-drive is nearly full. Round the village the meadow rolls into hills, with
-groves of oaks and apple trees, bushes, boulders, ponds, and sheep grazing in
-the clearings. Copies are carried by villagers with baskets, moves by
+dirt lanes, with a humpbacked stone bridge wherever one crosses another; a
+drive's gauge is a cabbage patch, filling with tomatoes when the drive is
+nearly full. Round the village the meadow rolls into hills, with groves of oaks
+and apple trees, bushes, boulders, ponds, and sheep grazing in the clearings;
+far off, all the way round, snow-capped mountains stand in the summer haze. Copies are carried by villagers with baskets, moves by
 two with a chest, downloads by a running post-boy. It goes best with the Village
 layout.
 

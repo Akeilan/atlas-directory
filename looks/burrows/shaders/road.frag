@@ -26,7 +26,7 @@ void main(){
     vec3 c = done ? mix(vec3(1.0, 0.86, 0.45), col, 0.35) : vec3(0.46, 0.36, 0.24);
     vec3 under = vec3(0.66, 0.53, 0.36);
     vec3 cc = mix(mix(under, vec3(1.0, 0.9, 0.6), done ? halo : 0.0), c, lamp);
-    o = vec4(mix(cc, L_BACKGROUND, fog(wpos)), 1.0); return;
+    o = vec4(mix(cc, mix(L_BACKGROUND, vec3(0.42, 0.62, 0.25), 0.32), fog(wpos)), 1.0); return;
   }
   float side = across < 0.0 ? -1.0 : 1.0;
   float wob = (vn2(vec2(along*0.8, side*7.0)) - 0.5)*0.26 + (vn2(vec2(along*3.7, side*3.0)) - 0.5)*0.1;
@@ -47,4 +47,4 @@ void main(){
     dirt = mix(dirt, h2(c + 3.3) > 0.5 ? vec3(0.82, 0.77, 0.68) : vec3(0.48, 0.42, 0.35), (1.0 - smoothstep(0.16 - w, 0.16 + w, r))*0.9);
   }
   dirt *= mix(0.86, 1.0, smoothstep(0.0, 0.12, inside));      // darker where the grass starts
-  o = vec4(mix(dirt, L_BACKGROUND, fog(wpos)), 1.0); }
+  o = vec4(mix(dirt, mix(L_BACKGROUND, vec3(0.42, 0.62, 0.25), 0.32), fog(wpos)), 1.0); }

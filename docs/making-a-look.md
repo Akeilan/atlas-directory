@@ -295,6 +295,19 @@ things it uses that Expedition doesn't:
 Copies come in baskets, moves in a chest between two villagers, downloads by
 a running post-boy (`[carriers]`).
 
+### The sky
+
+A look may have a `shaders/sky.frag` of its own (Solar has none). Atlas draws
+it first, over the whole window, behind everything: it gets `in vec3 ray`
+(the way out from the eye through that point; normalise it), `uniform vec3
+eye` and `uniform vec2 fogd` (where the fog starts, and over how far, as the
+other shaders have it), and writes `out vec4 o`. What it paints is out at
+the far plane: it turns as the view turns but never comes nearer. Burrows'
+paints a summer sky with soft clouds, three ranges of mountains round the
+horizon (a pale far range, a snow-capped high range, green-blue foothills,
+mist at their feet), and below the horizon the meadow on out into the haze,
+since the ground itself ends at the far plane.
+
 ### Scenery
 
 A look can scatter models over the open ground: trees, hills, rocks, ponds,

@@ -343,6 +343,15 @@ char *look_shader(const char *file, int previews, int solar)
     return g_string_free(s, FALSE);
 }
 
+char *look_own_shader(const char *file)
+{
+    if (!dir) return NULL;
+    char *p = g_build_filename(dir, "shaders", file, NULL);
+    int has = g_file_test(p, G_FILE_TEST_IS_REGULAR);
+    g_free(p);
+    return has ? look_shader(file, 0, 0) : NULL;
+}
+
 const char *look_font(void) { return font_; }
 int look_ink_lines(void) { return ink; }
 const char *look_symbol_font(int *bold) { if (bold) *bold = sbold; return sfont_; }

@@ -41,6 +41,7 @@ int         look_list(char ***ids, char ***names);
 void        look_list_free(char **ids, char **names, int n);
 
 char       *look_shader(const char *file, int previews, int solar);   /* "box.frag": its text, ready to compile (solar: Solar's); free it */
+char       *look_own_shader(const char *file);   /* the same, only if the look has one of its own (none built in); NULL: none */
 int         look_ink_lines(void);                 /* [look] lines = ink: glows and rays darken, as ink on paper */
 /* [shapes]: the model a kind of file is drawn as, the path of the look's
  * meshes/<name>.obj, or NULL for a block. kind: LK_FOLDER + the file's cat
