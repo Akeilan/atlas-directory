@@ -249,7 +249,7 @@ from boxes, sloping blocks, pyramids, roofs and columns:
 | image | a pyramid |
 | video | a stepped pyramid, with a shrine on top |
 | audio | an obelisk on its plinth |
-| document | a temple: columns, a pitched roof |
+| document | a temple: columns, a pitched roof, its symbol on the front steps |
 | code | a ziggurat |
 | archive | a mastaba (a tomb) |
 | program | a pylon gateway |

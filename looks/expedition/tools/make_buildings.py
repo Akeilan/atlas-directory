@@ -155,19 +155,41 @@ def obelisk():                                   # music: an obelisk on a broad 
     return m, "an obelisk on its plinth"
 
 
-def temple():                                    # documents: columns on a stepped base, a pitched roof
+def stairs(m, x0, x1, zf, zb, height, n, symbol=False):
+    """a flight of n steps up from the ground at zf to height at zb. symbol: laid
+    across all the treads and risers as one square, like a mosaic on the stair"""
+    dz, dy = (zf - zb) / n, height / n
+    path = (zf - zb) + height                   # front bottom to back top, over the steps
+    s = min(x1 - x0, path) * 0.88
+    u0, p0 = (x0 + x1) / 2 - s / 2, (path - s) / 2
+
+    def uv(pts):
+        return [((x - u0) / s, 1 - ((zf - z) + y - p0) / s) for x, y, z in pts] if symbol else None
+
+    for k in range(n):
+        za, zc, ya, yc = zf - k * dz, zf - (k + 1) * dz, k * dy, (k + 1) * dy
+        riser = [(x0, ya, za), (x1, ya, za), (x1, yc, za), (x0, yc, za)]
+        tread = [(x0, yc, za), (x1, yc, za), (x1, yc, zc), (x0, yc, zc)]
+        m.face(riser, uv(riser))
+        m.face(tread, uv(tread))
+        m.face([(x0, 0, zc), (x0, 0, za), (x0, yc, za), (x0, yc, zc)])            # the stair's sides
+        m.face([(x1, 0, za), (x1, 0, zc), (x1, yc, zc), (x1, yc, za)])
+
+
+def temple():                                    # documents: columns on a raised floor, a pitched roof, steps up the front
     m = Model()
-    for k, (h, i) in enumerate([(0.1, 0.0), (0.1, 0.035), (0.1, 0.07)]):
-        m.frustum(-0.5 + i, 0.5 - i, -0.42 + i, 0.42 - i, k * 0.1, k * 0.1 + h)
-    y = 0.3
+    zb, zf, y = -0.5, 0.14, 0.3                  # the temple stands at the back; its steps come forward to 0.5
+    for k, i in enumerate([0.0, 0.03, 0.06]):    # the floor it stands on, in three courses
+        m.frustum(-0.5 + i, 0.5 - i, zb + i, zf, k * 0.1, k * 0.1 + 0.1)
+    stairs(m, -0.4, 0.4, 0.5, zf, y, 3, symbol=True)
     xs = [-0.34, -0.115, 0.115, 0.34]
-    for z in (0.26, -0.26):
+    for z in (0.05, -0.38):
         for x in xs:
             m.column(x, z, 0.045, y, y + 0.75)
-    m.frustum(-0.25, 0.25, -0.2, 0.12, y, y + 0.75)                              # the inner room
-    m.frustum(-0.42, 0.42, -0.34, 0.34, y + 0.75, y + 0.92)                      # the beam on the columns
-    m.gable(-0.45, 0.45, -0.37, 0.37, y + 0.92, y + 1.32, symbol=True)
-    return m, "a temple with columns and a pitched roof"
+    m.frustum(-0.25, 0.25, -0.3, -0.04, y, y + 0.75)                             # the inner room
+    m.frustum(-0.42, 0.42, -0.45, 0.11, y + 0.75, y + 0.92)                      # the beam on the columns
+    m.gable(-0.45, 0.45, -0.48, 0.14, y + 0.92, y + 1.3)
+    return m, "a temple with columns, a pitched roof and steps up the front"
 
 
 def ziggurat():                                  # code: broad terraces, a stair up the middle
