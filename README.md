@@ -237,12 +237,14 @@ its "Always use it for this kind" box. Right-click: **Who may use it…** too.
 for **Open a terminal here**: the terminal the desktop is set to use (the same
 setting Nemo reads; gnome-terminal here) opens in that folder.
 
-**Typing a path:** Ctrl+L (or right-click the ground: Go to a path…) opens a
-box holding where you are, marked: type over it, or press End to add to it.
+**Typing a path:** click the address at the top (or Ctrl+L, or right-click the
+ground: Go to a path…) and it becomes a box you type in, holding where you are,
+marked: type over it, or press End to add to it.
 ~ is your home folder, a path without a leading / starts where you are, and
 Tab finishes a name as far as it's certain. Enter flies there: a folder opens,
-a file is picked out with its details. A folder that isn't on this map (the
-map starts at your start folder) opens in a new window. An address such as
+a file is picked out with its details. A folder that isn't on the map (the
+system's: `/usr`, `/etc`…) or a hidden one shows in the list on the right, the
+map left as it is. An address such as
 `sftp://me@host` or `\\server\share` connects, as Connect to a server does.
 
 **New files:** right-click the ground (or a folder) for **New file here…**
