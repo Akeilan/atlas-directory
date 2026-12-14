@@ -386,7 +386,7 @@ static void fit_all(void)
     focus = 0;
     float cx = (scene.minx + scene.maxx) / 2, cz = (scene.minz + scene.maxz) / 2, top = 0;
     for (int k = 0; k < nisl; k++) if (isl[k].sky && !bury_on()) top = fmaxf(top, net_y() + 2);   /* the network up in the sky: in view too */
-    if (top > 0) {                              /* back off till every corner of it all is on screen */
+    {                                           /* back off till every corner of it all is on screen (a round map's near edge too) */
         Cam c = cam;
         c.tx = cx; c.tz = cz; c.ty = top / 2;
         for (int it = 0; it < 40; it++) {
@@ -405,9 +405,7 @@ static void fit_all(void)
         }
         fly_to(cx, cz, dist);
         cam_to.ty = top / 2;
-        return;
     }
-    fly_to(cx, cz, dist);
 }
 
 static int ignore_x_error(Display *d, XErrorEvent *e) { (void)d; (void)e; return 0; }
@@ -445,7 +443,7 @@ int main(int argc, char **argv)
     if (argc > 2 && !strncmp(argv[1], "--net-", 6)) return network_helper(argc, argv);   /* connecting, for the window */
     /* the desktop's icons open these: the Computer (the whole map), the Trash, the network,
      * connecting to a server, an archive opened in place */
-    int want_trash = 0, want_network = 0, want_connect = 0;
+    int want_trash = 0, want_network = 0, want_connect = 0, want_open_all = 0;
     if (argc > 1 && !strcmp(argv[1], "--desktop-quit")) {
         int r = desk_stop();
         if (r < 0) fprintf(stderr, "atlas: couldn't stop the desktop\n");
@@ -455,6 +453,10 @@ int main(int argc, char **argv)
     else if (argc > 1 && !strcmp(argv[1], "--computer")) argv[1] = "";
     else if (argc > 1 && !strcmp(argv[1], "--trash")) { want_trash = 1; argv[1] = ""; }
     else if (argc > 1 && !strcmp(argv[1], "--network")) { want_network = 1; argv[1] = ""; }
+    else if (argc > 1 && !strcmp(argv[1], "--open-all")) {   /* the whole map, this once: of home, or of the folder given */
+        want_open_all = 1;
+        if (argc > 2) { argv++; argc--; } else argv[1] = "";
+    }
     else if (argc > 1 && !strcmp(argv[1], "--connect")) { want_connect = 1; argv[1] = ""; }
     else if (argc > 2 && !strcmp(argv[1], "--open")) { reveal_open = 1; argv++; argc--; }
     else if (argc > 2 && !strcmp(argv[1], "--select")) { select_given = 1; argv++; argc--; }   /* folders too: picked out in their parent */
@@ -1101,6 +1103,13 @@ int main(int argc, char **argv)
         }
         if (want_trash && t - started > 0.5) {     /* atlas --trash: once it's in, the Trash's list, as its button does */
             want_trash = 0; trash_on = 1; panel_on = 1; inspect(NONE); panel_scroll = 0; need_pick = 1; dirty = 1;
+        }
+        if (want_open_all && t - started > 0.5 && !scan_busy(scanner)) {   /* atlas --open-all: every folder here open (not the network's, nor archives) */
+            want_open_all = 0; first_fit = 0;
+            for (uint32_t i = 0; i < tree.count; i++)
+                if (tree_alive(&tree, i) && tree.n[i].kind == K_DIR && tree.n[i].collapsed && !tree.n[i].net && !tree.n[i].arch && !tree.n[i].inarch)
+                    open_dir(i);
+            relayout(); tree_changed = 0; last_layout = t; fit_all(); dirty = 1; need_pick = 1;
         }
         if (want_network && t - started > 1.5) { want_network = 0; first_fit = 0; go_network(); }   /* the places it knows are in by now */
         if (marks_changed) { apply_marks(); render_upload(&scene); marks_changed = 0; dirty = 1; }
