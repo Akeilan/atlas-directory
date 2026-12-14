@@ -347,11 +347,13 @@ const char *look_font(void) { return font_; }
 int look_ink_lines(void) { return ink; }
 const char *look_symbol_font(int *bold) { if (bold) *bold = sbold; return sfont_; }
 
-/* [carriers] copy / move: what walks a copy or a move along the roads, from
+/* [carriers] copy / move / download: what carries it along the roads, from
  * meshes/carriers/<name>.obj; NULL: Solar's spinning blocks */
-char *look_carrier(int move)
+char *look_carrier(int which)
 {
-    const char *key = move ? "move" : "copy";
+    static const char *KEY[CARRIES] = {"copy", "move", "download"};
+    if (which < 0 || which >= CARRIES) return NULL;
+    const char *key = KEY[which];
     char *name = dir && mine ? g_key_file_get_string(mine, "carriers", key, NULL) : NULL;
     if (!name) return NULL;
     char *file = g_strdup_printf("%s.obj", g_strstrip(name));

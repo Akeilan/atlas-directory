@@ -6,7 +6,7 @@
 
 void     render_init(void);
 void     render_look(void);                           /* the look changed: its shaders again */
-int      render_carrier(int move);                     /* the look's model walking a copy (0) or move (1), or 0 */
+int      render_carrier(int which);                    /* the look's model carrying a CARRY_COPY, _MOVE, _DOWNLOAD, or 0 */
 void     render_carriers(Mat4 vp, const Box *b, int n, int m);
 int      render_trail(Mat4 vp, const float *P, int n, float base, float from, float to, float inked);   /* 0: the look has none */
 void     render_digs(const Box *d, uint32_t n);         /* the network's digs (bury.c), kept till the next */
