@@ -4,6 +4,7 @@
  * One line per folder, "ox oz file:///...", in ~/.local/state/atlas/places.
  * Folders not in the picture right now (a drive that's out, say) keep theirs. */
 #include "spots.h"
+#include "layouts.h"
 #include <glib.h>
 #include <glib/gstdio.h>
 #include <limits.h>
@@ -14,11 +15,20 @@
 typedef struct { float ox, oz; } Spot2;
 static GHashTable *known;                       /* path -> Spot2 */
 
-static char *file_path(void) { return g_build_filename(g_get_user_state_dir(), "atlas", "places", NULL); }
+/* each layout keeps its own: City's in "places", another's in "places-<its id>" */
+static char *file_path(void)
+{
+    if (!strcmp(layout_id(), "city")) return g_build_filename(g_get_user_state_dir(), "atlas", "places", NULL);
+    char *name = g_strdup_printf("places-%s", layout_id());
+    char *p = g_build_filename(g_get_user_state_dir(), "atlas", name, NULL);
+    g_free(name);
+    return p;
+}
 
 void spots_load(void)
 {
     if (!known) known = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+    g_hash_table_remove_all(known);              /* another layout's, after a change of layout */
     char *f = file_path(), *text = NULL;
     if (g_file_get_contents(f, &text, NULL, NULL)) {
         char **lines = g_strsplit(text, "\n", -1);

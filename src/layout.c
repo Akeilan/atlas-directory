@@ -1,5 +1,8 @@
-#include "look.h"
-#include "layout.h"
+/* Atlas: City, the layout Atlas has always had: folders as platforms along
+ * roads, the drives on islands in a plus around the computer, the network in
+ * the sky. A layout like any other (atlas_layout.h): built into Atlas, and as
+ * layouts/city.so to show how one is made. */
+#include "atlas_layout.h"
 #include <math.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -14,20 +17,14 @@
 #define LINE_Y    0.12f
 #define MARK_STRIP 1.3f   /* along a drive base's front, for the eject button and marks */
 
-/* each kind's colour comes from the look: [files] in look.ini, in the order of C_DIR..C_OTHER */
-void layout_colour(const Node *n, uint8_t rgb[3])
-{
-    const uint8_t *c = LB(LK_FOLDER + (n->cat < C_COUNT ? n->cat : C_OTHER));
-    float k = n->hidden ? 0.55f : 1.0f;
-    for (int i = 0; i < 3; i++) rgb[i] = (uint8_t)(c[i] * k);
-}
+static const AtlasHost *H;                  /* what Atlas offers: the tree's names, the look */
 
 static int shown(const Node *n, int show_hidden) { return show_hidden || !n->hidden; }
 
 /* Size is shown on a curve, not to scale: every 1000x more data adds about one
  * block width. Blocks stay low so their labels can be read from above. */
-float file_foot(uint64_t size) { return 0.45f + 0.32f * log10f(1.0f + (float)size / 1000.0f); }
-float file_height(uint64_t size) { return 0.25f + 0.06f * log10f(1.0f + (float)size); }
+static float file_foot(uint64_t size) { return 0.45f + 0.32f * log10f(1.0f + (float)size / 1000.0f); }
+static float file_height(uint64_t size) { return 0.25f + 0.06f * log10f(1.0f + (float)size); }
 
 /* ---- arranging a platform: by name, newest first, or in groups by type ---------- */
 
@@ -47,11 +44,11 @@ static int cmp_type(const void *pa, const void *pb)
     uint32_t a = *(const uint32_t *)pa, b = *(const uint32_t *)pb;
     const Node *x = &ST->n[a], *y = &ST->n[b];
     if (x->kind != y->kind) return x->kind < y->kind ? -1 : 1;
-    const char *tx = tree_type(ST, a), *ty = tree_type(ST, b);
+    const char *tx = H->type(ST, a), *ty = H->type(ST, b);
     int d = strcasecmp(tx, ty);
     if (d) return d;
     if (!*tx && x->cat != y->cat) return x->cat < y->cat ? -1 : 1;
-    d = strcasecmp(tree_name(ST, a), tree_name(ST, b));
+    d = strcasecmp(H->name(ST, a), H->name(ST, b));
     return d ? d : by_place(a, b);
 }
 
@@ -71,7 +68,7 @@ static uint32_t nruns, cap_runs;
 
 static void grow(void **p, uint32_t *cap, uint32_t need, size_t sz);
 
-uint32_t *layout_files(const Tree *t, uint32_t dir, int show_hidden, uint32_t *count)
+static uint32_t *city_files(const Tree *t, uint32_t dir, int show_hidden, uint32_t *count)
 {
     static uint32_t *ids, *tmp, cap, captmp;
     uint32_t n = 0;
@@ -89,7 +86,7 @@ uint32_t *layout_files(const Tree *t, uint32_t dir, int show_hidden, uint32_t *c
 
     qsort(ids, n, sizeof *ids, cmp_type);
     for (uint32_t k = 0; k < n; k++) {
-        if (nruns && tree_same_type(t, ids[k], runs[nruns - 1].id)) { runs[nruns - 1].n++; continue; }
+        if (nruns && H->same_type(t, ids[k], runs[nruns - 1].id)) { runs[nruns - 1].n++; continue; }
         grow((void **)&runs, &cap_runs, nruns + 1, sizeof *runs);
         runs[nruns++] = (Run){k, 1, ids[k]};
     }
@@ -142,7 +139,7 @@ static void pack_files(Tree *t, Scene *s, uint32_t i, int show_hidden)
 {
     Node *n = &t->n[i];
     uint32_t count;
-    uint32_t *ids = layout_files(t, i, show_hidden, &count);
+    uint32_t *ids = city_files(t, i, show_hidden, &count);
     float strip = n->parent == NONE && i != 0 ? MARK_STRIP : 0;   /* a drive's base: room in front for its marks */
     float left = n->x - n->w / 2 + MARGIN, front = n->z + n->d / 2 - MARGIN - strip, w = 0, d = 0;
     if (n->order != O_TYPE) pack_rows(t, ids, count, left, front, s != NULL, &w, &d);
@@ -159,7 +156,7 @@ static void pack_files(Tree *t, Scene *s, uint32_t i, int show_hidden)
             if (x > 0 && x + gw > roww) { z += rowd + AISLE; x = 0; rowd = 0; }
             if (s) {
                 uint8_t rgb[3];
-                layout_colour(&t->n[runs[r].id], rgb);
+                H->kind_colour(&t->n[runs[r].id], rgb);
                 pack_rows(t, ids + runs[r].at, runs[r].n, left + x, front - z, 1, &gw, &gd);
                 add_box(s, left + x + gw / 2, PLATFORM_H, front - z - gd / 2, gw + 0.1f, PATCH_H, gd + 0.1f, rgb, 128, i);
                 grow((void **)&s->groups, &s->cap_groups, s->ngroups + 1, sizeof *s->groups);
@@ -319,7 +316,7 @@ static void place_self(Tree *t, Scene *s, uint32_t i, float x, float z, int show
     Node *n = &t->n[i];
     n->x = x; n->z = z; n->h = PLATFORM_H;
     uint8_t rgb[3];
-    layout_colour(n, rgb);
+    H->kind_colour(n, rgb);
     add_box(s, x, 0, z, n->w, PLATFORM_H, n->d, rgb, 128, i);
     grow((void **)&s->dirs, &s->cap_dirs, s->ndirs + 1, sizeof(uint32_t));
     s->dirs[s->ndirs++] = i;
@@ -342,7 +339,7 @@ static void place_self(Tree *t, Scene *s, uint32_t i, float x, float z, int show
     for (uint32_t c = n->first; c != NONE; c = t->n[c].next) {
         Node *fn = &t->n[c];
         if (fn->kind == K_DIR || !shown(fn, show_hidden)) continue;
-        layout_colour(fn, rgb);
+        H->kind_colour(fn, rgb);
         add_box(s, fn->x, PLATFORM_H, fn->z, fn->w, fn->h, fn->d, rgb, fn->ghost ? 253 : 255, c);   /* 253: the shader makes it glow */
     }
 }
@@ -534,9 +531,6 @@ static void occ_put(Occ *o, const Sub *u, float xt)  /* what it takes up, with i
     }
 }
 
-int (*layout_spot_get)(uint32_t id, float *ox, float *oz);
-int layout_spots_moved;
-
 static void move_span(Tree *t, Scene *s, Mark m, Mark e, float dx, float dz, int show_hidden);
 static float place_children(Tree *t, Scene *s, uint32_t i, float mid, int show_hidden);
 
@@ -582,7 +576,7 @@ static float place_children(Tree *t, Scene *s, uint32_t i, float mid, int show_h
         for (int k = 0; k < nk && keep; k++) {
             Sub *u = &sub[k];
             Node *kn = &t->n[u->id];
-            if (!kn->has_spot && layout_spot_get && layout_spot_get(u->id, &kn->ox, &kn->oz)) kn->has_spot = 1;
+            if (!kn->has_spot && H->spot_get(u->id, &kn->ox, &kn->oz)) kn->has_spot = 1;
             if (!kn->has_spot) { keep = 0; break; }
             int row = (int)lroundf(-kn->oz / OB) - SPUR;
             float x = xt + kn->ox;
@@ -709,7 +703,7 @@ static float place_children(Tree *t, Scene *s, uint32_t i, float mid, int show_h
             if (fabsf(u->x - xt) > st[a].reach) st[a].reach = fabsf(u->x - xt);
         }
         float ox = u->x - xt, oz = -(u->row + SPUR) * OB;
-        if (!kn->has_spot || fabsf(kn->ox - ox) > 0.01f || fabsf(kn->oz - oz) > 0.01f) layout_spots_moved = 1;
+        if (!kn->has_spot || fabsf(kn->ox - ox) > 0.01f || fabsf(kn->oz - oz) > 0.01f) H->spots_moved();
         kn->has_spot = 1; kn->ox = ox; kn->oz = oz;
         float front = top - (u->row + SPUR) * OB;
         move_span(t, s, u->m, u->e, u->x, front, show_hidden);
@@ -788,8 +782,8 @@ static void place_tree(Tree *t, Scene *s, uint32_t r, float x, int show_hidden)
 /* the gauge along a base's front edge, the symbol on its corner, its ground */
 static void dress_island(Scene *s, Island *is, int k)
 {
-    const uint8_t *cyan = LB(LK_DRIVE), *pink = LB(LK_ALERT);
-    const uint8_t *ground = is->offline ? LB(LK_DRIVE_OFFLINE) : cyan;   /* offline: faded */
+    const uint8_t *cyan = H->colour(LK_DRIVE), *pink = H->colour(LK_ALERT);
+    const uint8_t *ground = is->offline ? H->colour(LK_DRIVE_OFFLINE) : cyan;   /* offline: faded */
     float front = -1e30f, back = 1e30f;
     is->x0 = 1e30f; is->x1 = -1e30f;
     for (int p = 0; p < is->nparts; p++) {
@@ -994,7 +988,7 @@ static float slide_in(const Rect *there, uint32_t nthere, const Rect *mine, uint
 /* the computer the drives belong to, at the hub, facing the way you came in */
 static void add_computer(Scene *s, float x, float z)
 {
-    const uint8_t *cyan = LB(LK_DRIVE), *pink = LB(LK_ALERT), *blue = LB(LK_HUB_DESK);
+    const uint8_t *cyan = H->colour(LK_DRIVE), *pink = H->colour(LK_ALERT), *blue = H->colour(LK_HUB_DESK);
     add_box(s, x, 0, z, 9.0f, 0.3f, 7.0f, blue, 128, HUB_ID);                        /* the desk */
     add_box(s, x + 3.0f, 0.3f, z - 0.6f, 1.6f, 3.6f, 3.4f, cyan, 255, HUB_ID);      /* the tower */
     add_box(s, x - 0.9f, 0.3f, z - 1.2f, 0.5f, 1.3f, 0.5f, cyan, 255, HUB_ID);      /* the stand */
@@ -1109,7 +1103,7 @@ static void place_sky(Tree *t, Scene *s, Island *isl, int nisl, Rect **placed, u
     }
 }
 
-void layout_build(Tree *t, Scene *s, int show_hidden, Island *isl, int nisl)
+static void city_build(Tree *t, Scene *s, int show_hidden, Island *isl, int nisl)
 {
     s->nboxes = s->nlines = s->ndirs = s->ngroups = s->nbeams = s->ndbeams = 0;
     s->minx = s->minz = 1e30f;
@@ -1260,7 +1254,7 @@ void layout_build(Tree *t, Scene *s, int show_hidden, Island *isl, int nisl)
 /* The search neighbourhood: every result on one base in front of the tree, in
  * rows like files on a platform. Copies share their node's id, so hovering and
  * the right-click menu work on the real file or folder. */
-void layout_search(Tree *t, Scene *s, const uint32_t *ids, uint32_t n, Spot *spots, Spot *base)
+static void city_search(Tree *t, Scene *s, const uint32_t *ids, uint32_t n, Spot *spots, Spot *base)
 {
     if (!n || !t->count) return;
     float area = 0;
@@ -1281,7 +1275,7 @@ void layout_search(Tree *t, Scene *s, const uint32_t *ids, uint32_t n, Spot *spo
     (void)root;                                      /* beside the start folder's arm, on the left, level with its road */
     base->x = s->arm[0].lo - 6 - base->w / 2;
     base->z = s->arm[0].front - base->d / 2;
-    const uint8_t *pink = LB(LK_ALERT);
+    const uint8_t *pink = H->colour(LK_ALERT);
     add_box(s, base->x, 0, base->z, base->w, PLATFORM_H, base->d, pink, 128, SEARCH_BASE);
 
     float left = base->x - base->w / 2 + 1.5f, front = base->z + base->d / 2 - 1.5f;
@@ -1297,11 +1291,35 @@ void layout_search(Tree *t, Scene *s, const uint32_t *ids, uint32_t n, Spot *spo
         sp->w = sp->d = sz;
         sp->h = dir ? PLATFORM_H : file_height(r->size);
         uint8_t rgb[3];
-        layout_colour(r, rgb);
+        H->kind_colour(r, rgb);
         add_box(s, sp->x, PLATFORM_H, sp->z, sz, sp->h, sz, rgb, dir ? 128 : 255, ids[k]);
         x += cell; if (cell > rowd) rowd = cell; if (x > maxw) maxw = x;
     }
     if (base->x - base->w / 2 < s->minx) s->minx = base->x - base->w / 2;
     if (base->x + base->w / 2 > s->maxx) s->maxx = base->x + base->w / 2;
     if (base->z + base->d / 2 > s->maxz) s->maxz = base->z + base->d / 2;
+}
+
+/* ---- the layout, to Atlas ---------------------------------------------------------- */
+
+static const AtlasLayout CITY = {
+    ATLAS_LAYOUT_VERSION, "city", "City",
+    "Folders as platforms along roads; drives on islands round the computer; the network in the sky",
+    city_build, city_search, city_files,
+};
+
+/* built into Atlas as city_layout; as a library of its own, atlas_layout_v1 */
+#ifdef CITY_BUILTIN
+const AtlasLayout *city_layout(const AtlasHost *host);
+const AtlasLayout *city_layout(const AtlasHost *host)
+#else
+__attribute__((visibility("default"))) const AtlasLayout *atlas_layout_v1(const AtlasHost *host);
+__attribute__((visibility("default"))) const AtlasLayout *atlas_layout_v1(const AtlasHost *host)
+#endif
+{
+    if (!host || host->version != ATLAS_LAYOUT_VERSION || host->node_size != sizeof(Node) || host->tree_size != sizeof(Tree)
+        || host->scene_size != sizeof(Scene) || host->island_size != sizeof(Island) || host->box_size != sizeof(Box))
+        return NULL;                            /* built for another Atlas */
+    H = host;
+    return &CITY;
 }

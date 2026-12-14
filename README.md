@@ -334,6 +334,22 @@ run on the graphics card, so one from someone else can change how Atlas looks
 but can't run programs.
 `ATLAS_LOOK=<name> atlas` tries one without choosing it.
 
+## Layouts
+
+Where everything stands (the platforms, roads and islands) comes from a layout.
+City, the one described above, is built in. Another layout is a shared library
+in `~/.local/lib/atlas/layouts/<name>.so` (or `/usr/local/lib/atlas/layouts`,
+`/usr/lib/atlas/layouts`); right-click the ground and choose **Layout…** to
+switch. Each layout remembers where folders stood in its own file, and the choice
+stays for next time (`~/.config/atlas/layout`). `ATLAS_LAYOUT=<name or path>
+atlas` tries one without choosing it.
+
+`src/atlas_layout.h` is the interface (version 1): what Atlas gives a layout and
+what the layout fills in. City is written against it like any other
+(`src/layout.c`), and `make layouts/city.so` builds it as a library on its own,
+the way to build one of yours; `make test` checks City both ways. Unlike a look,
+a layout is a program: install only ones you trust.
+
 ## A network drive that stops answering
 
 A share on another computer (opened through gvfs, or mounted as cifs, nfs, sshfs

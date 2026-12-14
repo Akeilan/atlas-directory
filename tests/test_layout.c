@@ -1,8 +1,11 @@
-/* layout.c without a window: the order a folder's files are read in (by name,
- * newest first, by type), and that the platform lays them out in that order,
- * front-left first, row after row going back. */
+/* City (layout.c) without a window: the order a folder's files are read in (by
+ * name, newest first, by type), and that the platform lays them out in that
+ * order, front-left first, row after row going back. Built twice: once with City
+ * built in, once (LIB) loading layouts/city.so through atlas_layout.h, the way
+ * any layout is loaded. */
 #define _GNU_SOURCE
 #include "../src/layout.h"
+#include "../src/layouts.h"
 #include "check.h"
 #include <math.h>
 #include <stdlib.h>
@@ -22,6 +25,13 @@ static const char *order(const Tree *t, uint32_t dir, int show_hidden)
 
 int main(void)
 {
+#ifdef LIB
+    CHECK_EQ(layout_use(LIB), 0);              /* the library loads, and is the one used */
+    CHECK_STR(layout_id(), "city");
+    CHECK_STR(layout_name(), "City");
+#else
+    CHECK_STR(layout_id(), "city");            /* built in */
+#endif
     Tree t;
     tree_init(&t);
     uint32_t root = tree_add(&t, NONE, "/w", K_DIR, 0, 0, 0);
@@ -103,9 +113,26 @@ int main(void)
         free(s.boxes); free(s.lines); free(s.beams); free(s.dbeams); free(s.dirs); free(s.groups);
     }
 
-    /* bigger files stand on bigger, taller blocks */
-    CHECK(file_foot(1000000) > file_foot(1000));
-    CHECK(file_height(1000000) > file_height(1000));
+    /* bigger files stand on bigger, taller blocks: d.mp3 (3 MB) and g (4 bytes) */
+    {
+        Scene s;
+        memset(&s, 0, sizeof s);
+        t.n[root].order = O_NAME;
+        layout_build(&t, &s, 0, NULL, 0);
+        uint32_t big = NONE, small = NONE;
+        for (uint32_t i = 0; i < t.count; i++) {
+            if (!strcmp(tree_name(&t, i), "d.mp3")) big = i;
+            if (!strcmp(tree_name(&t, i), "g")) small = i;
+        }
+        CHECK(big != NONE && small != NONE);
+        CHECK(t.n[big].w > t.n[small].w);
+        CHECK(t.n[big].h > t.n[small].h);
+        free(s.boxes); free(s.lines); free(s.beams); free(s.dbeams); free(s.dirs); free(s.groups);
+    }
 
+#ifdef LIB
+    return check_done("layout lib");
+#else
     return check_done("layout");
+#endif
 }

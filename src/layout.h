@@ -100,8 +100,6 @@ extern int (*layout_spot_get)(uint32_t id, float *ox, float *oz);   /* where it 
 extern int layout_spots_moved;                                      /* set when a folder gets a new spot */   /* isl[0]: the start folder's */
 uint32_t *layout_files(const Tree *t, uint32_t dir, int show_hidden, uint32_t *n);   /* in the folder's order; valid until the next call */
 void layout_colour(const Node *n, uint8_t rgb[3]);
-float file_height(uint64_t size);
-float file_foot(uint64_t size);
 void  layout_search(Tree *t, Scene *s, const uint32_t *ids, uint32_t n, Spot *spots, Spot *base);
 
 #endif

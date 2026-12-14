@@ -429,6 +429,7 @@ static void go_network(void)
 int main(int argc, char **argv)
 {
     look_init();                                /* the look: colours first, shaders and fonts once there's a window */
+    layout_init();                              /* the layout: City, or a library */
     ui_colours();
     {                                           /* once: what was kept under the old name (Filescape) */
         char *was = g_build_filename(g_get_user_state_dir(), "filescape", NULL);

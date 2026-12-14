@@ -14,16 +14,22 @@ src/look_builtin.h: $(LOOK) tools/embed.sh
 	tools/embed.sh $(LOOK) > $@
 
 atlas: $(SRC) $(wildcard src/*.h) $(wildcard src/*.inc) src/look_builtin.h
-	$(CC) $(CFLAGS) -o $@ $(SRC) $(LDLIBS)
+	$(CC) $(CFLAGS) -DCITY_BUILTIN -o $@ $(SRC) $(LDLIBS) -ldl
+
+# City as a layout library of its own: how any layout is built (atlas_layout.h).
+# Atlas doesn't need it (City is built in); the tests load it to check the interface.
+layouts/city.so: src/layout.c src/layout.h src/atlas_layout.h src/tree.h src/look.h
+	@mkdir -p layouts
+	$(CC) $(CFLAGS) -fPIC -shared -fvisibility=hidden -o $@ src/layout.c -lm
 
 clean:
-	rm -f atlas src/look_builtin.h
+	rm -f atlas src/look_builtin.h layouts/city.so
 	rm -rf tests/bin
 .PHONY: clean
 
 # Tests that need no window: make test. Each one makes its own temp folder and
 # removes it again; the Trash test points XDG_DATA_HOME there.
-TESTS = tests/bin/test_tree tests/bin/test_layout tests/bin/test_slow tests/bin/test_trash
+TESTS = tests/bin/test_tree tests/bin/test_layout tests/bin/test_layout_lib tests/bin/test_slow tests/bin/test_trash
 test: $(TESTS)
 	@fail=0; for t in $(TESTS); do $$t || fail=1; done; \
 	if [ $$fail = 0 ]; then echo "all tests passed"; else echo "TESTS FAILED"; exit 1; fi
@@ -32,9 +38,14 @@ test: $(TESTS)
 tests/bin/test_tree: tests/test_tree.c tests/check.h src/tree.c src/tree.h
 	@mkdir -p tests/bin
 	$(CC) $(CFLAGS) -o $@ tests/test_tree.c src/tree.c
-tests/bin/test_layout: tests/test_layout.c tests/check.h src/layout.c src/layout.h src/tree.c src/tree.h src/look.c src/look.h src/look_builtin.h
+LAYOUT_TEST = tests/test_layout.c tests/check.h src/layout.c src/layout.h src/atlas_layout.h src/layouts.c src/layouts.h \
+              src/tree.c src/tree.h src/look.c src/look.h src/look_builtin.h
+tests/bin/test_layout: $(LAYOUT_TEST)
 	@mkdir -p tests/bin
-	$(CC) $(CFLAGS) -o $@ tests/test_layout.c src/layout.c src/tree.c src/look.c $(LDLIBS)
+	$(CC) $(CFLAGS) -DCITY_BUILTIN -o $@ tests/test_layout.c src/layout.c src/layouts.c src/tree.c src/look.c $(LDLIBS) -ldl
+tests/bin/test_layout_lib: $(LAYOUT_TEST) layouts/city.so
+	@mkdir -p tests/bin
+	$(CC) $(CFLAGS) -DCITY_BUILTIN -DLIB='"layouts/city.so"' -o $@ tests/test_layout.c src/layout.c src/layouts.c src/tree.c src/look.c $(LDLIBS) -ldl
 tests/bin/test_slow: tests/test_slow.c tests/check.h src/slow.c src/slow.h
 	@mkdir -p tests/bin
 	$(CC) $(CFLAGS) -o $@ tests/test_slow.c src/slow.c $(LDLIBS)
