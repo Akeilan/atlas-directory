@@ -366,12 +366,12 @@ void fly_to_node(uint32_t i)
         float wx, wz;
         arm_world(&scene, a, lx, (nearz + farz) / 2, &wx, &wz);
         fly_to(wx, wz, size + 8);
-        cam_to.ty = node_y(n);
+        cam_to.ty = place_y(n);
         face_arm(a);
     } else {
         focus = n->parent;
         fly_to(n->x, n->z, 7 + n->h);
-        cam_to.ty = node_y(n);
+        cam_to.ty = place_y(n);
         face_arm(n->arm);
     }
 }
@@ -385,7 +385,7 @@ static void fit_all(void)
     if (wx / 2 / half * 1.15f > dist) dist = wx / 2 / half * 1.15f;
     focus = 0;
     float cx = (scene.minx + scene.maxx) / 2, cz = (scene.minz + scene.maxz) / 2, top = 0;
-    for (int k = 0; k < nisl; k++) if (isl[k].sky) top = SKY_Y + 2;   /* the network up in the sky: in view too */
+    for (int k = 0; k < nisl; k++) if (isl[k].sky && !bury_on()) top = SKY_Y + 2;   /* the network up in the sky: in view too */
     if (top > 0) {                              /* back off till every corner of it all is on screen */
         Cam c = cam;
         c.tx = cx; c.tz = cz; c.ty = top / 2;
@@ -422,7 +422,7 @@ static int dirty = 1, dragging = 0, button = 0, down_x = 0, down_y = 0;   /* the
 static void go_network(void)
 {
     for (int k = 0; k < nisl; k++)
-        if (isl[k].sky) { fly_to((isl[k].x0 + isl[k].x1) / 2, (isl[k].z0 + isl[k].z1) / 2, 60); cam_to.ty = SKY_Y; return; }
+        if (isl[k].sky) { fly_to((isl[k].x0 + isl[k].x1) / 2, (isl[k].z0 + isl[k].z1) / 2, 60); cam_to.ty = net_y(); return; }
     start_edit(E_CONNECT, NONE, "", 0);
 }
 
@@ -1161,7 +1161,7 @@ int main(int argc, char **argv)
         if (!save_mode && !desk_mode) draw_downloads(vp, view_w(), win_h);
         if (ghost_shown()) {
             const Node *g = &tree.n[ghost];
-            render_rays(vp, g->x, node_y(g) + PLATFORM_H + g->h, g->z, g->w, g->d);
+            render_rays(vp, g->x, deck_y(g) + g->h, g->z, g->w, g->d);
         }
         draw_sel_rays(vp);
         if (!save_mode && !desk_mode) draw_pins(vp, view_w(), win_h);

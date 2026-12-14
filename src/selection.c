@@ -157,6 +157,8 @@ void relayout(void)
     layout_gen++;
     orders_apply(&tree);
     layout_build(&tree, &scene, show_hidden, isl, nisl);
+    bury(&scene, isl, nisl);                     /* the network underground, if the look says so */
+    { uint32_t nd; const Box *d = bury_digs(&nd); render_digs(d, nd); }
     if (nresults) layout_search(&tree, &scene, results, nresults, spots, &sbase);
     apply_marks();
     render_upload(&scene);

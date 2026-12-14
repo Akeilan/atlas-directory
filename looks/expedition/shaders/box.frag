@@ -64,6 +64,63 @@ vec3 pit(){
   return c;
 }
 
+// The network's dig (col.a 248, with network = underground in look.ini): terraces
+// of earth stepping down to the rock its places stand on, the inmost with the
+// tunnel's mouth facing the computer; and the shaft by the computer, boarded.
+vec3 dig(){
+  float what = floor(col.r*255.0 + 0.5);
+  vec3 a = abs(vn);
+  float seed = col.g*97.0 + col.b*13.0;
+  if (vn.y < -0.5) {                                           // a floor: trodden earth
+    vec2 g = wpos.xz;
+    float n = noise(g.x*1.7 + noise(g.y*1.3)*2.0);
+    vec3 c = mix(vec3(0.60,0.47,0.31), vec3(0.52,0.40,0.26), n);
+    if (what > 0.5 && what < 1.5) c *= 0.45;                   // the shaft's bottom: dark
+    float h = (g.x - g.y)*5.0, hp = fwidth(h);
+    c = mix(c, c*0.75, (1.0 - smoothstep(0.1, 0.1 + 1.5*hp, abs(fract(h) - 0.5)))*0.35);
+    return c;
+  }
+  float along = a.x > 0.5 ? lpos.z*sz.z : lpos.x*sz.x, len = a.x > 0.5 ? sz.z : sz.x;
+  float up = lpos.y*sz.y, down = (1.0 - lpos.y)*sz.y;
+  float light = max(dot(-vn, normalize(vec3(0.4,1.0,0.6))), 0.0) + 0.25;
+  vec3 c;
+  if (what > 0.5 && what < 1.5) {                              // the shaft: boards, and a post at each corner
+    float b = fract(up*3.2), bp = fwidth(up*3.2);
+    c = mix(vec3(0.55,0.40,0.24), vec3(0.47,0.33,0.19), noise(along*2.0 + floor(up*3.2)*7.1));
+    c = mix(c, vec3(0.25,0.17,0.10), 1.0 - smoothstep(0.04, 0.04 + 1.5*bp, min(b, 1.0 - b)));
+    float post = min(along, len - along);
+    c = mix(c, vec3(0.36,0.25,0.14), 1.0 - smoothstep(0.16, 0.16 + fwidth(post), post));
+    c *= mix(0.35, 1.0, smoothstep(0.0, sz.y, up));            // darker going down
+  } else {                                                     // a terrace's wall: bands of soil
+    float band = noise(wpos.y*4.0 + noise(along*0.6 + seed)*1.6);
+    vec3 soil = mix(vec3(0.70,0.56,0.38), vec3(0.47,0.35,0.22), smoothstep(0.0, 9.0, -wpos.y));
+    c = mix(L_BACKGROUND, soil, 0.6 + 0.3*band);
+    float stone = step(0.94, h1(floor(along*5.0) + floor(wpos.y*5.0)*37.0 + seed));
+    c = mix(c, soil*0.55, stone*0.6);
+    float g = (along + wpos.y)*6.0, hp = fwidth(g);
+    c = mix(c, soil*0.6, (1.0 - smoothstep(0.1, 0.1 + 1.5*hp, abs(fract(g) - 0.5)))*smoothstep(0.9, 0.3, light)*0.5);
+  }
+  c *= 0.8 + 0.2*min(light, 1.0);
+  if (what > 1.5) {                                            // the tunnel's mouth, in the wall facing the computer
+    float w = what - 2.0;
+    bool here = (w < 0.5 && vn.x < -0.5) || (w > 0.5 && w < 1.5 && vn.x > 0.5) ||
+                (w > 1.5 && w < 2.5 && vn.z < -0.5) || (w > 2.5 && vn.z > 0.5);
+    if (here) {
+      float dx = along - col.g*len, r = 0.75;
+      float top = 0.9 + sqrt(max(r*r - dx*dx, 0.0));
+      float inside = step(abs(dx), r) * step(up, top);
+      float e = min(r - abs(dx), top - up);                    // to the arch's edge
+      vec3 dark = mix(vec3(0.10,0.07,0.04), vec3(0.22,0.15,0.09), smoothstep(0.0, 1.6, up));
+      c = mix(c, dark, inside);
+      c = mix(c, vec3(0.20,0.13,0.07), (1.0 - smoothstep(0.04, 0.04 + 1.5*fwidth(e), abs(e)))*step(up, top + 0.1));
+    }
+  }
+  float e = min(down, min(along, len - along));                // the rim, and the corners, inked
+  e += (noise(along*3.0 + down*3.0 + seed) - 0.5)*0.03;
+  c = mix(c, vec3(0.24,0.17,0.10), 1.0 - smoothstep(0.03, 0.03 + 1.2*fwidth(e), e));
+  return c;
+}
+
 // A folder's floor, when it's a dig: string pegged out in metre squares, as an
 // excavator would, over the trodden earth.
 vec3 strings(vec3 c, vec2 uv, vec2 ext){
@@ -80,6 +137,7 @@ vec3 strings(vec3 c, vec2 uv, vec2 ext){
 void main(){
   if (mesh > 0) { o = vec4(mix(building(), L_BACKGROUND, fog(wpos)), 1.0); return; }
   if (abs(col.a*255.0 - 249.0) < 0.5) { o = vec4(mix(pit(), L_BACKGROUND, fog(wpos)), 1.0); return; }
+  if (abs(col.a*255.0 - 248.0) < 0.5) { o = vec4(mix(dig(), L_BACKGROUND, fog(wpos)), 1.0); return; }
   bool platform = col.a < 0.75;
   vec3 a = abs(vn);
   vec2 uv = a.x > 0.5 ? lpos.zy*sz.zy : a.y > 0.5 ? lpos.xz*sz.xz : lpos.xy*sz.xy;
@@ -105,7 +163,7 @@ void main(){
   }
   vec3 c = mix(paper, ink, hatch*0.6);
   c *= 0.93 + 0.07*light;
-  if (platform && vn.y > 0.5 && L_SINK > 0.0) c = strings(c, uv, ext);
+  if (platform && vn.y > 0.5 && L_SINK > 0.0 && wpos.y < -0.05) c = strings(c, uv, ext);   // only where it is sunk: not the desk, not the desktop
   vec3 pic = texture(tiles, vec3(lpos.xz, float(max(layer, 0)))).rgb;
   bool symbol = layer >= L_PREVIEWS;
   if (symbol && vn.y > 0.5) c = mix(c, ink*0.9, pic.g);                       // the symbol, inked
@@ -127,7 +185,15 @@ void main(){
     c = mix(mix(L_BACKGROUND, L_SAVING, 0.25*p), L_SAVING, line); }
   if (abs(a255-251.0) < 0.5) {                                                // a drive's island: a card, its edge dashed
     float dash = step(0.4, fract((uv.x + uv.y)*0.9));
-    c = mix(L_ISLAND*(0.94 + 0.06*light), ink, line*dash*0.8) - (id == hover ? vec3(0.04) : vec3(0.0)); }
+    c = mix(L_ISLAND*(0.94 + 0.06*light), ink, line*dash*0.8) - (id == hover ? vec3(0.04) : vec3(0.0));
+    if (vn.y < 0.5 && wpos.y < -1.0) {                                        // underground: the rock the network's on
+      float crack = noise(wpos.y*2.5 + noise((wpos.x + wpos.z)*0.9)*2.0);
+      vec3 rock = mix(vec3(0.66,0.58,0.46), vec3(0.52,0.45,0.35), crack);
+      float k = fract(wpos.y*1.4 + noise((wpos.x + wpos.z)*1.3)*0.4), kp = fwidth(wpos.y*1.4);
+      rock = mix(rock, vec3(0.30,0.22,0.14), (1.0 - smoothstep(0.03, 0.03 + 1.5*kp, min(k, 1.0 - k)))*0.7);
+      rock = mix(rock, rock*0.7, hatch*1.4);
+      c = mix(rock*(0.8 + 0.2*light), ink, line*0.9);
+    } }
   if (abs(a255-250.0) < 0.5) c = mix(L_BACKGROUND, col.rgb, 0.12 + 0.6*line); // a gauge's empty track
   if (abs(a255-252.0) < 0.5) {                                                // a base not mounted: a pencilled outline
     float dash = step(0.45, fract((uv.x + uv.y)*1.4));

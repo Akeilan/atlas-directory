@@ -79,6 +79,14 @@ static int road_to_hub(uint32_t r, float *P, int max)
         for (int p = 0; p < isl[k].nparts; p++) {
             if (isl[k].root[p] != r) continue;
             const Island *is = &isl[k];
+            if (is->sky && bury_on()) {             /* along its road, out through the tunnel and up the shaft */
+                float Q[6][3];
+                int m = bury_path(k, Q);
+                if (max < 2 + m) return 0;
+                P[n * 3] = is->base_x[p]; P[n * 3 + 1] = net_y() + PLATFORM_H; P[n * 3 + 2] = is->road_z; n++;
+                for (int j = 0; j < m; j++, n++) memcpy(P + n * 3, Q[j], sizeof Q[j]);
+                return n;
+            }
             if (is->sky) {                          /* along its road to the beam, and down it to the computer */
                 if (max < 6) return 0;
                 float pts[4][3] = {{is->base_x[p], SKY_Y + PLATFORM_H, is->road_z}, {is->sky_bx, SKY_Y + PLATFORM_H, is->road_z},

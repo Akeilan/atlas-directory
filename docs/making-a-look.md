@@ -304,6 +304,34 @@ Expedition's folders are excavation sites. The walls are bands of soil,
 darker going down, with a few stones and pencil strokes on the shaded side.
 The floors are earth, pegged out in squares with red string.
 
+### The network underground
+
+Network places float up in the sky in Solar. A look can put them underground
+instead:
+
+```ini
+[look]
+network = underground
+```
+
+Each network place then stands on a rock in a dig of its own: three terraces
+of earth step down to the rock, and the rock is as wide as everything on it.
+A shaft behind the computer's desk goes down, and the connection comes out
+through a tunnel's mouth in the dig's inmost wall, on the side facing the
+shaft. The beams become ropes, from the computer down the shaft and out of
+the tunnel to the place's road, dashed and faded when the place is offline
+as before. Labels, picking, flying there and the copy arcs follow.
+
+The terraces and the shaft come to `box.frag` as blocks seen from inside,
+with `col.a` at 248 (out of 255). `col.r` says what each is: 0 a terrace,
+1/255 the shaft, and 2/255 to 5/255 the inmost terrace with the tunnel's mouth in
+its wall at −x, +x, −z or +z. `col.g` says where along that wall the mouth
+is (0 to 1). A wall's floor faces down in `vn`. The rock is the place's
+island (251), reaching down to the dig's floor.
+
+Expedition draws the terraces as soil, the shaft boarded with timber, a dark
+arched tunnel mouth, and the rock's sides as stone.
+
 ## 9. Pictures
 
 In box.frag, a tile below `L_PREVIEWS` is a picture's thumbnail. Solar shows it

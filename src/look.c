@@ -371,6 +371,14 @@ float look_road_width(void)
     return w > 0.05f && w < 20 ? w : 1.0f;
 }
 
+int look_network_underground(void)
+{
+    char *v = value("look", "network");
+    int u = v && !g_ascii_strcasecmp(g_strstrip(v), "underground");
+    g_free(v);
+    return u;
+}
+
 float look_sink(void)
 {
     char *v = value("look", "sink");
