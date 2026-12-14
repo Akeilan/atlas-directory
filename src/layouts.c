@@ -182,7 +182,12 @@ int layout_list(char ***idsp, char ***namesp)
 void layout_build(Tree *t, Scene *s, int show_hidden, Island *isl, int nisl)
 {
     for (int k = 0; k < nisl; k++) memset(isl[k].base_z, 0, sizeof isl[k].base_z);   /* a layout that doesn't say: on z = 0 */
+    s->net_y = SKY_Y;                                                                    /* ...and the network up in the sky */
     L()->build(t, s, show_hidden, isl, nisl);
 }
 void layout_search(Tree *t, Scene *s, const uint32_t *ids, uint32_t n, Spot *spots, Spot *base) { L()->search(t, s, ids, n, spots, base); }
 uint32_t *layout_files(const Tree *t, uint32_t dir, int show_hidden, uint32_t *n) { return L()->files(t, dir, show_hidden, n); }
+int layout_way(const Tree *t, const Scene *s, const Island *isl, int nisl, uint32_t from, uint32_t to, float *xyz, int max)
+{
+    return L()->way ? L()->way(t, s, isl, nisl, from, to, xyz, max) : 0;
+}

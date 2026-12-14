@@ -48,6 +48,11 @@ static int street_path(uint32_t b, uint32_t g, float *P, int max)
         chain[nc++] = a;
     }
     if (!nc || max < 2 + 3 * nc) return 0;
+    int m = layout_way(&tree, &scene, isl, nisl, b, g, P, max);
+    if (m > 1) {                                    /* the layout's own roads: on the deck over its ground */
+        for (int j = 0; j < m; j++) P[j * 3 + 1] += deck_base();
+        return m;
+    }
     const Node *p = &tree.n[b];
     int a = p->arm;                                 /* worked out in its arm's frame */
     float y = deck_y(p);               /* up in the sky, for the network */
@@ -87,9 +92,18 @@ static int road_to_hub(uint32_t r, float *P, int max)
                 for (int j = 0; j < m; j++, n++) memcpy(P + n * 3, Q[j], sizeof Q[j]);
                 return n;
             }
+            static float W[3 * 200];
+            int m = layout_way(&tree, &scene, isl, nisl, NONE, r, W, 200);
+            if (m > 1 && max >= m) {                /* the layout's own road: it runs from the hub, so backwards */
+                for (int j = 0; j < m; j++) {
+                    memcpy(P + j * 3, W + (m - 1 - j) * 3, 3 * sizeof *P);
+                    P[j * 3 + 1] += deck_base();
+                }
+                return m;
+            }
             if (is->sky) {                          /* along its road to the beam, and down it to the computer */
                 if (max < 6) return 0;
-                float pts[4][3] = {{is->base_x[p], SKY_Y + deck_base(), is->road_z}, {is->sky_bx, SKY_Y + deck_base(), is->road_z},
+                float pts[4][3] = {{is->base_x[p], net_y() + deck_base(), is->road_z}, {is->sky_bx, net_y() + deck_base(), is->road_z},
                                    {scene.hubx + 3.0f, 4.0f, scene.hubz - 0.6f}, {scene.hubx, deck_base(), scene.hubz}};
                 for (int j = 0; j < 4; j++, n++) memcpy(P + n * 3, pts[j], sizeof pts[j]);
                 return n;
@@ -217,7 +231,7 @@ static int carrier_at(const float *P, int n, float s, float size, float stride, 
     float yaw = dx * dx + dz * dz > 1e-8f ? atan2f(dx, dz) : 0;
     float step = s / (size * stride);            /* stride: a pace, in heights */
     *out = (Box){a[0], a[1] - deck_base(), a[2], size, size, size,   /* routes keep a folder's top over the ground */
-                 (uint8_t)((int)lroundf(yaw / 6.2831853f * 256) & 255), (uint8_t)((int)(step * 256) & 255), 0, 247, NONE};
+                 (uint8_t)((int)lroundf(yaw / 6.2831853f * 256) & 255), (uint8_t)((int)(step * 256) & 255), 0, 247, NONE, 0, 0};
     return 1;
 }
 

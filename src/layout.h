@@ -14,6 +14,9 @@ typedef struct {            /* one box, as the graphics card reads it */
     float w, h, d;
     uint8_t r, g, b, a;     /* a: 255 file, 128 folder platform */
     uint32_t id;
+    float yaw;              /* turned: radians from +z towards +x (0: square to the world) */
+    float bend;             /* bent round a circle: 1 / its radius, the circle's middle on the box's +z side
+                             * (its w along the circle, d across it); 0: straight */
 } Box;
 
 typedef struct { float x, y, z; } Vec3;
@@ -69,6 +72,7 @@ typedef struct {
     float minx, maxx, minz, maxz;
     Arm   arm[4];
     float hubx, hubz;
+    float net_y;                        /* how high the network's places stand: Atlas sets SKY_Y before each build */
 } Scene;
 
 static inline void arm_world(const Scene *s, int a, float lx, float lz, float *wx, float *wz)
@@ -96,9 +100,13 @@ static inline void node_front(const Scene *s, const Node *n, float *x, float *z)
     *z = n->z - m->fz * half;
 }
 
-void layout_build(Tree *t, Scene *s, int show_hidden, Island *isl, int nisl);
+void layout_build(Tree *t, Scene *s, int show_hidden, Island *isl, int nisl);   /* isl[0]: the start folder's */
 extern int (*layout_spot_get)(uint32_t id, float *ox, float *oz);   /* where it stood last run, if known */
-extern int layout_spots_moved;                                      /* set when a folder gets a new spot */   /* isl[0]: the start folder's */
+extern int layout_spots_moved;                                      /* set when a folder gets a new spot */
+/* the layout's own way by road from folder `from` to `to` inside it, or from
+ * the computer (from = NONE) to a place's top folder: x, y, z, from first (y:
+ * the ground's height under it). 0: the layout has none (Atlas finds City's way) */
+int layout_way(const Tree *t, const Scene *s, const Island *isl, int nisl, uint32_t from, uint32_t to, float *xyz, int max);
 uint32_t *layout_files(const Tree *t, uint32_t dir, int show_hidden, uint32_t *n);   /* in the folder's order; valid until the next call */
 void layout_colour(const Node *n, uint8_t rgb[3]);
 void  layout_search(Tree *t, Scene *s, const uint32_t *ids, uint32_t n, Spot *spots, Spot *base);

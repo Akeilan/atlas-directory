@@ -199,7 +199,7 @@ static void desk_box(float x, float y, float z, float w, float h, float d, const
         scene.cap_boxes = scene.cap_boxes ? scene.cap_boxes * 2 : 1024;
         scene.boxes = realloc(scene.boxes, scene.cap_boxes * sizeof *scene.boxes);
     }
-    scene.boxes[scene.nboxes++] = (Box){x, y, z, w, h, d, rgb[0], rgb[1], rgb[2], a, id};
+    scene.boxes[scene.nboxes++] = (Box){x, y, z, w, h, d, rgb[0], rgb[1], rgb[2], a, id, 0, 0};
 }
 
 static void desk_dir(uint32_t id)

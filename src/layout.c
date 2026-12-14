@@ -295,7 +295,7 @@ static void add_box(Scene *s, float x, float y, float z, float w, float h, float
                     const uint8_t rgb[3], uint8_t a, uint32_t id)
 {
     grow((void **)&s->boxes, &s->cap_boxes, s->nboxes + 1, sizeof(Box));
-    s->boxes[s->nboxes++] = (Box){x, y, z, w, h, d, rgb[0], rgb[1], rgb[2], a, id};
+    s->boxes[s->nboxes++] = (Box){x, y, z, w, h, d, rgb[0], rgb[1], rgb[2], a, id, 0, 0};
 }
 
 static void add_line(Scene *s, float x0, float z0, float x1, float z1)
@@ -1305,7 +1305,7 @@ static void city_search(Tree *t, Scene *s, const uint32_t *ids, uint32_t n, Spot
 static const AtlasLayout CITY = {
     ATLAS_LAYOUT_VERSION, "city", "City",
     "Folders as platforms along roads; drives on islands round the computer; the network in the sky",
-    city_build, city_search, city_files,
+    city_build, city_search, city_files, NULL,         /* the way by road: Atlas knows City's */
 };
 
 /* built into Atlas as city_layout; as a library of its own, atlas_layout_v1 */

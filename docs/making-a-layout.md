@@ -12,11 +12,13 @@ Atlas comes with:
 - **Terraces** (`examples/layouts/terraces.c`, about 300 lines): each folder's
   subfolders in a terrace behind it. It's the worked example in this guide,
   small on purpose: everything a layout must do, nothing more.
-- **Radial** (`examples/layouts/radial.c`, about 450 lines): a test layout.
+- **Radial** (`examples/layouts/radial.c`, about 530 lines): a test layout.
   The computer stands in the middle, the drives and network places on a ring
   round it. Each one's folders stand on the rings beyond, each folder in a
   wedge of the circle as wide as what's open under it needs, so roads never
-  cross. It's built the way Terraces is: `make layouts/radial.so`.
+  cross. Folders are arcs of their rings and files face the middle. The
+  network's places stand on raised plateaus. Copies follow its roads. It's
+  built the way Terraces is: `make layouts/radial.so`.
 
 A layout is a program. It runs inside Atlas, with Atlas's access to your files,
 so install only layouts you trust: your own, or ones whose source you've read.
@@ -54,7 +56,7 @@ static const AtlasHost *H;
 static const AtlasLayout TERRACES = {
     ATLAS_LAYOUT_VERSION, "terraces", "Terraces",
     "Each folder's subfolders in a terrace behind it (an example layout)",
-    terraces_build, terraces_search, terraces_files,
+    terraces_build, terraces_search, terraces_files, NULL,   /* NULL: no way of its own (section 6) */
 };
 
 const AtlasLayout *atlas_layout_v1(const AtlasHost *host)
@@ -149,6 +151,7 @@ And in the **Scene**:
 | `minx, maxx, minz, maxz` | the extent of it all: Atlas fits the view to it |
 | `arm[4]` | the frames things stand in |
 | `hubx, hubz` | where the computer is: copy and move arcs start there |
+| `net_y` | how high the network's places stand. Atlas sets it to `SKY_Y` (up in the sky) before each build; a layout can bring them lower. A look that puts the network underground only does so from the sky |
 
 A box's `a` says what it is. The look's shaders draw each kind differently:
 
@@ -157,6 +160,16 @@ A box's `a` says what it is. The look's shaders draw each kind differently:
 - 252: a drive that isn't mounted.
 - 251: a drive's island.
 - 250: a gauge's empty part.
+
+A box can also be turned and bent:
+
+- `yaw`: turned this far, in radians, from facing +z towards +x.
+- `bend`: bent round a circle, 1 / its radius. The circle's middle is on the
+  box's +z side: its `w` runs along the circle and its `d` across it. Radial's
+  folders are boxes bent round their rings.
+
+Both are 0 for a box square to the world, as all of City's and Terraces' are.
+The look's shaders turn and bend them, and so does picking.
 
 The scene's arrays belong to Atlas and are kept between calls. Set the counts to
 0 at the start, and grow the arrays with `realloc` as Terraces does in `grow()`.
@@ -248,7 +261,28 @@ Atlas lists a folder's files in this order in the panel on the right. Return the
 them. The array can be the layout's own; it only has to stay valid until the
 next call.
 
-## 6. Test it
+## 6. way: the roads copies take (optional)
+
+```c
+int way(const Tree *t, const Scene *s, const Island *isl, int nisl,
+        uint32_t from, uint32_t to, float *xyz, int max);
+```
+
+While a copy or a move is under way, Atlas draws it travelling by road. Without
+`way` (it's the last field of `AtlasLayout`, and can be `NULL`), Atlas works the
+route out City's way, which won't match another layout's roads.
+
+With it, Atlas asks the layout for two kinds of stretch:
+
+- From folder `from` out to folder `to` somewhere inside it.
+- From the computer (`from` is `NONE`) to a place's top folder.
+
+Write the points along your roads into `xyz` (x, y, z each, `from` first, `to`
+last, at most `max`) and return how many, or 0 to leave it to Atlas. `y` is the
+height of the ground there: Atlas stands what travels on it. See `radial_way`
+in Radial.
+
+## 7. Test it
 
 Add your layout to `make test` the way Terraces is in `tests/test_layout.c`:
 load it with `layout_use()`, build the test tree, and check what you care about.
@@ -258,7 +292,7 @@ Then try it on a real folder, with drives plugged in, a network place
 connected, a search, and folders opened and closed. Run Atlas from a terminal:
 if the layout can't be loaded, Atlas says why there, and uses City.
 
-## 7. What Terraces leaves out
+## 8. What Terraces leaves out
 
 These are the places to go further, and City shows how:
 
