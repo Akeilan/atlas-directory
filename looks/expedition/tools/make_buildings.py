@@ -10,7 +10,8 @@ block). Faces go anticlockwise seen from outside. The face that carries the
 file's symbol has texture coordinates: 0..1 is the symbol's square, upright
 as seen from the front (v = 0 at its top); the parts of the face outside the
 square are outside 0..1. All original shapes, built from boxes, frusta,
-prisms and columns."""
+prisms and columns. It also makes the carriers, who walk copies and moves
+along the trails (meshes/carriers/, named in look.ini's [carriers])."""
 import math, os, sys
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "meshes")
@@ -223,6 +224,43 @@ def pylon():                                     # programs: a gateway between t
     return m, "a pylon gateway"
 
 
+# ---- the carriers: who walks a copy or a move along the trails ([carriers] in
+# look.ini, in ../meshes/carriers/). They face +z, the way they walk; below
+# the hips (y < 0.35) is legs, which box.vert swings; no symbol.
+
+def figure(m, z, arms_up=False):
+    """a bearer standing at z: legs, a tunic, a head (and arms up to a load)"""
+    for x0, x1 in ((-0.09, -0.02), (0.02, 0.09)):
+        m.frustum(x0, x1, z - 0.04, z + 0.04, 0.0, 0.37)
+    m.frustum(-0.15, 0.15, z - 0.08, z + 0.08, 0.36, 0.64, inset=0.03)
+    m.frustum(-0.03, 0.03, z - 0.03, z + 0.03, 0.62, 0.67)
+    m.frustum(-0.06, 0.06, z - 0.06, z + 0.06, 0.66, 0.79, inset=0.01)
+    if arms_up:
+        for x0, x1 in ((-0.19, -0.13), (0.13, 0.19)):
+            m.frustum(x0, x1, z - 0.03, z + 0.03, 0.5, 0.86)
+
+
+def porter():
+    m = Model()
+    figure(m, 0.0, arms_up=True)
+    m.frustum(-0.15, 0.15, -0.11, 0.11, 0.82, 0.97)               # the crate on the head
+    m.frustum(-0.16, 0.16, -0.12, 0.12, 0.97, 1.0)                # and its lid
+    return m, "a porter, a crate on the head: a copy"
+
+
+def bearers():
+    m = Model()
+    figure(m, 0.3)
+    figure(m, -0.3)
+    m.frustum(0.08, 0.12, -0.48, 0.48, 0.64, 0.68)                # the pole, on their right shoulders
+    for z in (-0.1, 0.1):
+        m.frustum(0.09, 0.11, z - 0.01, z + 0.01, 0.57, 0.65)    # the ropes
+    m.frustum(-0.16, 0.16, -0.14, 0.14, 0.38, 0.58)               # the crate slung between them
+    return m, "two bearers, a crate slung from a pole between them: a move"
+
+
+CARRIERS = {"porter": porter, "bearers": bearers}
+
 SHAPES = {"pyramid": pyramid, "step-pyramid": step_pyramid, "obelisk": obelisk, "temple": temple,
           "ziggurat": ziggurat, "mastaba": mastaba, "pylon": pylon}
 
@@ -232,3 +270,8 @@ if __name__ == "__main__":
         m, about = make()
         m.write(os.path.join(OUT, name + ".obj"), about)
     print(f"{len(SHAPES)} buildings in {os.path.normpath(OUT)}", file=sys.stderr)
+    os.makedirs(os.path.join(OUT, "carriers"), exist_ok=True)
+    for name, make in CARRIERS.items():
+        m, about = make()
+        m.write(os.path.join(OUT, "carriers", name + ".obj"), about)
+    print(f"{len(CARRIERS)} carriers in {os.path.normpath(os.path.join(OUT, 'carriers'))}", file=sys.stderr)

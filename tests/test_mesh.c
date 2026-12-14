@@ -15,30 +15,36 @@ int main(void)
     char err[200];
     int n;
     glob_t g;
-    CHECK_EQ(glob("looks/expedition/meshes/*.obj", 0, NULL, &g), 0);
-    CHECK(g.gl_pathc >= 7);
+    /* the buildings (each with a symbol), then the carriers (none: legs instead) */
+    for (int carriers = 0; carriers < 2; carriers++) {
+    CHECK_EQ(glob(carriers ? "looks/expedition/meshes/carriers/*.obj" : "looks/expedition/meshes/*.obj", 0, NULL, &g), 0);
+    CHECK(g.gl_pathc >= (carriers ? 2u : 7u));
     for (size_t k = 0; k < g.gl_pathc; k++) {
         float *v = mesh_load_obj(g.gl_pathv[k], &n, err, sizeof err);
         CHECK(v != NULL);
         if (!v) { fprintf(stderr, "%s: %s\n", g.gl_pathv[k], err); continue; }
         CHECK(n > 0 && n % 3 == 0);
-        int symbol = 0, inside = 1, unit = 1, out = 1;
+        int symbol = 0, inside = 1, unit = 1, out = 1, legs = 0, body = 0;
         for (int i = 0; i < n; i++) {
             const float *x = v + i * MESH_FLOATS;
             if (x[6] >= 0 && x[6] <= 1 && x[7] >= 0 && x[7] <= 1) symbol = 1;
             if (fabsf(x[0]) > 0.5001f || fabsf(x[2]) > 0.5001f || x[1] < -0.001f) inside = 0;
             if (fabsf(x[3] * x[3] + x[4] * x[4] + x[5] * x[5] - 1) > 1e-3f) unit = 0;
             if (x[4] < -0.5f) out = 0;           /* nothing faces down: no bottoms, nothing inside out */
+            if (x[1] < 0.3f) legs = 1;           /* a carrier: legs below the hips (box.vert swings them), */
+            if (x[1] > 0.4f) body = 1;           /* and the rest above */
         }
         for (int t = 0; t < n; t += 3)            /* each fan triangle: its middle at 1, its outline at 0 */
             if (v[t * MESH_FLOATS + 8] != 1 || v[(t + 1) * MESH_FLOATS + 8] != 0 || v[(t + 2) * MESH_FLOATS + 8] != 0) inside = 0;
-        CHECK(symbol);                            /* each building carries the file's symbol somewhere */
+        if (!carriers) CHECK(symbol);             /* each building carries the file's symbol somewhere */
+        else { CHECK(!symbol); CHECK(legs && body); }
         CHECK(inside);
         CHECK(unit);
         CHECK(out);
         free(v);
     }
     globfree(&g);
+    }
 
     /* a square, anticlockwise from above: 4 fan triangles, facing up */
     const char *p = "tests/bin/m.obj";

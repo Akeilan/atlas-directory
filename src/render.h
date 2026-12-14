@@ -5,8 +5,11 @@
 #include "math3d.h"
 
 void     render_init(void);
-void     render_look(void);
-void     render_digs(const Box *d, uint32_t n);         /* the network's digs (bury.c), kept till the next */                           /* the look changed: its shaders again */
+void     render_look(void);                           /* the look changed: its shaders again */
+int      render_carrier(int move);                     /* the look's model walking a copy (0) or move (1), or 0 */
+void     render_carriers(Mat4 vp, const Box *b, int n, int m);
+int      render_trail(Mat4 vp, const float *P, int n, float base, float from, float to, float inked);   /* 0: the look has none */
+void     render_digs(const Box *d, uint32_t n);         /* the network's digs (bury.c), kept till the next */
 void     render_desktop(int on);                       /* drawn over the wallpaper: see-through, no ground */
 void     render_upload(const Scene *s);
 /* which kind of file a box is (its cat), for the look's [shapes]; -1: drawn as

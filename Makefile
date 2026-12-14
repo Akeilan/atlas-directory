@@ -58,7 +58,7 @@ tests/bin/test_slow: tests/test_slow.c tests/check.h src/slow.c src/slow.h
 tests/bin/test_trash: tests/test_trash.c tests/check.h src/trash.c src/trash.h
 	@mkdir -p tests/bin
 	$(CC) $(CFLAGS) -o $@ tests/test_trash.c src/trash.c
-tests/bin/test_mesh: tests/test_mesh.c tests/check.h src/mesh.c src/mesh.h $(wildcard looks/expedition/meshes/*.obj)
+tests/bin/test_mesh: tests/test_mesh.c tests/check.h src/mesh.c src/mesh.h $(wildcard looks/expedition/meshes/*.obj) $(wildcard looks/expedition/meshes/carriers/*.obj)
 	@mkdir -p tests/bin
 	$(CC) $(CFLAGS) -o $@ tests/test_mesh.c src/mesh.c -lm
 
