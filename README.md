@@ -24,6 +24,20 @@ make && make install        # menu entry "Atlas", program in ~/.local/bin
 atlas [FOLDER]          # default: your home folder
 ```
 
+Linux only (made on Linux Mint with Cinnamon, X11). To build it needs a C
+compiler, `make`, `pkg-config` and the development files for SDL2, OpenGL 3.3
+(libepoxy), FreeType, Fontconfig, GdkPixbuf, GLib/GIO, Cairo, Xlib (with Xfixes
+and Xrender), libudev and JSON-GLib. On Debian, Ubuntu or Mint:
+
+```bash
+sudo apt install build-essential pkg-config libsdl2-dev libepoxy-dev libfreetype-dev \
+  libfontconfig-dev libgdk-pixbuf-2.0-dev libglib2.0-dev libcairo2-dev libx11-dev \
+  libxfixes-dev libxrender-dev libudev-dev libjson-glib-dev
+```
+
+Drives are found with `lsblk` and mounted through UDisks; network places go
+through GVfs (`gio`), as in Cinnamon's own file manager.
+
 | Mouse / key | Does |
 | --- | --- |
 | Click | show its details in the pane on the right (size, dates, owner, access, where a link points); empty ground clears them |
@@ -391,3 +405,6 @@ Seahorse, Zenity. Apps that draw their own GTK dialog
 Run by hand: `atlas --save [--folder DIR] [--name NAME] [--title TITLE]`
 prints the chosen path and exits 0, or exits 1 when cancelled.
 
+## License
+
+MIT: see [LICENSE](LICENSE).
