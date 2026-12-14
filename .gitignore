@@ -3,3 +3,4 @@ atlas
 __pycache__/
 *.pyc
 tests/bin/
+src/look_builtin.h

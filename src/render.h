@@ -5,6 +5,7 @@
 #include "math3d.h"
 
 void     render_init(void);
+void     render_look(void);                           /* the look changed: its shaders again */
 void     render_desktop(int on);                       /* drawn over the wallpaper: see-through, no ground */
 void     render_upload(const Scene *s);
 /* glowing lines in the world: nseg segments of two points (6 floats), px wide on screen */

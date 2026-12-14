@@ -1,3 +1,4 @@
+#include "look.h"
 #include "layout.h"
 #include <math.h>
 #include <stdlib.h>
@@ -13,21 +14,10 @@
 #define LINE_Y    0.12f
 #define MARK_STRIP 1.3f   /* along a drive base's front, for the eject button and marks */
 
-static const uint8_t PALETTE[C_COUNT][3] = {
-    [C_DIR]     = { 79, 227, 255},   /* cyan edges on indigo */
-    [C_IMAGE]   = {255,  79, 216},   /* pink */
-    [C_VIDEO]   = {255, 184,  79},   /* amber */
-    [C_AUDIO]   = { 57, 255,  20},   /* green */
-    [C_DOC]     = { 79, 227, 255},   /* cyan */
-    [C_CODE]    = { 51, 242, 191},   /* mint */
-    [C_ARCHIVE] = {178, 171, 230},   /* lilac */
-    [C_EXEC]    = {255, 107,  79},   /* orange-red */
-    [C_OTHER]   = {216, 212, 240},   /* soft white */
-};
-
+/* each kind's colour comes from the look: [files] in look.ini, in the order of C_DIR..C_OTHER */
 void layout_colour(const Node *n, uint8_t rgb[3])
 {
-    const uint8_t *c = PALETTE[n->cat < C_COUNT ? n->cat : C_OTHER];
+    const uint8_t *c = LB(LK_FOLDER + (n->cat < C_COUNT ? n->cat : C_OTHER));
     float k = n->hidden ? 0.55f : 1.0f;
     for (int i = 0; i < 3; i++) rgb[i] = (uint8_t)(c[i] * k);
 }
@@ -798,8 +788,8 @@ static void place_tree(Tree *t, Scene *s, uint32_t r, float x, int show_hidden)
 /* the gauge along a base's front edge, the symbol on its corner, its ground */
 static void dress_island(Scene *s, Island *is, int k)
 {
-    const uint8_t cyan[3] = {79, 227, 255}, pink[3] = {255, 79, 216};
-    const uint8_t *ground = is->offline ? (const uint8_t[3]){60, 70, 110} : cyan;   /* offline: faded */
+    const uint8_t *cyan = LB(LK_DRIVE), *pink = LB(LK_ALERT);
+    const uint8_t *ground = is->offline ? LB(LK_DRIVE_OFFLINE) : cyan;   /* offline: faded */
     float front = -1e30f, back = 1e30f;
     is->x0 = 1e30f; is->x1 = -1e30f;
     for (int p = 0; p < is->nparts; p++) {
@@ -1004,7 +994,7 @@ static float slide_in(const Rect *there, uint32_t nthere, const Rect *mine, uint
 /* the computer the drives belong to, at the hub, facing the way you came in */
 static void add_computer(Scene *s, float x, float z)
 {
-    const uint8_t cyan[3] = {79, 227, 255}, pink[3] = {255, 79, 216}, blue[3] = {90, 110, 230};
+    const uint8_t *cyan = LB(LK_DRIVE), *pink = LB(LK_ALERT), *blue = LB(LK_HUB_DESK);
     add_box(s, x, 0, z, 9.0f, 0.3f, 7.0f, blue, 128, HUB_ID);                        /* the desk */
     add_box(s, x + 3.0f, 0.3f, z - 0.6f, 1.6f, 3.6f, 3.4f, cyan, 255, HUB_ID);      /* the tower */
     add_box(s, x - 0.9f, 0.3f, z - 1.2f, 0.5f, 1.3f, 0.5f, cyan, 255, HUB_ID);      /* the stand */
@@ -1291,7 +1281,7 @@ void layout_search(Tree *t, Scene *s, const uint32_t *ids, uint32_t n, Spot *spo
     (void)root;                                      /* beside the start folder's arm, on the left, level with its road */
     base->x = s->arm[0].lo - 6 - base->w / 2;
     base->z = s->arm[0].front - base->d / 2;
-    const uint8_t pink[3] = {255, 79, 216};
+    const uint8_t *pink = LB(LK_ALERT);
     add_box(s, base->x, 0, base->z, base->w, PLATFORM_H, base->d, pink, 128, SEARCH_BASE);
 
     float left = base->x - base->w / 2 + 1.5f, front = base->z + base->d / 2 - 1.5f;

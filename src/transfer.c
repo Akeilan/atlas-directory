@@ -1,6 +1,7 @@
 /* Atlas: a copy or move under way (the arc), downloads falling onto their
  * folder, what's carried, the notice. Split from main.c. */
 #define _GNU_SOURCE
+#include "look.h"
 #include "app.h"
 
 static float arc_top[3];                      /* the top of the arc, for the percentage */
@@ -282,7 +283,7 @@ void draw_transfer(Mat4 vp, int w, int h)
 
     /* the road lit as far as the first block has got; pink as far as the copy has */
     static float seg[512 * 6];
-    const float CYAN[3] = {0.31f, 0.89f, 1.0f}, PINKF[3] = {1.0f, 0.31f, 0.85f};
+    const float *CYAN = LF(LK_ARC), *PINKF = LF(LK_ARC_TARGET);
     int n = poly_piece(M, nm, tail * LM, head * LM, seg);
     render_glow(vp, w, h, seg, n, CYAN, 0.35f, 6);
     render_glow(vp, w, h, seg, n, CYAN, 0.8f, 1.5f);
@@ -426,7 +427,7 @@ void draw_downloads(Mat4 vp, int w, int h)
     if (dt > 0.25) dt = 0.25;
     last_tick = tk;
     dl_update(dt);
-    const float CYAN[3] = {0.31f, 0.89f, 1.0f}, PINKF[3] = {1.0f, 0.31f, 0.85f};
+    const float *CYAN = LF(LK_ARC), *PINKF = LF(LK_ARC_TARGET);
     float R = cam.dist * 0.6f, H = cam.dist * 0.3f;
     for (int f = 0; f < nflights; f++) {
         Flight *fl = &flights[f];
@@ -491,7 +492,7 @@ void draw_downloads_pct(Mat4 vp)
         if (fl->total > 0) snprintf(l, sizeof l, "%d%%", (int)(100.0 * (fl->phase == 2 ? 1 : (double)fl->have / fl->total)));
         else human((uint64_t)fl->have, l, sizeof l);
         float tw = text_width(22, l), x = sx + 16, y = sy + 8 + f * 32;   /* beside the folder it lands on */
-        text_rect(x - 8, y - 22, tw + 16, 30, (const uint8_t[4]){11, 8, 32, 200});
+        text_rect(x - 8, y - 22, tw + 16, 30, (const uint8_t[4]){LC(LK_PANEL), 200});
         text_rect(x - 8, y + 7, tw + 16, 1, PINK);
         text_draw(x, y, 22, l, WHITE);
     }
@@ -506,7 +507,7 @@ void draw_transfer_pct(Mat4 vp)
     float tw = text_width(22, l);
     sy -= 14;                                 /* sitting on the top of the arc */
     pct_x0 = sx - tw / 2 - 8; pct_y0 = sy - 22; pct_x1 = sx + tw / 2 + 8; pct_y1 = sy + 8;
-    text_rect(pct_x0, pct_y0, pct_x1 - pct_x0, 30, (const uint8_t[4]){11, 8, 32, 200});
+    text_rect(pct_x0, pct_y0, pct_x1 - pct_x0, 30, (const uint8_t[4]){LC(LK_PANEL), 200});
     text_rect(pct_x0, sy + 7, pct_x1 - pct_x0, 1, PINK);
     text_draw(sx - tw / 2, sy, 22, l, arc_paused ? PINK : WHITE);
 }
@@ -549,7 +550,7 @@ void draw_notice(void)
 {
     if (!notice[0]) return;
     float w = text_width(14, notice), x = ui_x + (ui_w - w) / 2, y = ui_y + ui_h - (desk_mode ? 60 : nsel ? 140 : 108);
-    const uint8_t EDGE[4] = {255, 79, 216, 255}, BG[4] = {18, 14, 44, 235};
+    const uint8_t EDGE[4] = {LC(LK_ACCENT2), 255}, BG[4] = {LC(LK_SURFACE), 235};
     text_rect(x - 15, y - 1, w + 30, 34, EDGE);
     text_rect(x - 14, y, w + 28, 32, BG);
     text_draw(x, y + 21, 14, notice, WHITE);

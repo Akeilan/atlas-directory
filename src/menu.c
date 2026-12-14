@@ -1,7 +1,9 @@
 /* Atlas: the right-click menu, with Copy to, Move to, Send to, Scripts, Open
  * with and who may use it. Split from main.c. */
 #define _GNU_SOURCE
+#include "look.h"
 #include "app.h"
+#include "symbol.h"
 
 static int perm_mode;                          /* the menu is the tick boxes of who may use perm_id */
 static uint32_t perm_id = NONE;
@@ -255,6 +257,43 @@ static void scripts_fill(const char *dir)
     menu_open = 1;
 }
 
+/* ---- the looks there are; picking one changes the look at once ---- */
+
+static char **look_ids, **look_names;
+static int nlooks;
+
+static void looks_fill(void)
+{
+    look_list_free(look_ids, look_names, nlooks);
+    nlooks = look_list(&look_ids, &look_names);
+    nmenu = 0; menu_sel = -1;
+    snprintf(menu_head, sizeof menu_head, "Look");
+    for (int k = 0; k < nlooks && nmenu < MENU_MAX; k++) {
+        char l[96];
+        snprintf(l, sizeof l, "%.60s%s", look_names[k], strcmp(look_ids[k], look_id()) ? "" : "   · in use");
+        add_item(A_LOOK + k, l);
+    }
+    menu_open = 1;
+}
+
+void look_switch(const char *id) { look_apply(id, 1); }
+
+/* remember: chosen here (and so for next time, and for every other Atlas); else
+ * following one chosen in another Atlas */
+void look_apply(const char *id, int remember)
+{
+    if (look_use(id)) { if (remember) sayf("There's no look called %s", id); return; }
+    if (remember) look_remember(id);
+    ui_colours();
+    render_look();
+    text_look();
+    symbol_look();
+    relayout();
+    const char *name = id;
+    for (int k = 0; k < nlooks; k++) if (!strcmp(look_ids[k], id)) name = look_names[k];
+    if (remember) sayf("Look: %s", name);
+}
+
 static void run_script(const char *script)
 {
     GString *paths = g_string_new(""), *uris = g_string_new("");
@@ -303,6 +342,7 @@ void open_menu(uint32_t target, int x, int y)
         act_gather(NONE);
         if (nact && !tr && !save_mode) add_item(A_ACTIONS, "Actions…");
         if (!tr && !save_mode && scripts_any(NULL)) add_item(A_SCRIPTS, "Scripts…");
+        add_item(A_LOOKS, "Look…");
     } else {
         int n;
         targets_for(target, &n);
@@ -442,6 +482,14 @@ void menu_do(int k)
         }
         if (a == A_COPYTO || a == A_MOVETO) { if (pick_gather(t)) dest_fill(a == A_MOVETO); return; }
         if (a == A_SENDTO) { if (pick_gather(t)) send_fill(); return; }
+        if (a == A_LOOKS) { looks_fill(); return; }
+        if (a >= A_LOOK && a < A_LOOK + nlooks) {
+            char id[256];
+            snprintf(id, sizeof id, "%s", look_ids[a - A_LOOK]);
+            menu_open = 0;
+            look_switch(id);
+            return;
+        }
         if (a == A_SCRIPTS) { char r[PATH_MAX]; pick_gather(t); scripts_root(r, sizeof r); scripts_fill(r); return; }
         if (a >= A_SCRIPT && a < A_SCRIPT + nscr && safe_is_dir(scr_path[a - A_SCRIPT])) {
             char sub[PATH_MAX];
@@ -646,7 +694,7 @@ void draw_menu(void)
     if (menu_y + h > win_h) menu_y = win_h - (int)h - 4;
     if (menu_y < 0) menu_y = 0;                 /* taller than the window: from the top */
     if (menu_x < 0) menu_x = 0;
-    const uint8_t BG[4] = {18, 14, 44, 240}, EDGE[4] = {79, 227, 255, 255}, SEL[4] = {255, 79, 216, 110};
+    const uint8_t BG[4] = {LC(LK_SURFACE), 240}, EDGE[4] = {LC(LK_ACCENT), 255}, SEL[4] = {LC(LK_ACCENT2), 110};
     text_rect(menu_x - 1, menu_y - 1, w + 2, h + 2, EDGE);
     text_rect(menu_x, menu_y, w, h, BG);
     char name[80];
@@ -668,7 +716,7 @@ void draw_menu(void)
         if (k == menu_sel) text_rect(menu_x + 3, y, w - 6, MENU_ROW, SEL);
         int a = menu_items[k].act;
         if (a == A_OWUSUAL) {                 /* a tick box, under a line */
-            text_rect(menu_x + 8, y, w - 16, 1, (const uint8_t[4]){79, 227, 255, 90});
+            text_rect(menu_x + 8, y, w - 16, 1, (const uint8_t[4]){LC(LK_ACCENT), 90});
             text_rect(menu_x + 15, y + 8, 13, 13, EDGE);
             text_rect(menu_x + 16, y + 9, 11, 11, BG);
             if (ow_make_usual) text_rect(menu_x + 18, y + 11, 7, 7, PINK);

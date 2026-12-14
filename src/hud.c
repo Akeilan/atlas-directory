@@ -1,6 +1,7 @@
 /* Atlas: labels, the information bar, the text box drawn, and the box at the
  * top (a copy going on, a name taken, delete for good?). Split from main.c. */
 #define _GNU_SOURCE
+#include "look.h"
 #include "app.h"
 
 static Btn btns[8];
@@ -38,7 +39,7 @@ static void label(Mat4 vp, uint32_t id, float wx, float wy, float wz, int px, fl
     if (!occupy(x0, y0, x1, y1)) return;
     float fade = depth < maxd * 0.6f ? 1 : 1 - (depth - maxd * 0.6f) / (maxd * 0.4f);
     uint8_t bg[4] = {LABEL_BG[0], LABEL_BG[1], LABEL_BG[2], (uint8_t)(LABEL_BG[3] * fade)};
-    uint8_t fg[4] = {255, 255, 255, (uint8_t)(255 * fade)};
+    uint8_t fg[4] = {LC(LK_TEXT), (uint8_t)(255 * fade)};
     if (tree.n[id].kind != K_DIR) { fg[0] = 216; fg[1] = 212; fg[2] = 240; }
     if (is_sel(id)) { fg[0] = 255; fg[1] = 150; fg[2] = 235; }
     text_rect(x0, y0, x1 - x0, y1 - y0, bg);
@@ -107,8 +108,8 @@ void draw_labels(Mat4 vp)
             fit_name(tree_name(&tree, ghost), 14, 420, h, sizeof h);
             float w = text_width(14, h);
             occupy(sx - w / 2 - 6, sy + 4, sx + w / 2 + 6, sy + 27);
-            text_rect(sx - w / 2 - 6, sy + 4, w + 12, 23, (const uint8_t[4]){12, 40, 34, 235});
-            text_draw(sx - w / 2, sy + 21, 14, h, (const uint8_t[4]){120, 255, 210, 255});
+            text_rect(sx - w / 2 - 6, sy + 4, w + 12, 23, (const uint8_t[4]){LC(LK_NEW_BG), 235});
+            text_draw(sx - w / 2, sy + 21, 14, h, (const uint8_t[4]){LC(LK_NEW_TEXT), 255});
         }
     }
 
@@ -190,7 +191,7 @@ void draw_edit(float bx, float oy)
     char a[PATH_MAX];
     (void)a;
     float bw = 560;
-    const uint8_t EDGE[4] = {255, 79, 216, 255}, BG[4] = {18, 14, 44, 240};
+    const uint8_t EDGE[4] = {LC(LK_ACCENT2), 255}, BG[4] = {LC(LK_SURFACE), 240};
     char where[300];
     scope_words(scope, nscope, where, sizeof where);
     char what[320];
@@ -222,7 +223,7 @@ void draw_edit(float bx, float oy)
     }
     if (shown != edit_buf) qx = text_draw(qx + 4, oy + 74, 16, "…", WHITE) - 4;
     if (edit_fresh) {                        /* marked: the first key replaces it */
-        const uint8_t MARK[4] = {120, 60, 170, 255};
+        const uint8_t MARK[4] = {LC(LK_MARK), 255};
         text_rect(qx + 2, oy + 57, text_width(16, shown) + 4, 24, MARK);
     }
     qx = text_draw(qx + 4, oy + 74, 16, shown, WHITE);
@@ -383,7 +384,7 @@ void button_draw(float x, float y, const char *key, const char *label, int act, 
 {
     float w = button_w(key, label);
     int hot = mouse_x >= x && mouse_x <= x + w && mouse_y >= y && mouse_y <= y + 28;
-    const uint8_t EDGE[4] = {255, 79, 216, 255}, BG[4] = {24, 16, 54, 255}, HOT[4] = {70, 22, 92, 255}, ON[4] = {150, 40, 130, 255};
+    const uint8_t EDGE[4] = {LC(LK_ACCENT2), 255}, BG[4] = {LC(LK_BUTTON), 255}, HOT[4] = {LC(LK_BUTTON_HOT), 255}, ON[4] = {LC(LK_BUTTON_ON), 255};
     text_rect(x, y, w, 28, EDGE);
     text_rect(x + 1, y + 1, w - 2, 26, on ? ON : hot ? HOT : BG);
     float tx = x + 12;
@@ -439,7 +440,7 @@ void draw_box(void)
     int question = confirm || xs.asking;
     float bw = 760, bx = ui_x + (ui_w - bw) / 2, by = ui_y + (editing ? 100 : 45), bh = question ? 104 : 70;
     if (bx < ui_x + 8) bx = ui_x + 8;
-    const uint8_t EDGE[4] = {255, 79, 216, 255}, BG[4] = {18, 14, 44, 245}, TRACK[4] = {40, 36, 90, 255};
+    const uint8_t EDGE[4] = {LC(LK_ACCENT2), 255}, BG[4] = {LC(LK_SURFACE), 245}, TRACK[4] = {LC(LK_TRACK), 255};
     text_rect(bx - 1, by - 1, bw + 2, bh + 2, EDGE);
     text_rect(bx, by, bw, bh, BG);
     box_x0 = bx; box_y0 = by; box_x1 = bx + bw; box_y1 = by + bh;

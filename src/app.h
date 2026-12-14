@@ -29,6 +29,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "drives.h"
+#include "look.h"
 #include "trash.h"
 #include "xfer.h"
 #include "xshare.h"
@@ -71,8 +72,8 @@ enum { E_NONE, E_SEARCH, E_RENAME, E_SAVE, E_CONNECT, E_GOTO, E_BATCH, E_COPYTO,
 enum { A_OPEN, A_GOTO, A_WINDOW, A_CUT, A_COPY, A_PASTE, A_RENAME, A_TRASH, A_NEWDIR, A_PATH, A_SELALL, A_RESTORE, A_PURGE, A_EMPTY,
        A_OPENWITH, A_OWUSUAL, A_NOTHING, A_PAUSE, A_CANCEL, A_PIN, A_UNPIN, A_CONNECT,
        A_XHERE, A_XTO, A_COMPRESS, A_ZIP, A_TXZ, A_7Z, A_NEWFILE, A_EMPTYFILE, A_GOPATH, A_TERM, A_WHO, A_LINK,
-       A_COPYTO, A_MOVETO, A_SENDTO, A_SCRIPTS, A_EMAIL, A_DESTPATH, A_PERM = 40, A_PERMIN = 50, A_TMPL = 60, A_APP = 100, A_DESK0 = 4900, A_ACTIONS = 4999, A_ACT = 5000,
-       A_DEST = 6000, A_SCRFOLDER = 6999, A_SCRIPT = 7000 };   /* A_DESK0..: the desktop's */
+       A_COPYTO, A_MOVETO, A_SENDTO, A_SCRIPTS, A_EMAIL, A_DESTPATH, A_PERM = 40, A_PERMIN = 50, A_TMPL = 60, A_APP = 100, A_DESK0 = 4900, A_LOOKS = 4998, A_ACTIONS = 4999, A_ACT = 5000,
+       A_DEST = 6000, A_SCRFOLDER = 6999, A_SCRIPT = 7000, A_LOOK = 8000 };   /* A_DESK0..: the desktop's */
 typedef struct { int act; char label[96]; } Item;
 #define MENU_MAX 32
 #define PANEL_W 340
@@ -118,12 +119,15 @@ extern int mouse_x;
 extern int mouse_y;
 extern int need_pick;
 extern int mouse_in;
-extern const uint8_t WHITE[4];
-extern const uint8_t DIM[4];
-extern const uint8_t CYAN[4];
-extern const uint8_t PINK[4];
-extern const uint8_t PANEL[4];
-extern const uint8_t LABEL_BG[4];
+extern uint8_t WHITE[4];      /* from the look: see ui_colours() */
+extern uint8_t DIM[4];
+extern uint8_t CYAN[4];
+extern uint8_t PINK[4];
+extern uint8_t PANEL[4];
+extern uint8_t LABEL_BG[4];
+void ui_colours(void);
+void look_switch(const char *id);   /* use this look from now on, and next time */
+void look_apply(const char *id, int remember);
 extern uint32_t results[MAX_RESULTS];
 extern uint32_t nresults;
 extern uint32_t total_matches;

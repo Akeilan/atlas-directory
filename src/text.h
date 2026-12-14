@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 int   text_init(void);
+void  text_look(void);                 /* the look changed: its font */
 float text_draw(float x, float y, int px, const char *s, const uint8_t rgba[4]);  /* y = baseline */
 float text_width(int px, const char *s);
 void  text_rect(float x, float y, float w, float h, const uint8_t rgba[4]);

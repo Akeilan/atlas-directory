@@ -4,6 +4,7 @@
 #include "preview.h"
 #include "symbol.h"
 #include "thumb.h"
+#include "look.h"
 #include <SDL2/SDL.h>
 #include <epoxy/gl.h>
 #include <stdio.h>
@@ -22,7 +23,8 @@ static GLint pic_rect, pic_screen;
 static int pic_w, pic_h;
 static GLint bu_time, bu_vp, bu_eye, bu_hover, bu_focus, pu_vp, lu_vp, lu_eye, gu_vp, gu_eye, bu_fog, lu_fog, gu_fog, lu_col;
 
-GLuint gl_program(const char *vs, const char *fs)
+/* 0 if it doesn't compile (what says which, for the message) */
+GLuint gl_program_try(const char *vs, const char *fs, const char *what)
 {
     const char *src[2] = {vs, fs};
     GLenum type[2] = {GL_VERTEX_SHADER, GL_FRAGMENT_SHADER};
@@ -36,103 +38,52 @@ GLuint gl_program(const char *vs, const char *fs)
         if (!ok) {
             char log[2048];
             glGetShaderInfoLog(s, sizeof log, NULL, log);
-            fprintf(stderr, "atlas: shader error:\n%s\n", log);
-            exit(1);
+            fprintf(stderr, "atlas: shader error in %s:\n%s\n", what, log);
+            glDeleteShader(s);
+            glDeleteProgram(p);
+            return 0;
         }
         glAttachShader(p, s);
         glDeleteShader(s);
     }
     glLinkProgram(p);
+    GLint ok;
+    glGetProgramiv(p, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        char log[2048];
+        glGetProgramInfoLog(p, sizeof log, NULL, log);
+        fprintf(stderr, "atlas: shaders don't fit together in %s:\n%s\n", what, log);
+        glDeleteProgram(p);
+        return 0;
+    }
     return p;
 }
 
-#define FOG "uniform vec3 eye; uniform vec2 fogd; float fog(vec3 w){ return clamp((length(w-eye)-fogd.x)/fogd.y, 0.0, 1.0); }\n"
-#define BG "vec3(0.043, 0.031, 0.125)"
+GLuint gl_program(const char *vs, const char *fs)
+{
+    GLuint p = gl_program_try(vs, fs, "Atlas");
+    if (!p) exit(1);
+    return p;
+}
 
-static const char *BOX_VS =
-    "#version 330 core\n"
-    "layout(location=0) in vec3 p; layout(location=1) in vec3 nrm;\n"
-    "layout(location=2) in vec3 ipos; layout(location=3) in vec3 isize; layout(location=4) in vec4 icol;\n"
-    "layout(location=5) in uint iid; layout(location=6) in int ilayer;\n"
-    "uniform mat4 vp; flat out int layer; out vec3 wpos; out vec3 lpos; out vec3 vn; out vec4 col; flat out uint id; out vec3 sz;\n"
-    "void main(){ vec3 w = ipos + vec3(p.x*isize.x, p.y*isize.y, p.z*isize.z);\n"
-    "  wpos=w; lpos=p+vec3(0.5,0.0,0.5); vn=nrm; col=icol; id=iid; layer=ilayer; sz=isize; gl_Position = vp*vec4(w,1); }\n";
+/* a program from the look's shaders (vs NULL: vertex shader built in), or
+ * Solar's where the look's won't compile */
+static GLuint look_program(const char *vs, const char *vfile, const char *ffile)
+{
+    for (int solar = 0; solar < 2; solar++) {
+        char *v = vfile ? look_shader(vfile, PREVIEWS, solar) : NULL, *f = look_shader(ffile, PREVIEWS, solar);
+        char what[300];
+        snprintf(what, sizeof what, "%s look, %s%s%s", solar ? "the Solar" : look_id(), vfile ? vfile : "", vfile ? " + " : "", ffile);
+        GLuint p = (vs || v) && f ? gl_program_try(vs ? vs : v, f, what) : 0;
+        free(v); free(f);
+        if (p) return p;
+        if (!solar) fprintf(stderr, "atlas: using Solar's %s instead\n", ffile);
+    }
+    exit(1);
+}
 
-#define STR_(x) #x
-#define STR(x) STR_(x)
-
-static const char *BOX_FS =
-    "#version 330 core\n"
-    "in vec3 wpos; in vec3 lpos; in vec3 vn; in vec4 col; flat in uint id; in vec3 sz; flat in int layer;\n"
-    "uniform sampler2DArray tiles; uniform uint hover; uniform uint focus; uniform float t; out vec4 o;\n" FOG
-    "void main(){\n"
-    "  bool platform = col.a < 0.75;\n"
-    "  vec3 a = abs(vn);\n"
-    "  vec2 uv = a.x > 0.5 ? lpos.zy*sz.zy : a.y > 0.5 ? lpos.xz*sz.xz : lpos.xy*sz.xy;\n"
-    "  vec2 ext = a.x > 0.5 ? sz.zy : a.y > 0.5 ? sz.xz : sz.xy;\n"
-    "  vec2 e2 = min(uv, ext-uv); float edge = min(e2.x, e2.y);\n"
-    "  float px = fwidth(edge);\n"
-    "  float line = 1.0 - smoothstep(0.02, 0.02 + 1.5*px, edge);\n"
-    "  float glow = exp(-edge*6.0)*0.35;\n"
-    "  float light = 0.45 + 0.55*max(dot(vn, normalize(vec3(0.4,1.0,0.6))), 0.0);\n"
-    "  vec3 body = platform ? vec3(0.16,0.12,0.38)*light : col.rgb*0.42*light;\n"
-    "  vec3 c = body + col.rgb*(line*1.1 + glow);\n"
-    "  vec3 pic = texture(tiles, vec3(lpos.xz, float(max(layer, 0)))).rgb;\n"
-    "  bool symbol = layer >= " STR(PREVIEWS) ";\n"
-    "  if (symbol && vn.y > 0.5) c = mix(c*0.75, mix(col.rgb, vec3(1.0), 0.45), pic.g);\n"
-    "  else if (layer >= 0 && vn.y > 0.5) c = mix(pic, min(col.rgb*1.1, vec3(1.0)), line);\n"
-    "  float a255 = col.a*255.0;\n"
-    "  if (abs(a255-254.0) < 0.5 || abs(a255-127.0) < 0.5)\n"
-    "    c = mix(c, vec3(1.0,0.31,0.85), 0.45) + vec3(1.0,0.31,0.85)*(line*1.4 + glow);\n"
-    "  bool chosen = abs(a255-254.0) < 0.5 || abs(a255-127.0) < 0.5;\n"
-    "  if (id == hover && chosen) c = mix(c, vec3(1.0), 0.12 + 0.6*line);\n"
-    "  else if (id == hover && layer >= 0 && !symbol && vn.y > 0.5) c = mix(c*1.1, vec3(1.0), smoothstep(0.35, 1.0, max(line, glow*2.5)));\n"
-    "  else if (id == hover) c = mix(c, vec3(1.0), 0.35) + col.rgb*0.3;\n"
-    "  if (id == focus && platform) c += vec3(0.08,0.06,0.18);\n"
-    "  if (abs(a255-253.0) < 0.5) {                     /* a file about to be saved: glowing, pulsing */\n"
-    "    float p = 0.6 + 0.4*sin(t*3.2);\n"
-    "    c = mix(vec3(0.35,1.0,0.8), vec3(1.0), line) * (0.55 + 0.6*p) + vec3(0.35,1.0,0.8)*glow*2.0*p; }\n"
-    "  if (abs(a255-251.0) < 0.5)                         /* a drive's island: dark ground, a faint rim */\n"
-    "    c = vec3(0.07,0.055,0.19)*light + col.rgb*(line*0.55 + glow*0.35) + (id == hover ? vec3(0.03,0.03,0.08) : vec3(0.0));\n"
-    "  if (abs(a255-250.0) < 0.5) c = col.rgb*0.18*light + col.rgb*line*0.5;   /* a gauge's empty track */\n"
-    "  if (abs(a255-252.0) < 0.5) {                     /* a base not mounted: dashed outline, see-through */\n"
-    "    float dash = step(0.45, fract((uv.x + uv.y)*1.4));\n"
-    "    float l = line*dash;\n"
-    "    if (l < 0.15) discard; c = col.rgb*(0.8 + 0.6*l);\n"
-    "    if (id == hover) c = c*1.5 + vec3(0.04,0.04,0.1); }\n"
-    "  o = vec4(mix(c, " BG ", fog(wpos)), 1.0); }\n";
-
-/* Light rays fanning up and out from the edges of the square where a file is
- * about to be saved: four sheets, made from the vertex number alone. */
-static const char *RAY_VS =
-    "#version 330 core\n"
-    "uniform mat4 vp; uniform vec3 c; uniform vec2 hs; out vec2 uv;\n"
-    "void main(){\n"
-    "  int e = gl_VertexID / 6, k = gl_VertexID % 6;\n"
-    "  int ks[6] = int[6](0,1,2,0,2,3); int q = ks[k];\n"
-    "  float u = (q == 1 || q == 2) ? 1.0 : 0.0, v = (q >= 2) ? 1.0 : 0.0;\n"
-    "  vec2 dirs[4] = vec2[4](vec2(0,1), vec2(1,0), vec2(0,-1), vec2(-1,0));\n"
-    "  vec2 out_ = dirs[e], along = vec2(-out_.y, out_.x);\n"
-    "  float ho = dot(abs(out_), hs), ha = dot(abs(along), hs);   /* half its depth or width */\n"
-    "  float H = 1.2, spread = H*0.55;               /* the same for every file, big or small */\n"
-    "  vec2 xz = c.xz + out_*ho + along*ha*(u*2.0-1.0)*(1.0 + v*0.35) + out_*spread*v;\n"
-    "  uv = vec2(u + float(e), v);\n"
-    "  gl_Position = vp*vec4(xz.x, c.y + H*v, xz.y, 1.0); }\n";
-
-static const char *RAY_FS =
-    "#version 330 core\n"
-    "in vec2 uv; uniform float t; out vec4 o;\n"
-    "float h(float n){ return fract(sin(n*127.1)*43758.5453); }\n"
-    "void main(){\n"
-    "  float x = uv.x*9.0, i = floor(x), f = fract(x);\n"
-    "  float w = 0.22 + 0.3*h(i), flick = 0.55 + 0.45*sin(t*(2.0 + 2.0*h(i+7.0)) + h(i+3.0)*6.28);\n"
-    "  float ray = smoothstep(w, 0.0, abs(f-0.5)) * flick;\n"
-    "  float edgefade = smoothstep(0.0, 0.08, fract(uv.x)) * smoothstep(1.0, 0.92, fract(uv.x));\n"
-    "  float fade = pow(1.0 - uv.y, 1.6) * edgefade;\n"
-    "  float pulse = 0.7 + 0.3*sin(t*3.2);\n"
-    "  float a = fade * (0.22 + 1.1*ray) * pulse;\n"
-    "  o = vec4(vec3(0.35,1.0,0.8)*a, a); }\n";
-
+/* The shaders that make the look come from the look (looks/solar/shaders/ for
+ * Solar); these are the ones that don't: picking, and pictures in the pane. */
 static const char *PICK_VS =
     "#version 330 core\n"
     "layout(location=0) in vec3 p; layout(location=2) in vec3 ipos; layout(location=3) in vec3 isize;\n"
@@ -146,23 +97,6 @@ static const char *LINE_VS =
     "#version 330 core\n"
     "layout(location=0) in vec3 p; uniform mat4 vp; out vec3 wpos;\n"
     "void main(){ wpos=p; gl_Position = vp*vec4(p,1); }\n";
-static const char *LINE_FS =
-    "#version 330 core\n"
-    "in vec3 wpos; out vec4 o;\n" FOG
-    "uniform vec3 col;\n"
-    "void main(){ o = vec4(mix(col, " BG ", fog(wpos)), 1.0); }\n";
-
-static const char *GRID_VS =
-    "#version 330 core\n"
-    "layout(location=0) in vec2 p; uniform mat4 vp; uniform vec3 eye; out vec3 wpos;\n"
-    "void main(){ wpos = vec3(p.x*2000.0 + eye.x, -0.02, p.y*2000.0 + eye.z); gl_Position = vp*vec4(wpos,1); }\n";
-static const char *GRID_FS =
-    "#version 330 core\n"
-    "in vec3 wpos; out vec4 o;\n" FOG
-    "void main(){ vec2 g = wpos.xz/4.0; vec2 d = abs(fract(g-0.5)-0.5)/fwidth(g);\n"
-    "  float l = 1.0 - min(min(d.x,d.y), 1.0);\n"
-    "  vec3 c = " BG " + vec3(0.12,0.10,0.35)*l;\n"
-    "  o = vec4(mix(c, " BG ", fog(wpos)), 1.0); }\n";
 
 static const char *PIC_VS =
     "#version 330 core\n"
@@ -212,20 +146,11 @@ static const char *GLOW_VS =
     "layout(location=0) in vec4 clip; layout(location=1) in float across;\n"
     "out float a;\n"
     "void main() { a = across; gl_Position = clip; }\n";
-static const char *GLOW_FS =
-    "#version 330 core\n"
-    "in float a; uniform vec3 col; uniform float alpha; out vec4 o;\n"
-    "void main() { float f = 1.0 - abs(a); float v = f * f * 0.55 + smoothstep(0.55, 0.95, f) * 0.9;\n"
-    "  vec3 c = mix(col, vec3(1.0), smoothstep(0.8, 1.0, f) * 0.5) * v * alpha;\n"
-    "  o = vec4(c, max(c.r, max(c.g, c.b))); }\n";
 static GLuint glow_prog, glow_vao, glow_vbo;
 static GLint gu_col, gu_alpha;
 
 static void glow_init(void)
 {
-    glow_prog = gl_program(GLOW_VS, GLOW_FS);
-    gu_col = glGetUniformLocation(glow_prog, "col");
-    gu_alpha = glGetUniformLocation(glow_prog, "alpha");
     glGenVertexArrays(1, &glow_vao);
     glGenBuffers(1, &glow_vbo);
     glBindVertexArray(glow_vao);
@@ -291,25 +216,27 @@ void render_glow(Mat4 vp, int w, int h, const float *seg, int nseg, const float 
     glDisable(GL_BLEND);
 }
 
-void render_init(void)
+/* the programs that come from the look: again whenever the look changes */
+void render_look(void)
 {
-    glow_init();
-    box_prog = gl_program(BOX_VS, BOX_FS);
-    pick_prog = gl_program(PICK_VS, PICK_FS);
-    line_prog = gl_program(LINE_VS, LINE_FS);
-    grid_prog = gl_program(GRID_VS, GRID_FS);
-    ray_prog = gl_program(RAY_VS, RAY_FS);
+    GLuint old[5] = {box_prog, line_prog, grid_prog, ray_prog, glow_prog};
+    for (int k = 0; k < 5; k++) if (old[k]) glDeleteProgram(old[k]);
+    box_prog = look_program(NULL, "box.vert", "box.frag");
+    line_prog = look_program(LINE_VS, NULL, "line.frag");
+    grid_prog = look_program(NULL, "grid.vert", "grid.frag");
+    ray_prog = look_program(NULL, "ray.vert", "ray.frag");
+    glow_prog = look_program(GLOW_VS, NULL, "glow.frag");
+    gu_col = glGetUniformLocation(glow_prog, "col");
+    gu_alpha = glGetUniformLocation(glow_prog, "alpha");
     ru_vp = glGetUniformLocation(ray_prog, "vp");
     ru_c = glGetUniformLocation(ray_prog, "c");
     ru_hs = glGetUniformLocation(ray_prog, "hs");
     ru_t = glGetUniformLocation(ray_prog, "t");
-    glGenVertexArrays(1, &ray_vao);
     bu_vp = glGetUniformLocation(box_prog, "vp");
     bu_eye = glGetUniformLocation(box_prog, "eye");
     bu_hover = glGetUniformLocation(box_prog, "hover");
     bu_time = glGetUniformLocation(box_prog, "t");
     bu_focus = glGetUniformLocation(box_prog, "focus");
-    pu_vp = glGetUniformLocation(pick_prog, "vp");
     lu_vp = glGetUniformLocation(line_prog, "vp");
     lu_eye = glGetUniformLocation(line_prog, "eye");
     gu_vp = glGetUniformLocation(grid_prog, "vp");
@@ -318,6 +245,15 @@ void render_init(void)
     lu_fog = glGetUniformLocation(line_prog, "fogd");
     lu_col = glGetUniformLocation(line_prog, "col");
     gu_fog = glGetUniformLocation(grid_prog, "fogd");
+}
+
+void render_init(void)
+{
+    glow_init();
+    render_look();
+    pick_prog = gl_program(PICK_VS, PICK_FS);
+    pu_vp = glGetUniformLocation(pick_prog, "vp");
+    glGenVertexArrays(1, &ray_vao);
 
     float v[36 * 6];
     cube(v);
@@ -387,7 +323,7 @@ void render_scene(Mat4 vp, const float eye[3], float dist, uint32_t hover, uint3
     if (desktop) { fs = 1e9f; fr = 1; }
     glViewport(0, 0, w, h);
     if (desktop) glClearColor(0, 0, 0, 0);          /* see-through: the wallpaper shows */
-    else glClearColor(0.043f, 0.031f, 0.125f, 1);
+    else glClearColor(LF(LK_BACKGROUND)[0], LF(LK_BACKGROUND)[1], LF(LK_BACKGROUND)[2], 1);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     glEnable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
@@ -406,14 +342,14 @@ void render_scene(Mat4 vp, const float eye[3], float dist, uint32_t hover, uint3
     glUniform2f(lu_fog, fs, fr);
     glBindVertexArray(line_vao);
     glLineWidth(1.5f);
-    glUniform3f(lu_col, 1.0f, 0.31f, 0.85f);         /* the roads: neon pink */
+    glUniform3fv(lu_col, 1, LF(LK_ROAD));                /* the roads */
     glDrawArrays(GL_LINES, 0, (GLsizei)nlines);
-    if (nbeams) {                                    /* up to the network: neon blue, dashed */
-        glUniform3f(lu_col, 0.31f, 0.89f, 1.0f);
+    if (nbeams) {                                    /* up to the network, dashed */
+        glUniform3fv(lu_col, 1, LF(LK_BEAM));
         glDrawArrays(GL_LINES, (GLint)nlines, (GLsizei)nbeams);
     }
     if (ndbeams) {                                   /* to places that are offline: faded */
-        glUniform3f(lu_col, 0.16f, 0.32f, 0.42f);
+        glUniform3fv(lu_col, 1, LF(LK_BEAM_OFFLINE));
         glDrawArrays(GL_LINES, (GLint)(nlines + nbeams), (GLsizei)ndbeams);
     }
 

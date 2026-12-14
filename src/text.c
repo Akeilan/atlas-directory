@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 /* Atlas: on-screen text (FreeType glyphs cached in one texture, drawn in one batch). */
 #include "text.h"
+#include "look.h"
 #include <epoxy/gl.h>
 #include <fontconfig/fontconfig.h>
 #include <ft2build.h>
@@ -36,10 +37,13 @@ static const char *FS =
 
 GLuint gl_program(const char *vs, const char *fs);
 
+/* the look's font: a file of its own, or a fontconfig name */
 static char *find_font(void)
 {
+    const char *want = look_font();
+    if (want[0] == '/') return strdup(want);
     FcInit();
-    FcPattern *p = FcNameParse((const FcChar8 *)"sans-serif:weight=semibold");
+    FcPattern *p = FcNameParse((const FcChar8 *)want);
     FcConfigSubstitute(NULL, p, FcMatchPattern);
     FcDefaultSubstitute(p);
     FcResult res;
@@ -50,6 +54,17 @@ static char *find_font(void)
     if (m) FcPatternDestroy(m);
     FcPatternDestroy(p);
     return path;
+}
+
+/* the glyph texture, empty but for the white texel panels use */
+static void blank(void)
+{
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    uint8_t *zero = calloc(ATLAS, ATLAS);
+    zero[0] = zero[1] = zero[ATLAS] = zero[ATLAS + 1] = 255;
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, ATLAS, ATLAS, 0, GL_RED, GL_UNSIGNED_BYTE, zero);
+    free(zero);
 }
 
 static void clear_cache(void)
@@ -67,12 +82,7 @@ int text_init(void)
     }
     free(path);
     glGenTextures(1, &tex);
-    glBindTexture(GL_TEXTURE_2D, tex);
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    uint8_t *zero = calloc(ATLAS, ATLAS);
-    zero[0] = zero[1] = zero[ATLAS] = zero[ATLAS + 1] = 255;
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, ATLAS, ATLAS, 0, GL_RED, GL_UNSIGNED_BYTE, zero);
-    free(zero);
+    blank();
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     clear_cache();
@@ -87,6 +97,25 @@ int text_init(void)
     glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(Vert), (void *)16);
     for (int i = 0; i < 3; i++) glEnableVertexAttribArray(i);
     return 0;
+}
+
+/* the look changed: its font from now on (the old one stays if the new one won't load) */
+void text_look(void)
+{
+    char *path = find_font();
+    FT_Face f;
+    if (!path || FT_New_Face(ft, path, 0, &f)) {
+        fprintf(stderr, "atlas: couldn't load the look's font %s\n", path ? path : look_font());
+        free(path);
+        return;
+    }
+    free(path);
+    FT_Done_Face(face);
+    face = f;
+    blank();                                   /* nothing of the old font's left between the new glyphs */
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    clear_cache();
 }
 
 static const Glyph *glyph(uint32_t cp, int px)

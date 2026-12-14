@@ -6,6 +6,7 @@
  * ~/.cache/thumbnails, exactly as Nemo does it, so neither makes them twice.
  * Those run as separate programs, at low priority, with a time limit.
  * Text files have no thumbnailer: their first lines are drawn here. */
+#include "look.h"
 #include "thumb.h"
 #include <SDL2/SDL.h>
 #include <errno.h>
@@ -216,7 +217,8 @@ static GdkPixbuf *make(const char *cmd, const char *path, const char *uri, int p
 
 /* ---- a page of text ------------------------------------------------------------------------ */
 
-static const uint8_t PAPER[3] = {20, 16, 48}, INK[3] = {205, 222, 255};
+#define PAPER LB(LK_PREVIEW_PAPER)
+#define INK   LB(LK_PREVIEW_INK)
 
 static uint32_t next_char(const uint8_t **s, const uint8_t *end)
 {

@@ -26,13 +26,13 @@ atlas [FOLDER]          # default: your home folder
 
 Linux only (made on Linux Mint with Cinnamon, X11). To build it needs a C
 compiler, `make`, `pkg-config` and the development files for SDL2, OpenGL 3.3
-(libepoxy), FreeType, Fontconfig, GdkPixbuf, GLib/GIO, Cairo, Xlib (with Xfixes
-and Xrender), libudev and JSON-GLib. On Debian, Ubuntu or Mint:
+(libepoxy), FreeType, Fontconfig, GdkPixbuf, GLib/GIO, Cairo, librsvg, Xlib (with
+Xfixes and Xrender), libudev and JSON-GLib. On Debian, Ubuntu or Mint:
 
 ```bash
 sudo apt install build-essential pkg-config libsdl2-dev libepoxy-dev libfreetype-dev \
   libfontconfig-dev libgdk-pixbuf-2.0-dev libglib2.0-dev libcairo2-dev libx11-dev \
-  libxfixes-dev libxrender-dev libudev-dev libjson-glib-dev
+  libxfixes-dev libxrender-dev libudev-dev libjson-glib-dev librsvg2-dev
 ```
 
 Drives are found with `lsblk` and mounted through UDisks; network places go
@@ -316,6 +316,23 @@ the grid, how many lines a name may take. Where you put each icon is kept
   `atlas --select PATH…` shows things picked out in their folder (folders too):
   what other programs' "Show in folder" asks for. `atlas --desktop-quit` stops
   the desktop.
+
+## Looks
+
+How Atlas looks (colours, fonts, the symbols on the roofs, and the shaders that
+draw the blocks, the ground and the roads) comes from a look. Right-click the
+ground and choose **Look…** to switch; it changes at once, in every Atlas that is
+open (the desktop too), and stays for next time (`~/.config/atlas/look`).
+
+Solar, the neon look, is built in. A look of your own is a folder in
+`~/.local/share/atlas/looks/<name>/` (or `/usr/share/atlas/looks/<name>/` for
+everyone) with a `look.ini` that says only what it changes; the rest comes from
+Solar. `make install` puts a copy of Solar in `~/.local/share/doc/atlas/solar`
+to start from (Solar itself stays built in); its `look.ini` lists everything a
+look can set. A look is only files; its shaders
+run on the graphics card, so one from someone else can change how Atlas looks
+but can't run programs.
+`ATLAS_LOOK=<name> atlas` tries one without choosing it.
 
 ## A network drive that stops answering
 
