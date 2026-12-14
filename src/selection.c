@@ -158,6 +158,7 @@ void relayout(void)
     orders_apply(&tree);
     layout_build(&tree, &scene, show_hidden, isl, nisl);
     bury(&scene, isl, nisl);                     /* the network underground, if the look says so */
+    landfill_build(&scene);                      /* the Trash: the Landfill, off to the right */
     { uint32_t nd; const Box *d = bury_digs(&nd); render_digs(d, nd); }
     if (nresults) layout_search(&tree, &scene, results, nresults, spots, &sbase);
     apply_marks();

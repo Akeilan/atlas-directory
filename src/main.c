@@ -1110,6 +1110,7 @@ int main(int argc, char **argv)
         }
         if (want_trash && t - started > 0.5) {     /* atlas --trash: once it's in, the Trash's list, as its button does */
             want_trash = 0; trash_on = 1; panel_on = 1; inspect(NONE); panel_scroll = 0; need_pick = 1; dirty = 1;
+            first_fit = 0; landfill_fly();                 /* over to the Landfill */
         }
         if (want_open_all && t - started > 0.5 && !scan_busy(scanner)) {   /* atlas --open-all: every folder here open (not the network's, nor archives) */
             want_open_all = 0; first_fit = 0;

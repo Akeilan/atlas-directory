@@ -246,6 +246,12 @@ it to Put back (Ctrl+Z puts it back in the Trash) or Delete for good; Empty
 clears the lot. Deleting for good always asks first. Drag things onto the button
 to put them in the Trash. Esc, or the button again, brings the list back.
 
+**The Landfill:** on the map, the Trash is a square lot of its own off to the
+right, with no road to it, labelled Landfill: everything in it lies there in a
+heap (folders as crates), whatever the layout. The Trash button (and
+`atlas --trash`, the dock's trash can) flies you over to it. Right-click the lot
+to Empty the Trash.
+
 **Pins:** right-click a folder and choose Pin location to plant a red pennant in
 the middle of it, so you can find it again from anywhere on the map. As many as
 you like; Remove the pin takes one away, and they all go when the window closes.

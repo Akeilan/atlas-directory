@@ -284,6 +284,9 @@ void refresh_islands(void);
 int  net_shown(void);                    /* the network's places on the map (the Network button), remembered */
 void net_show(int on);                   /* on or off: the map redrawn with them or without */
 int trash_count(uint64_t *bytes);
+void landfill_build(Scene *s);              /* the Trash as a lot of its own, right of the map: after the layout */
+int  landfill_where(float *x, float *z, float *side);   /* 0: there's none (the desktop) */
+void landfill_fly(void);                     /* over to it */
 void drive_click(uint32_t id, int twice);
 void drive_words(uint32_t id, char *name, size_t nl, char *line, size_t ll);
 void start_edit(int mode, uint32_t target, const char *initial, int swallow);
