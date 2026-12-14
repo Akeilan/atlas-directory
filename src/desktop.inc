@@ -28,7 +28,7 @@ static DeskMon dmon[DESK_MONS];
 static int ndmon, dscreen_w, dscreen_h;
 static DeskPrefs dprefs;
 static DSpecial dspec[MAX_DRIVES * 2 + 8];
-static const char *desk_spec_title(uint32_t id)
+const char *desk_spec_title(uint32_t id)
 {
     uint32_t k = id - DESK_IDS;
     return k < sizeof dspec / sizeof *dspec && dspec[k].label[0] ? dspec[k].label : "Desktop";
@@ -40,7 +40,8 @@ static int dspec_sel = -1;                         /* a special icon picked (the
 static uint32_t dspec_hover = NONE;
 static int dpress_spec = -1;                       /* the press began on a special icon */
 static int band_on, band_x0, band_y0;              /* dragging out a box on empty ground: what it touches is selected */
-static uint32_t *band_keep; static uint32_t nband_keep;   /* Ctrl: what was selected before */
+static uint32_t *band_keep;
+static uint32_t nband_keep;   /* Ctrl: what was selected before */
 static float dcw, dch;                             /* a grid cell */
 static GHashTable *dmoved;                         /* keys of icons just put somewhere: they take that spot first */
 static void desk_mark_moved(const char *key)
@@ -49,10 +50,11 @@ static void desk_mark_moved(const char *key)
     g_hash_table_add(dmoved, g_strdup(key));
 }
 static float dcard_x, dcard_y;
-static char dtype[16]; static double dtype_at;      /* typing a name's beginning picks it */
+static char dtype[16];
+static double dtype_at;      /* typing a name's beginning picks it */
 static int dmenu_x, dmenu_y;                       /* where the menu was asked for: new things go there */
 static int dsig_quit;
-static unsigned long desk_xwin;
+unsigned long desk_xwin;
 static int desk_moved_since_save;
 
 static float desk_u(void) { return 48.0f * desk_arrange()->scale; }
@@ -116,7 +118,7 @@ static void desk_specials(void)
 
 static int dcmp_mode, dcmp_rev;
 static int desk_is_launcher(uint32_t i);
-static const char *desk_label(uint32_t id);
+const char *desk_label(uint32_t id);
 static uint32_t desk_drop_on(void);
 
 static int dcmp(const void *a, const void *b)
@@ -255,7 +257,7 @@ static void desk_build(DItem *it)
     desk_box(n->x, 0, n->z, w, h, w, rgb, 255, it->id);
 }
 
-static void desk_relayout(void)
+void desk_relayout(void)
 {
     layout_gen++;
     DeskArrange *A = desk_arrange();
@@ -434,7 +436,7 @@ static int desk_is_launcher(uint32_t i)
     return dot && !strcmp(dot, ".desktop");
 }
 
-static const char *desk_label(uint32_t id)
+const char *desk_label(uint32_t id)
 {
     if (id >= DESK_IDS) return desk_spec_title(id);
     if (id >= tree.count) return "";
@@ -796,7 +798,7 @@ static void desk_pick_spec(int k)
     if (dspec_sel != k) { dspec_sel = k; marks_changed = 1; }
 }
 
-static int desk_spec_on(uint32_t id) { return dspec_sel >= 0 && id == DESK_IDS + (uint32_t)dspec_sel; }
+int desk_spec_on(uint32_t id) { return dspec_sel >= 0 && id == DESK_IDS + (uint32_t)dspec_sel; }
 
 /* arrows: to the nearest icon that way */
 static void desk_arrow(int dx, int dy, int add)
@@ -971,7 +973,7 @@ static void set_nemo_bool(const char *key, int on)
 }
 
 /* 1: it was the desktop's own */
-static int desk_menu_do(int a)
+int desk_menu_do(int a)
 {
     if (a == A_OPEN && menu_target != NONE && menu_target < tree.count) { desk_open(menu_target); return 1; }   /* not a flight: a window */
     if (a < A_DESK || a >= A_D_LAST) return 0;
@@ -1258,7 +1260,7 @@ static int desk_event(SDL_Event *ev)
 }
 
 /* a name was just made on the desktop: it stands where the menu was asked for */
-static void desk_made(uint32_t id)
+void desk_made(uint32_t id)
 {
     if (!desk_mode || id == NONE || tree.n[id].parent != 0) return;
     desk_pos_set(tree_name(&tree, id), desk_ino(id), dmenu_x, dmenu_y);
