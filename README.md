@@ -108,6 +108,14 @@ up the map. The eject mark disconnects. There's no Trash on the network, so
 Delete there offers Delete for good, and says so before it does. Copies to or
 from the network travel down the beam and along the roads. F shows the sky too.
 
+**Nemo actions:** the actions Nemo offers on its right-click menu (the
+`.nemo_action` files in `~/.local/share/nemo/actions` and
+`/usr/share/nemo/actions`) are under **Actions…** in Atlas's menu, on the same
+things Nemo would offer them on: by how many are selected, their extensions or
+kinds, and the action's own conditions and needed programs. Right-click empty
+ground for the ones meant for the folder itself. Ones switched off in Nemo's
+settings stay off, and ones only for Nemo's desktop aren't shown.
+
 **Recent:** the **Recent** button beside Trash gathers the files opened
 lately, newest first, in front of the map like search results (each with its
 folder in the list; Esc or the button again puts them away). It's the
