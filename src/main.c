@@ -4684,6 +4684,13 @@ int main(int argc, char **argv)
         wflags = SDL_WINDOW_OPENGL | SDL_WINDOW_BORDERLESS | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_HIDDEN;   /* shown once it's marked */
     }
     SDL_Window *win = SDL_CreateWindow(title, wx, wy, win_w, win_h, (Uint32)wflags);
+    if (!win && smooth) {                       /* no smoothed edges to be had (a virtual screen, a VM, a remote desktop): without */
+        fprintf(stderr, "atlas: %s: going on without smoothed edges\n", SDL_GetError());
+        SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 0);
+        SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 0);
+        smooth = 0;
+        win = SDL_CreateWindow(title, wx, wy, win_w, win_h, (Uint32)wflags);
+    }
     if (!win) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
     if (save_mode) {
         SDL_SysWMinfo wm;
