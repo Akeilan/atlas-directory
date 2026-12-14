@@ -43,4 +43,5 @@ vec3 meadow(vec2 p){
   vec3 even = vec3(0.42, 0.62, 0.25)*(0.97 + 0.06*vn2(p*0.004));
   return mix(g*sun, even, calm*0.85);
 }
-void main(){ o = vec4(mix(meadow(wpos.xz), L_BACKGROUND, fog(wpos)), 1.0); }
+// far off, the land goes into a green-blue haze (as the mountains' feet do, in sky.frag)
+void main(){ o = vec4(mix(meadow(wpos.xz), mix(L_BACKGROUND, vec3(0.42, 0.62, 0.25), 0.32), fog(wpos)), 1.0); }

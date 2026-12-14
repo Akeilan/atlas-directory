@@ -17,6 +17,8 @@
 #include <string.h>
 
 static GLuint box_prog, pick_prog, line_prog, grid_prog, ray_prog, ray_vao;
+static GLuint sky_prog;                      /* the look's own sky (shaders/sky.frag), if it has one; drawn first */
+static GLint sky_vp, sky_eye, sky_fog;
 static GLint ru_vp, ru_c, ru_hs, ru_t;
 static GLuint cube_vbo, inst_vbo, line_vao, line_vbo, grid_vao;
 static GLuint pick_fbo, pick_col, pick_depth;
@@ -192,6 +194,15 @@ static const char *ROAD_VS =
     "layout(location=0) in vec3 p; layout(location=1) in float al; layout(location=2) in float ac;\n"
     "uniform mat4 vp; uniform vec2 clip; out vec3 wpos; out float along; out float across;\n"
     "void main(){ wpos=p; along=al; across=ac; gl_Position = vp*vec4(p,1); gl_ClipDistance[0] = clip.y*(p.y - clip.x); }\n";
+
+/* the whole screen, and the way out through each point of it: the direction
+ * from the eye to the far plane (exact under interpolation: the far plane's
+ * points go linearly with the screen's) */
+static const char *SKY_VS =
+    "#version 330 core\n"
+    "uniform mat4 vp; uniform vec3 eye; out vec3 ray;\n"
+    "void main(){ vec2 q = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0);\n"
+    "  vec4 f = inverse(vp)*vec4(q, 1.0, 1.0); ray = f.xyz/f.w - eye; gl_Position = vec4(q, 1.0, 1.0); }\n";
 
 static const char *LINE_VS =
     "#version 330 core\n"
@@ -565,6 +576,18 @@ void render_look(void)
     grid_prog = look_program(NULL, "grid.vert", "grid.frag");
     ray_prog = look_program(NULL, "ray.vert", "ray.frag");
     glow_prog = look_program(GLOW_VS, NULL, "glow.frag");
+    if (sky_prog) glDeleteProgram(sky_prog);
+    sky_prog = 0;
+    char *sf = look_own_shader("sky.frag");               /* (only the look's own: Solar has none) */
+    if (sf) {
+        char what[300];
+        snprintf(what, sizeof what, "%s look, sky.frag", look_id());
+        sky_prog = gl_program_try(SKY_VS, sf, what);
+        free(sf);
+        sky_vp = glGetUniformLocation(sky_prog, "vp");
+        sky_eye = glGetUniformLocation(sky_prog, "eye");
+        sky_fog = glGetUniformLocation(sky_prog, "fogd");
+    }
     gu_col = glGetUniformLocation(glow_prog, "col");
     gu_alpha = glGetUniformLocation(glow_prog, "alpha");
     ru_vp = glGetUniformLocation(ray_prog, "vp");
@@ -1355,6 +1378,16 @@ void render_scene(Mat4 vp, const float eye[3], float dist, uint32_t hover, uint3
         dig_down(vp, 0);
     }
 
+    if (sky_prog) {                                /* the look's sky, out at the far plane, behind everything */
+        glDisable(GL_DEPTH_TEST);
+        glUseProgram(sky_prog);
+        glUniformMatrix4fv(sky_vp, 1, GL_FALSE, vp.m);
+        glUniform3fv(sky_eye, 1, eye);
+        glUniform2f(sky_fog, fs, fr);
+        glBindVertexArray(ray_vao);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glEnable(GL_DEPTH_TEST);
+    }
     glUseProgram(grid_prog);
     glUniformMatrix4fv(gu_vp, 1, GL_FALSE, vp.m);
     glUniform3fv(gu_eye, 1, eye);
