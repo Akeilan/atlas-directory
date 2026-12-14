@@ -291,6 +291,7 @@ by models that walk:
 [carriers]
 copy = porter
 move = bearers
+download = runner
 ```
 
 Each name is a model in `meshes/carriers/<name>.obj`, made like the
@@ -302,6 +303,7 @@ It comes to `box.frag` (and `box.vert`) as a block with `col.a` at 247 (out
 of 255), so `col` isn't a colour:
 - `col.r` is the way it faces: a turn from +z towards +x, 0 to 1 for a whole turn.
 - `col.g` is where it is in its stride, 0 to 1.
+- `col.b` is how hard it goes: 0 walking, 1 running (downloads).
 
 Turn it in `box.vert`, and swing what's below its hips there.
 
@@ -314,10 +316,16 @@ road's. Two more uniforms say how much of it to draw:
 For ordinary roads, the span covers everything. A look with no carriers
 keeps the glowing route.
 
+A download's carriers don't follow the roads. They cross the ground from the
+map's edge, the way Solar's blocks fly in, straight to the folder the file is
+being saved in.
+
 Expedition's porters carry copies, a crate on the head. Moves go two bearers
 to a crate, slung from a pole on their shoulders. Their legs swing from the
 hip, the bearers out of step, and they leave fresh red prints. The prints
-are solid as far as the copy has got and faint beyond.
+are solid as far as the copy has got and faint beyond. Downloads come by
+runner, a satchel on the back and a parcel under the arm, leaning into a
+longer stride.
 
 ## 8. Folders in the ground
 

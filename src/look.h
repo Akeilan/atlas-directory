@@ -41,15 +41,18 @@ int         look_list(char ***ids, char ***names);
 void        look_list_free(char **ids, char **names, int n);
 
 char       *look_shader(const char *file, int previews, int solar);   /* "box.frag": its text, ready to compile (solar: Solar's); free it */
-int         look_ink_lines(void);
+int         look_ink_lines(void);                 /* [look] lines = ink: glows and rays darken, as ink on paper */
 /* [shapes]: the model a kind of file is drawn as, the path of the look's
  * meshes/<name>.obj, or NULL for a block. kind: LK_FOLDER + the file's cat
  * (only files: folders stay platforms). g_free it. */
 char       *look_mesh(int kind);
-float       look_road_width(void);
-float       look_sink(void);
-int         look_network_underground(void);
-char       *look_carrier(int move);               /* [carriers] copy/move: meshes/carriers/<name>.obj, or NULL */   /* [look] network = underground (else: sky) */                      /* [look] sink: folders sunk this far into the ground, in pits; 0: not */                /* [look] road_width: roads as ground strips this wide (road.frag) */              /* [look] lines = ink: glows and rays darken, as ink on paper */
+float       look_road_width(void);                /* [look] road_width: roads as ground strips this wide (road.frag) */
+float       look_sink(void);                      /* [look] sink: folders sunk this far into the ground, in pits; 0: not */
+int         look_network_underground(void);       /* [look] network = underground (else: sky) */
+/* [carriers] copy / move / download: the model carrying it along the roads,
+ * meshes/carriers/<name>.obj, or NULL (Solar's blocks). g_free it. */
+enum { CARRY_COPY, CARRY_MOVE, CARRY_DOWNLOAD, CARRIES };
+char       *look_carrier(int which);
 const char *look_font(void);                   /* a font file, or a fontconfig name */
 const char *look_symbol_font(int *bold);       /* a font family, for cairo */
 char       *look_symbol(const char *shape);    /* the look's own svg for a shape, or NULL; free it */

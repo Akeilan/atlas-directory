@@ -205,7 +205,7 @@ static void wire_cube(const float P[3], float half, float ang, float tilt, float
 /* a copy or move under way: the first block draws an arc from where it comes from
  * to where it goes, more follow it, and the last one wipes the arc away behind it */
 /* a carrier at s along P (n points), facing the way it goes: feet on the ground */
-static int carrier_at(const float *P, int n, float s, float size, Box *out)
+static int carrier_at(const float *P, int n, float s, float size, float stride, Box *out)
 {
     float a[3], b[3];
     poly_at(P, n, s, a);
@@ -213,7 +213,7 @@ static int carrier_at(const float *P, int n, float s, float size, Box *out)
     float dx = b[0] - a[0], dz = b[2] - a[2];
     if (dx * dx + dz * dz < 1e-8f) { poly_at(P, n, s - 0.05f, b); dx = a[0] - b[0]; dz = a[2] - b[2]; }
     float yaw = dx * dx + dz * dz > 1e-8f ? atan2f(dx, dz) : 0;
-    float stride = size * 0.7f, step = s / stride;
+    float step = s / (size * stride);            /* stride: a pace, in heights */
     *out = (Box){a[0], a[1] - deck_base(), a[2], size, size, size,   /* routes keep a folder's top over the ground */
                  (uint8_t)((int)lroundf(yaw / 6.2831853f * 256) & 255), (uint8_t)((int)(step * 256) & 255), 0, 247, NONE};
     return 1;
@@ -276,7 +276,7 @@ void draw_transfer(Mat4 vp, int w, int h)
         if (xs.at[0]) snprintf(at_path, sizeof at_path, "%s", xs.at);
         moving = xs.kind == X_MOVE;
     }
-    int walker = render_carrier(moving);       /* the look's: porters, say, for the blocks */
+    int walker = render_carrier(moving ? CARRY_MOVE : CARRY_COPY);   /* the look's: porters, say, for the blocks */
     if (nm < 2 || LM <= 0) return;
     if (!arc_paused) clock += dt;
     arc_live = 1;
@@ -351,7 +351,7 @@ void draw_transfer(Mat4 vp, int w, int h)
         float P[3];
         if (u < 1) {
             float life = np < 2 && u > 0.92f ? (1 - u) / 0.08f : 1;   /* landing: shrinks into the folder */
-            if (walker) { if (nw < 64) carrier_at(M, nm, u * LM, wsize * life, &walkers[nw++]); }
+            if (walker) { if (nw < 64) carrier_at(M, nm, u * LM, wsize * life, 0.7f, &walkers[nw++]); }
             else {
                 poly_at(M, nm, u * LM, P);
                 wire_cube(P, sz / 2 * life, u * 3.3f + k * 1.1f, -0.6f, edges, &ne);
@@ -362,7 +362,7 @@ void draw_transfer(Mat4 vp, int w, int h)
             if (g == gnow && (s < L ? s : L) > lit) lit = s < L ? s : L;
             if (s < L) {
                 float fin = sz * 1.5f, life = L - s < fin ? (L - s) / fin : 1;
-                if (walker) { if (nw < 64) carrier_at(R, np, s, wsize * life, &walkers[nw++]); }
+                if (walker) { if (nw < 64) carrier_at(R, np, s, wsize * life, 0.7f, &walkers[nw++]); }
                 else {
                     poly_at(R, np, s, P);
                     wire_cube(P, sz / 2 * life, 3.3f + k * 1.1f + s * 0.3f, -0.6f, edges, &ne);
@@ -386,7 +386,9 @@ void draw_transfer(Mat4 vp, int w, int h)
 
 /* ---- downloads: blocks fall out of the sky onto the folder they're saved in, the
  * way a satellite comes down: flat and high at first, then steeper and steeper.
- * The first one draws the trail, the last one wipes it; how far along, by the base */
+ * The first one draws the trail, the last one wipes it; how far along, by the base.
+ * With the look's [carriers] download, runners bring it instead, across the
+ * ground from the map's edge, leaving a trail of prints */
 
 typedef struct {
     char    target[PATH_MAX];
@@ -485,6 +487,30 @@ void draw_downloads(Mat4 vp, int w, int h)
         float frac = fl->total > 0 ? (float)fl->have / fl->total : 0;
         if (fl->phase == 2) frac = 1;
         if (frac > 1) frac = 1;
+        int runner = render_carrier(CARRY_DOWNLOAD);
+        if (runner) {                           /* on foot, from where the blocks would have come in */
+            float W[6] = {B[0] - 0.94f * R, deck_base(), B[2] - 0.34f * R, B[0], B[1], B[2]};
+            float L = poly_len(W, 2), rsize = 1.5f + tree.n[b].w * 0.09f * 0.8f;
+            if (rsize > 2.6f) rsize = 2.6f;
+            render_trail(vp, W, 2, deck_base(), tail * L, head * L, (fl->total > 0 ? (frac < head ? frac : head) : 0) * L);
+            static Box run[64];
+            int nr = 0;
+            double stop = fl->phase == 2 ? fl->t_end : fl->clock;
+            for (int k = 0; nr < 64; k++) {
+                double s0 = k * ARC_GAP;
+                int last = 0;
+                if (s0 > stop) { if (fl->phase != 2) break; s0 = fl->t_end; last = 1; }
+                float u = (float)((fl->clock - s0) / ARC_TRAVEL);
+                if (u >= 0 && u < 1) {
+                    float life = u > 0.92f ? (1 - u) / 0.08f : 1;   /* there: into the folder */
+                    carrier_at(W, 2, u * L, rsize * life, 1.2f, &run[nr]);   /* a runner's long stride, */
+                    run[nr++].b = 255;                  /* legs flung wide */
+                }
+                if (last) break;
+            }
+            render_carriers(vp, run, nr, runner);
+            continue;
+        }
         static float seg[64 * 6];
         int n = fall_piece(B, R, H, tail, head, seg);
         render_glow(vp, w, h, seg, n, CYAN, 0.35f, 6);

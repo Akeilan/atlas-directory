@@ -74,7 +74,7 @@ int (*render_kind_of)(const Box *b);
 static GLuint road_prog, road_vao, road_vbo;
 static GLuint trail_vao, trail_vbo, carrier_vbo;
 static GLint ru2_span, ru2_col2;
-static int carrier_mesh[2];                    /* [carriers]: the models walking a copy, a move; 0: none */
+static int carrier_mesh[CARRIES];              /* [carriers]: the models carrying a copy, a move, a download; 0: none */
 static float last_eye[3], last_fs = 1e9f, last_fr = 1;   /* as the scene was last drawn: for what's drawn over it */
 static GLint ru2_vp, ru2_eye, ru2_fog, ru2_col, ru2_t, ru2_clip, lu_clip;
 static GLsizei nroadv;
@@ -264,7 +264,7 @@ static void load_meshes(void)
         paths[nmeshes] = p;
         kind_mesh[c] = nmeshes++;
     }
-    for (int mv = 0; mv < 2; mv++) {            /* what walks a copy, a move */
+    for (int mv = 0; mv < CARRIES; mv++) {      /* what carries a copy, a move, a download */
         carrier_mesh[mv] = 0;
         char *p = look_carrier(mv);
         if (!p) continue;
@@ -292,7 +292,7 @@ static void load_meshes(void)
     for (int j = 0; j < MESHES; j++) g_free(paths[j]);
 }
 
-int render_carrier(int move) { return desktop ? 0 : carrier_mesh[move ? 1 : 0]; }
+int render_carrier(int which) { return desktop || which < 0 || which >= CARRIES ? 0 : carrier_mesh[which]; }
 
 /* the carriers (Box: feet x, y, z; size w = h = d; r the way it faces, 0..255 a
  * turn from +z towards +x; g its step, 0..255 a stride; a 247), model m */

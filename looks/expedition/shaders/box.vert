@@ -10,17 +10,18 @@ layout(location=7) in vec2 iuv; layout(location=8) in float iedge;
 uniform mat4 vp; flat out int layer; out vec3 wpos; out vec3 lpos; out vec3 vn; out vec4 col; flat out uint id; out vec3 sz;
 out vec2 suv; out float edge;
 // A carrier walking a copy along (col.a 247): icol.r is the way it faces
-// (a turn from +z towards +x), icol.g where it is in its stride. Its legs
-// (below the hips) swing from the hip, a figure's two legs opposite, the front
-// and back bearers of a stretcher out of step; it bobs a little.
+// (a turn from +z towards +x), icol.g where it is in its stride, icol.b how
+// hard it goes (0 walking, 1 running). Its legs (below the hips) swing from
+// the hip, a figure's two legs opposite, the front and back bearers of a
+// stretcher out of step; it bobs a little.
 const float HIP = 0.35;
 void main(){ vec3 q = p, n = nrm;
   if (abs(icol.a*255.0 - 247.0) < 0.5) {
     float ph = icol.g*6.2831853;
     if (q.y < HIP) {
       float side = q.x < 0.0 ? 1.0 : -1.0, back = q.z < -0.15 ? 3.1415927 : 0.0;
-      q.z += sin(ph + back)*side*0.16*(HIP - q.y)/HIP;
-    } else q.y += 0.02*abs(cos(ph));
+      q.z += sin(ph + back)*side*(0.16 + 0.07*icol.b)*(HIP - q.y)/HIP;
+    } else q.y += (0.02 + 0.03*icol.b)*abs(cos(ph));
     float a = icol.r*6.2831853, c = cos(a), s = sin(a);
     q.xz = vec2(q.x*c + q.z*s, -q.x*s + q.z*c);
     n.xz = vec2(n.x*c + n.z*s, -n.x*s + n.z*c);

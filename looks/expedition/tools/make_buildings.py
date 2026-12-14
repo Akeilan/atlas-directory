@@ -259,7 +259,29 @@ def bearers():
     return m, "two bearers, a crate slung from a pole between them: a move"
 
 
-CARRIERS = {"porter": porter, "bearers": bearers}
+def leaning(m, x0, x1, z0, z1, y0, y1, dz):
+    """a box whose top is pushed forward by dz: a body leaning into a run"""
+    b = [(x0, y0, z1), (x1, y0, z1), (x1, y0, z0), (x0, y0, z0)]
+    t = [(x0, y1, z1 + dz), (x1, y1, z1 + dz), (x1, y1, z0 + dz), (x0, y1, z0 + dz)]
+    for i, j in [(0, 1), (1, 2), (2, 3), (3, 0)]:
+        m.face([b[i], b[j], t[j], t[i]])
+    m.face([t[0], t[1], t[2], t[3]])
+
+
+def runner():
+    m = Model()
+    for x0, x1 in ((-0.09, -0.02), (0.02, 0.09)):
+        m.frustum(x0, x1, -0.04, 0.04, 0.0, 0.37)
+    leaning(m, -0.14, 0.14, -0.08, 0.08, 0.36, 0.66, 0.1)       # the body, leaning in
+    leaning(m, -0.03, 0.03, 0.06, 0.12, 0.64, 0.7, 0.02)         # the neck
+    m.frustum(-0.06, 0.06, 0.08, 0.2, 0.69, 0.82, inset=0.01)    # the head, forward
+    leaning(m, -0.11, 0.11, -0.17, -0.07, 0.42, 0.62, 0.06)      # the satchel on the back
+    m.frustum(0.14, 0.24, -0.02, 0.14, 0.46, 0.57)               # the parcel under the arm
+    m.frustum(0.17, 0.21, -0.03, 0.15, 0.57, 0.59)               # its string
+    return m, "a runner, a satchel on the back and a parcel under the arm: a download"
+
+
+CARRIERS = {"porter": porter, "bearers": bearers, "runner": runner}
 
 SHAPES = {"pyramid": pyramid, "step-pyramid": step_pyramid, "obelisk": obelisk, "temple": temple,
           "ziggurat": ziggurat, "mastaba": mastaba, "pylon": pylon}
