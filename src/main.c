@@ -42,6 +42,7 @@
 #include "layout.h"
 #include "math3d.h"
 #include "ops.h"
+#include "actions.h"
 #include "orders.h"
 #include "spots.h"
 #include "preview.h"
@@ -143,7 +144,7 @@ static uint32_t panel_hover = NONE;          /* row under the pointer: a node, o
 /* right-click menu */
 enum { A_OPEN, A_GOTO, A_NEMO, A_CUT, A_COPY, A_PASTE, A_RENAME, A_TRASH, A_NEWDIR, A_PATH, A_SELALL, A_RESTORE, A_PURGE, A_EMPTY,
        A_OPENWITH, A_OWUSUAL, A_NOTHING, A_PAUSE, A_CANCEL, A_PIN, A_UNPIN, A_CONNECT,
-       A_XHERE, A_XTO, A_COMPRESS, A_ZIP, A_TXZ, A_7Z, A_NEWFILE, A_EMPTYFILE, A_GOPATH, A_TERM, A_WHO, A_LINK, A_PERM = 40, A_PERMIN = 50, A_TMPL = 60, A_APP = 100 };
+       A_XHERE, A_XTO, A_COMPRESS, A_ZIP, A_TXZ, A_7Z, A_NEWFILE, A_EMPTYFILE, A_GOPATH, A_TERM, A_WHO, A_LINK, A_PERM = 40, A_PERMIN = 50, A_TMPL = 60, A_APP = 100, A_ACTIONS = 4999, A_ACT = 5000 };
 typedef struct { int act; char label[96]; } Item;
 #define MENU_MAX 24
 static int perm_mode;                          /* the menu is the tick boxes of who may use perm_id */
@@ -2069,6 +2070,32 @@ static void pin(uint32_t i, int on)
     if (!on) for (int k = 0; k < npins; k++) if (pins[k] == i) { pins[k] = pins[--npins]; break; }
 }
 
+/* Nemo actions for what the menu is about: gathered as it opens */
+#define MAX_ACT 32
+static char *act_paths[256], act_parent[PATH_MAX];
+static int act_isdir[256], act_n, act_idx[MAX_ACT], nact;
+
+static void act_gather(uint32_t target)
+{
+    for (int k = 0; k < act_n; k++) free(act_paths[k]);
+    act_n = nact = 0;
+    char p[PATH_MAX];
+    if (target == NONE) {
+        if (tree_path(&tree, here(), act_parent, sizeof act_parent)) return;
+    } else {
+        int n;
+        uint32_t *ids = targets_for(target, &n);
+        for (int k = 0; k < n && act_n < 256; k++) {
+            if (tree_path(&tree, ids[k], p, sizeof p)) continue;
+            act_paths[act_n] = strdup(p);
+            act_isdir[act_n++] = tree.n[ids[k]].kind == K_DIR;
+        }
+        if (!act_n || tree.n[ids[0]].parent == NONE || tree_path(&tree, tree.n[ids[0]].parent, act_parent, sizeof act_parent)) return;
+    }
+    actions_refresh();
+    nact = actions_match(act_paths, act_isdir, act_n, act_parent, act_idx, MAX_ACT);
+}
+
 static void open_menu(uint32_t target, int x, int y)
 {
     nmenu = 0; menu_target = target; menu_sel = -1;
@@ -2085,6 +2112,8 @@ static void open_menu(uint32_t target, int x, int y)
         add_item(A_NEMO, "Open this folder in Nemo");
         add_item(A_GOPATH, "Go to a path…   Ctrl+L");
         if (!save_mode) add_item(A_CONNECT, "Connect to a server…");
+        act_gather(NONE);
+        if (nact && !tr && !save_mode) add_item(A_ACTIONS, "Actions…");
     } else {
         int n;
         targets_for(target, &n);
@@ -2116,6 +2145,9 @@ static void open_menu(uint32_t target, int x, int y)
             add_item(A_WHO, "Who may use it…");
         if (n == 1 && dir && !in_trash(target) && !trash_root(target)) add_item(A_TERM, "Open in Terminal");
         if (n == 1) add_item(A_NEMO, dir ? "Open in Nemo" : "Show in Nemo");
+        nact = 0;
+        if (!in_trash(target) && !trash_root(target) && !save_mode) act_gather(target);
+        if (nact) add_item(A_ACTIONS, "Actions…");
     }
     menu_open = 1; ow_mode = 0; menu_xfer = 0; perm_mode = 0;
 }
@@ -2195,6 +2227,23 @@ static void menu_do(int k)
             menu_open = 1;
             return;
         }
+        if (a == A_ACTIONS) {                   /* the menu turns into Nemo's actions for these */
+            nmenu = 0; menu_sel = -1;
+            for (int j = 0; j < nact && nmenu < MENU_MAX; j++) {
+                char lab[96];
+                actions_label(act_idx[j], act_paths, act_n, act_parent, lab, sizeof lab);
+                add_item(A_ACT + j, lab);
+            }
+            menu_open = 1;
+            return;
+        }
+        if (a >= A_ACT && a < A_ACT + nact) {
+            char msg[600];
+            menu_open = 0;
+            actions_run(act_idx[a - A_ACT], act_paths, act_n, act_parent, msg, sizeof msg);
+            say(msg);
+            return;
+        }
         if (a == A_NEWFILE) {                   /* the menu turns into the kinds of file */
             tmpl_scan();
             nmenu = 0; menu_sel = -1;
@@ -2210,7 +2259,7 @@ static void menu_do(int k)
             menu_open = 1;
             return;
         }
-        if (a >= A_APP) {
+        if (a >= A_APP && a < A_ACTIONS) {
             char msg[512];
             if (ow_launch(a - A_APP, ow_paths, ow_n, ow_make_usual, msg, sizeof msg) == 0)
                 for (int q = 0; q < ow_n; q++) recent_add(ow_paths[q]);
@@ -4016,6 +4065,7 @@ int main(int argc, char **argv)
         SDL_VERSION(&wm.version);
         if (SDL_GetWindowWMInfo(win, &wm) && wm.subsystem == SDL_SYSWM_X11) {
             xshare_init(wake_share, (unsigned long)wm.info.x11.window);
+            actions_init((unsigned long)wm.info.x11.window);
             xa_pos = XInternAtom(wm.info.x11.display, "XdndPosition", False);
             xa_leave = XInternAtom(wm.info.x11.display, "XdndLeave", False);
             SDL_EventState(SDL_SYSWMEVENT, SDL_ENABLE);
