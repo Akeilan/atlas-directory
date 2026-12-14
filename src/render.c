@@ -1,11 +1,15 @@
 /* Atlas: drawing the landscape. Every block is one instance of a single cube,
- * so the whole scene is uploaded once and drawn in one call. */
+ * so the whole scene is uploaded once and drawn in one call; or, in a look
+ * with [shapes], one call for each model, the files drawn as it grouped
+ * together. */
 #include "render.h"
 #include "preview.h"
 #include "symbol.h"
 #include "thumb.h"
 #include "look.h"
+#include "mesh.h"
 #include <SDL2/SDL.h>
+#include <glib.h>
 #include <epoxy/gl.h>
 #include <stdio.h>
 #include <math.h>
@@ -14,14 +18,34 @@
 
 static GLuint box_prog, pick_prog, line_prog, grid_prog, ray_prog, ray_vao;
 static GLint ru_vp, ru_c, ru_hs, ru_t;
-static GLuint cube_vbo, inst_vbo, box_vao, pick_vao, line_vao, line_vbo, grid_vao;
+static GLuint cube_vbo, inst_vbo, line_vao, line_vbo, grid_vao;
 static GLuint pick_fbo, pick_col, pick_depth;
 static int pick_w, pick_h;
 static uint32_t nboxes, nlines, nbeams, ndbeams;
 static GLuint layer_vbo, tiles, pic_prog, pic_vao, pic_tex;
 static GLint pic_rect, pic_screen;
 static int pic_w, pic_h;
-static GLint bu_time, bu_vp, bu_eye, bu_hover, bu_focus, pu_vp, lu_vp, lu_eye, gu_vp, gu_eye, bu_fog, lu_fog, gu_fog, lu_col;
+static GLint bu_time, bu_vp, bu_eye, bu_hover, bu_focus, pu_vp, lu_vp, lu_eye, gu_vp, gu_eye, bu_fog, lu_fog, gu_fog, lu_col, bu_mesh;
+
+/* the models: [0] the block, then the look's (meshes/<name>.obj) */
+#define MESHES 16
+typedef struct { GLuint vbo, vao, pvao; GLsizei n; } Mesh;
+static Mesh meshes[MESHES];
+static int nmeshes;
+static int kind_mesh[C_COUNT];                 /* which model each kind of file is */
+static uint32_t group_at[MESHES], group_n[MESHES];   /* where each model's boxes are, in the upload */
+static Box *sorted;                            /* the boxes grouped by model, when there are models */
+static uint32_t *order, cap_sorted;            /* order[k]: the scene's box that sorted[k] is */
+static int shaped;
+static int16_t *layers_in;                     /* the preview layers as given, in the scene's order */
+static uint32_t nlayers_in;
+int (*render_kind_of)(const Box *b);
+
+/* roads as strips on the ground, in a look with road.frag */
+static GLuint road_prog, road_vao, road_vbo;
+static GLint ru2_vp, ru2_eye, ru2_fog, ru2_col, ru2_t;
+static GLsizei nroadv;
+static float road_w = 1.0f;
 
 /* 0 if it doesn't compile (what says which, for the message) */
 GLuint gl_program_try(const char *vs, const char *fs, const char *what)
@@ -93,6 +117,12 @@ static const char *PICK_FS =
     "#version 330 core\n"
     "flat in uint id; out uint o; void main(){ o = id + 1u; }\n";
 
+static const char *ROAD_VS =
+    "#version 330 core\n"
+    "layout(location=0) in vec3 p; layout(location=1) in float al; layout(location=2) in float ac;\n"
+    "uniform mat4 vp; out vec3 wpos; out float along; out float across;\n"
+    "void main(){ wpos=p; along=al; across=ac; gl_Position = vp*vec4(p,1); }\n";
+
 static const char *LINE_VS =
     "#version 330 core\n"
     "layout(location=0) in vec3 p; uniform mat4 vp; out vec3 wpos;\n"
@@ -109,7 +139,8 @@ static const char *PIC_FS =
 
 static void cube(float *v)
 {
-    /* 36 vertices: position (x,z in -0.5..0.5, y in 0..1) and normal */
+    /* 36 vertices: position (x,z in -0.5..0.5, y in 0..1), normal, and what a
+     * model has besides (mesh.h): no symbol place, no outline distance */
     static const float f[6][4][3] = {
         {{-.5f,0,.5f},{.5f,0,.5f},{.5f,1,.5f},{-.5f,1,.5f}},      /* front  +z */
         {{.5f,0,-.5f},{-.5f,0,-.5f},{-.5f,1,-.5f},{.5f,1,-.5f}},  /* back   -z */
@@ -125,19 +156,81 @@ static void cube(float *v)
             const float *p = f[s][idx[k]];
             *v++ = p[0]; *v++ = p[1]; *v++ = p[2];
             *v++ = n[s][0]; *v++ = n[s][1]; *v++ = n[s][2];
+            *v++ = -1; *v++ = -1; *v++ = 0;
         }
 }
 
-static void instance_attribs(void)
+/* the bound vertex array's boxes, from the first-th */
+static void instance_attribs(uint32_t first)
 {
+    size_t o = (size_t)first * sizeof(Box);
     glBindBuffer(GL_ARRAY_BUFFER, inst_vbo);
-    glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, sizeof(Box), (void *)0);
-    glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, sizeof(Box), (void *)12);
-    glVertexAttribPointer(4, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(Box), (void *)24);
-    glVertexAttribIPointer(5, 1, GL_UNSIGNED_INT, sizeof(Box), (void *)28);
+    glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, sizeof(Box), (void *)(o + 0));
+    glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, sizeof(Box), (void *)(o + 12));
+    glVertexAttribPointer(4, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(Box), (void *)(o + 24));
+    glVertexAttribIPointer(5, 1, GL_UNSIGNED_INT, sizeof(Box), (void *)(o + 28));
     glBindBuffer(GL_ARRAY_BUFFER, layer_vbo);
-    glVertexAttribIPointer(6, 1, GL_SHORT, 2, (void *)0);
+    glVertexAttribIPointer(6, 1, GL_SHORT, 2, (void *)((size_t)first * 2));
     for (int i = 2; i <= 6; i++) { glEnableVertexAttribArray(i); glVertexAttribDivisor(i, 1); }
+}
+
+/* a model's vertex arrays: one to draw it, one to pick with */
+static void mesh_arrays(Mesh *m)
+{
+    GLuint v[2];
+    glGenVertexArrays(2, v);
+    m->vao = v[0]; m->pvao = v[1];
+    for (int i = 0; i < 2; i++) {
+        glBindVertexArray(v[i]);
+        glBindBuffer(GL_ARRAY_BUFFER, m->vbo);
+        const GLsizei st = MESH_FLOATS * sizeof(float);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, st, (void *)0);
+        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, st, (void *)12);
+        glVertexAttribPointer(7, 2, GL_FLOAT, GL_FALSE, st, (void *)24);
+        glVertexAttribPointer(8, 1, GL_FLOAT, GL_FALSE, st, (void *)32);
+        glEnableVertexAttribArray(0); glEnableVertexAttribArray(1);
+        glEnableVertexAttribArray(7); glEnableVertexAttribArray(8);
+        instance_attribs(0);
+    }
+    glBindVertexArray(0);
+}
+
+/* the look's models, for the kinds of file its [shapes] names */
+static void load_meshes(void)
+{
+    for (int m = 1; m < nmeshes; m++) {
+        glDeleteBuffers(1, &meshes[m].vbo);
+        GLuint v[2] = {meshes[m].vao, meshes[m].pvao};
+        glDeleteVertexArrays(2, v);
+    }
+    nmeshes = 1;
+    char *paths[MESHES] = {0};
+    for (int c = 0; c < C_COUNT; c++) {
+        kind_mesh[c] = 0;
+        char *p = look_mesh(LK_FOLDER + c);
+        if (!p) continue;
+        int j = 1;
+        while (j < nmeshes && strcmp(paths[j], p)) j++;
+        if (j < nmeshes) { kind_mesh[c] = j; g_free(p); continue; }
+        char err[200];
+        int n = 0;
+        float *v = nmeshes < MESHES ? mesh_load_obj(p, &n, err, sizeof err) : NULL;
+        if (!v) {
+            fprintf(stderr, "atlas: look %s: %s: %s; it's a block\n", look_id(), p, nmeshes < MESHES ? err : "too many models");
+            g_free(p);
+            continue;
+        }
+        Mesh *m = &meshes[nmeshes];
+        glGenBuffers(1, &m->vbo);
+        glBindBuffer(GL_ARRAY_BUFFER, m->vbo);
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)n * MESH_FLOATS * (GLsizeiptr)sizeof(float), v, GL_STATIC_DRAW);
+        free(v);
+        m->n = n;
+        mesh_arrays(m);
+        paths[nmeshes] = p;
+        kind_mesh[c] = nmeshes++;
+    }
+    for (int j = 0; j < MESHES; j++) g_free(paths[j]);
 }
 
 /* glowing lines: each segment a strip facing the screen, bright in the middle */
@@ -253,6 +346,27 @@ void render_look(void)
     lu_fog = glGetUniformLocation(line_prog, "fogd");
     lu_col = glGetUniformLocation(line_prog, "col");
     gu_fog = glGetUniformLocation(grid_prog, "fogd");
+    bu_mesh = glGetUniformLocation(box_prog, "mesh");
+
+    /* roads on the ground: only if the look has road.frag; if it won't
+     * compile, lines as usual */
+    if (road_prog) glDeleteProgram(road_prog);
+    road_prog = 0;
+    char *rf = look_shader("road.frag", PREVIEWS, 0);
+    if (rf) {
+        char what[300];
+        snprintf(what, sizeof what, "%s look, road.frag", look_id());
+        road_prog = gl_program_try(ROAD_VS, rf, what);
+        if (!road_prog) fprintf(stderr, "atlas: so the roads are lines\n");
+        free(rf);
+    }
+    road_w = look_road_width();
+    ru2_vp = glGetUniformLocation(road_prog, "vp");
+    ru2_eye = glGetUniformLocation(road_prog, "eye");
+    ru2_fog = glGetUniformLocation(road_prog, "fogd");
+    ru2_col = glGetUniformLocation(road_prog, "col");
+    ru2_t = glGetUniformLocation(road_prog, "t");
+    if (meshes[0].vbo) load_meshes();          /* (at start: once the block is there) */
 }
 
 void render_init(void)
@@ -263,7 +377,7 @@ void render_init(void)
     pu_vp = glGetUniformLocation(pick_prog, "vp");
     glGenVertexArrays(1, &ray_vao);
 
-    float v[36 * 6];
+    float v[36 * MESH_FLOATS];
     cube(v);
     glGenBuffers(1, &cube_vbo);
     glBindBuffer(GL_ARRAY_BUFFER, cube_vbo);
@@ -272,18 +386,19 @@ void render_init(void)
     glGenBuffers(1, &layer_vbo);
     glGenTextures(1, &tiles);
 
-    GLuint vaos[2];
-    glGenVertexArrays(2, vaos);
-    box_vao = vaos[0]; pick_vao = vaos[1];
-    for (int i = 0; i < 2; i++) {
-        glBindVertexArray(vaos[i]);
-        glBindBuffer(GL_ARRAY_BUFFER, cube_vbo);
-        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 24, (void *)0);
-        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 24, (void *)12);
-        glEnableVertexAttribArray(0);
-        glEnableVertexAttribArray(1);
-        instance_attribs();
-    }
+    meshes[0] = (Mesh){.vbo = cube_vbo, .n = 36};
+    mesh_arrays(&meshes[0]);
+    nmeshes = 1;
+    load_meshes();
+
+    glGenVertexArrays(1, &road_vao);
+    glGenBuffers(1, &road_vbo);
+    glBindVertexArray(road_vao);
+    glBindBuffer(GL_ARRAY_BUFFER, road_vbo);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 5 * sizeof(float), (void *)0);
+    glVertexAttribPointer(1, 1, GL_FLOAT, GL_FALSE, 5 * sizeof(float), (void *)12);
+    glVertexAttribPointer(2, 1, GL_FLOAT, GL_FALSE, 5 * sizeof(float), (void *)16);
+    for (int i = 0; i < 3; i++) glEnableVertexAttribArray(i);
 
     glGenVertexArrays(1, &line_vao);
     glGenBuffers(1, &line_vbo);
@@ -303,10 +418,90 @@ void render_init(void)
     glEnableVertexAttribArray(0);
 }
 
+/* the preview layers, in the order the boxes went up in */
+static void upload_layers(void)
+{
+    glBindBuffer(GL_ARRAY_BUFFER, layer_vbo);
+    if (!shaped || nlayers_in != nboxes) {
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(nlayers_in * sizeof *layers_in), layers_in, GL_STATIC_DRAW);
+        return;
+    }
+    int16_t *l = malloc(nboxes * sizeof *l);
+    if (!l) return;
+    for (uint32_t k = 0; k < nboxes; k++) l[k] = layers_in[order[k]];
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(nboxes * sizeof *l), l, GL_STATIC_DRAW);
+    free(l);
+}
+
+/* the roads as strips on the ground, road_w wide: each segment a quad, a little
+ * longer than itself so corners meet; along runs on from the segment before
+ * when they join, so a road's pattern does too */
+static void upload_roads(const Scene *s)
+{
+    nroadv = 0;
+    if (!road_prog || !s->nlines) return;
+    float *v = malloc((size_t)s->nlines / 2 * 6 * 5 * sizeof *v);
+    if (!v) return;
+    float run = 0, h = road_w / 2;
+    const Vec3 *prev = NULL;
+    for (uint32_t k = 0; k + 1 < s->nlines; k += 2) {
+        const Vec3 *a = &s->lines[k], *b = &s->lines[k + 1];
+        float dx = b->x - a->x, dz = b->z - a->z, L = sqrtf(dx * dx + dz * dz);
+        if (L < 1e-5f) continue;
+        if (!prev || fabsf(prev->x - a->x) > 1e-3f || fabsf(prev->z - a->z) > 1e-3f) run = 0;
+        dx /= L; dz /= L;
+        float nx = -dz, nz = dx, s0 = run - h, s1 = run + L + h;
+        float ax = a->x - dx * h, az = a->z - dz * h, bx = b->x + dx * h, bz = b->z + dz * h;
+        float q[4][5] = {{ax - nx * h, a->y, az - nz * h, s0, -h}, {ax + nx * h, a->y, az + nz * h, s0, h},
+                         {bx + nx * h, b->y, bz + nz * h, s1, h}, {bx - nx * h, b->y, bz - nz * h, s1, -h}};
+        static const int idx[6] = {0, 1, 2, 0, 2, 3};
+        for (int i = 0; i < 6; i++) memcpy(v + (size_t)(nroadv++) * 5, q[idx[i]], sizeof q[0]);
+        run += L;
+        prev = b;
+    }
+    glBindBuffer(GL_ARRAY_BUFFER, road_vbo);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)nroadv * 5 * (GLsizeiptr)sizeof(float), v, GL_STATIC_DRAW);
+    free(v);
+}
+
 void render_upload(const Scene *s)
 {
+    /* grouped by model, when the look has any */
+    for (int m = 0; m < MESHES; m++) group_at[m] = group_n[m] = 0;
+    shaped = 0;
+    if (nmeshes > 1 && render_kind_of) {
+        if (s->nboxes > cap_sorted) {
+            free(sorted); free(order);
+            cap_sorted = s->nboxes + 1024;
+            sorted = malloc(cap_sorted * sizeof *sorted);
+            order = malloc(cap_sorted * sizeof *order);
+            if (!sorted || !order) { free(sorted); free(order); sorted = NULL; order = NULL; cap_sorted = 0; }
+        }
+        uint8_t *mm = cap_sorted ? malloc(s->nboxes ? s->nboxes : 1) : NULL;
+        if (mm) {
+            for (uint32_t b = 0; b < s->nboxes; b++) {
+                int c = render_kind_of(&s->boxes[b]);
+                mm[b] = (uint8_t)(c >= 0 && c < C_COUNT ? kind_mesh[c] : 0);
+                group_n[mm[b]]++;
+                if (mm[b]) shaped = 1;
+            }
+            if (shaped) {
+                uint32_t at = 0;
+                for (int m = 0; m < nmeshes; m++) { group_at[m] = at; at += group_n[m]; }
+                uint32_t fill[MESHES];
+                memcpy(fill, group_at, sizeof fill);
+                for (uint32_t b = 0; b < s->nboxes; b++) {
+                    uint32_t k = fill[mm[b]]++;
+                    sorted[k] = s->boxes[b];
+                    order[k] = b;
+                }
+            }
+            free(mm);
+        }
+    }
+    if (!shaped) { for (int m = 0; m < MESHES; m++) group_n[m] = 0; group_at[0] = 0; group_n[0] = s->nboxes; }
     glBindBuffer(GL_ARRAY_BUFFER, inst_vbo);
-    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)s->nboxes * (GLsizeiptr)sizeof(Box), s->boxes, GL_STATIC_DRAW);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)s->nboxes * (GLsizeiptr)sizeof(Box), shaped ? sorted : s->boxes, GL_STATIC_DRAW);
     glBindBuffer(GL_ARRAY_BUFFER, line_vbo);
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(s->nlines + s->nbeams + s->ndbeams) * (GLsizeiptr)sizeof(Vec3), NULL, GL_STATIC_DRAW);
     glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)s->nlines * (GLsizeiptr)sizeof(Vec3), s->lines);
@@ -317,6 +512,8 @@ void render_upload(const Scene *s)
         glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)(s->nlines + s->nbeams) * (GLintptr)sizeof(Vec3),
                         (GLsizeiptr)s->ndbeams * (GLsizeiptr)sizeof(Vec3), s->dbeams);
     nboxes = s->nboxes;
+    if (layers_in) upload_layers();            /* in the new order (or back in the scene's) */
+    upload_roads(s);
     nlines = s->nlines;
     nbeams = s->nbeams;
     ndbeams = s->ndbeams;
@@ -350,8 +547,10 @@ void render_scene(Mat4 vp, const float eye[3], float dist, uint32_t hover, uint3
     glUniform2f(lu_fog, fs, fr);
     glBindVertexArray(line_vao);
     glLineWidth(1.5f);
-    glUniform3fv(lu_col, 1, LF(LK_ROAD));                /* the roads */
-    glDrawArrays(GL_LINES, 0, (GLsizei)nlines);
+    if (!road_prog || !nroadv) {
+        glUniform3fv(lu_col, 1, LF(LK_ROAD));            /* the roads */
+        glDrawArrays(GL_LINES, 0, (GLsizei)nlines);
+    }
     if (nbeams) {                                    /* up to the network, dashed */
         glUniform3fv(lu_col, 1, LF(LK_BEAM));
         glDrawArrays(GL_LINES, (GLint)nlines, (GLsizei)nbeams);
@@ -359,6 +558,16 @@ void render_scene(Mat4 vp, const float eye[3], float dist, uint32_t hover, uint3
     if (ndbeams) {                                   /* to places that are offline: faded */
         glUniform3fv(lu_col, 1, LF(LK_BEAM_OFFLINE));
         glDrawArrays(GL_LINES, (GLint)(nlines + nbeams), (GLsizei)ndbeams);
+    }
+    if (road_prog && nroadv) {                       /* the roads, as strips on the ground */
+        glUseProgram(road_prog);
+        glUniformMatrix4fv(ru2_vp, 1, GL_FALSE, vp.m);
+        glUniform3fv(ru2_eye, 1, eye);
+        glUniform2f(ru2_fog, fs, fr);
+        glUniform3fv(ru2_col, 1, LF(LK_ROAD));
+        glUniform1f(ru2_t, (float)(SDL_GetTicks() % 1000000) / 1000.0f);
+        glBindVertexArray(road_vao);
+        glDrawArrays(GL_TRIANGLES, 0, nroadv);
     }
 
 boxes:
@@ -371,16 +580,25 @@ boxes:
     glUniform1ui(bu_focus, focus);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D_ARRAY, tiles);
-    glBindVertexArray(box_vao);
-    glDrawArraysInstanced(GL_TRIANGLES, 0, 36, (GLsizei)nboxes);
+    for (int m = 0; m < nmeshes; m++) {
+        if (!group_n[m]) continue;
+        glBindVertexArray(meshes[m].vao);
+        if (shaped) instance_attribs(group_at[m]);
+        glUniform1i(bu_mesh, m);
+        glDrawArraysInstanced(GL_TRIANGLES, 0, meshes[m].n, (GLsizei)group_n[m]);
+    }
 }
 
 /* ---- previews ------------------------------------------------------------------ */
 
 void render_layers(const int16_t *layer, uint32_t n)
 {
-    glBindBuffer(GL_ARRAY_BUFFER, layer_vbo);
-    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(n * sizeof *layer), layer, GL_STATIC_DRAW);
+    int16_t *l = realloc(layers_in, (n ? n : 1) * sizeof *l);
+    if (!l) return;
+    layers_in = l;
+    memcpy(layers_in, layer, n * sizeof *layer);
+    nlayers_in = n;
+    upload_layers();
 }
 
 void render_tile(int layer, const uint16_t *levels)
@@ -472,8 +690,12 @@ uint32_t render_pick(Mat4 vp, int w, int h, int mx, int my)
     glEnable(GL_DEPTH_TEST);
     glUseProgram(pick_prog);
     glUniformMatrix4fv(pu_vp, 1, GL_FALSE, vp.m);
-    glBindVertexArray(pick_vao);
-    glDrawArraysInstanced(GL_TRIANGLES, 0, 36, (GLsizei)nboxes);
+    for (int m = 0; m < nmeshes; m++) {
+        if (!group_n[m]) continue;
+        glBindVertexArray(meshes[m].pvao);
+        if (shaped) instance_attribs(group_at[m]);
+        glDrawArraysInstanced(GL_TRIANGLES, 0, meshes[m].n, (GLsizei)group_n[m]);
+    }
     GLuint id = 0;
     glReadPixels(mx, h - 1 - my, 1, 1, GL_RED_INTEGER, GL_UNSIGNED_INT, &id);
     glDisable(GL_SCISSOR_TEST);

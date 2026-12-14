@@ -37,7 +37,7 @@ time. To try a look without choosing it, start Atlas with
 `ATLAS_LOOK=moonlight atlas`.
 
 Write only the lines you want to change. Everything you leave out comes from
-Solar. A typo in a colour is reported (see 7. When something's wrong), and Solar's
+Solar. A typo in a colour is reported (see 9. When something's wrong), and Solar's
 colour is used for that line.
 
 To see everything a look can set, read Solar's own file.
@@ -139,6 +139,7 @@ any of these with a file of the same name in `shaders/`:
 | `box.vert`, `box.frag` | every block: files, folder platforms, drives' islands, the computer |
 | `grid.vert`, `grid.frag` | the ground |
 | `line.frag` | the roads, and the beams up to network places |
+| `road.frag` | the roads as strips on the ground instead of lines (optional; see 7) |
 | `glow.frag` | the copy and move arc, pins |
 | `ray.vert`, `ray.frag` | the rays round a file that's about to be saved |
 
@@ -199,7 +200,87 @@ Then `glow.frag` and `ray.frag` give a colour that the picture under them is
 *multiplied* by. White leaves the picture as it is; the ink's colour darkens it.
 Solar has `lines = glow`.
 
-## 6. Pictures
+## 6. Buildings
+
+A look can stand each kind of file as a building of its own instead of a block.
+Name a model for a kind in `[shapes]`:
+
+```ini
+[shapes]
+image = pyramid
+document = temple
+```
+
+Each name is a model in the look's folder, `meshes/<name>.obj`. The kinds are the
+ones in `[files]`, except `folder`: folders stay platforms. A kind left out
+stays a block.
+
+The model is a plain `.obj` file, with `v` for corners, `vt` for texture
+coordinates and `f` for faces of any number of sides. It stands where a block
+would:
+
+- x and z from −0.5 to 0.5, y from 0 up.
+- y = 1 is the file's height. A model may rise above it: Expedition's pyramid
+  reaches 1.55.
+- Faces go anticlockwise, seen from outside.
+
+Atlas stretches the model to each file's size. A click picks the building
+exactly as drawn.
+
+**The symbol** goes on whichever face has texture coordinates. On that face, 0
+to 1 is the symbol's square, with v = 0 at its top. Parts of the face outside 0
+to 1 get no symbol.
+
+What the shaders get for a building:
+
+- `box.vert`: two more inputs, `location=7` (vec2, the symbol coordinates; −1
+  on faces without them) and `location=8` (float, how far a point is in from
+  its face's outline: 0 on the outline, 1 in the middle).
+- `box.frag`: `uniform int mesh` (0 for a block, more for a building). With
+  `fwidth()`, the outline distance gives ink lines of an even width.
+- Expedition's `box.vert` passes both inputs on, and its `box.frag` has a
+  `building()` path that inks the outlines and hatches the shaded sides.
+
+Expedition's seven buildings are made by `looks/expedition/tools/make_buildings.py`,
+from boxes, sloping blocks, pyramids, roofs and columns:
+
+| Kind of file | Building |
+| --- | --- |
+| image | a pyramid |
+| video | a stepped pyramid, with a shrine on top |
+| audio | an obelisk on its plinth |
+| document | a temple: columns, a pitched roof |
+| code | a ziggurat |
+| archive | a mastaba (a tomb) |
+| program | a pylon gateway |
+
+## 7. Roads on the ground
+
+Solar's roads are lines. A look with `shaders/road.frag` draws each road as a
+strip on the ground instead, so the shader can paint anything along it. Set the
+strip's width in `look.ini`:
+
+```ini
+[look]
+road_width = 0.9
+```
+
+`road.frag` gets two inputs:
+
+- `along`: how far along the road, in the world's units. It carries on round
+  corners and bends, so a pattern does too.
+- `across`: how far from the road's middle, from −width/2 to width/2.
+
+It also gets `col` (the road colour), `t` (the time in seconds), `wpos` and
+`fog()`. Discard whatever isn't road. The beams up to network places stay
+lines.
+
+Expedition's roads are footprints. A walker's line wanders a little from side
+to side (two sine waves), and each step is placed off that line to the left
+or right, turned the way the walker is going. Each print is two ellipses, a
+sole and a heel.
+
+## 8. Pictures
 
 In box.frag, a tile below `L_PREVIEWS` is a picture's thumbnail. Solar shows it
 as it is. Expedition turns it into a sepia print:
@@ -209,7 +290,7 @@ float g = dot(pic, vec3(0.3, 0.59, 0.11));
 c = mix(vec3(0.20, 0.14, 0.08), vec3(0.95, 0.88, 0.72), g);
 ```
 
-## 7. When something's wrong
+## 9. When something's wrong
 
 Run Atlas from a terminal to see what it says (a single process, not the desktop):
 
@@ -222,8 +303,11 @@ ATLAS_LOOK=moonlight atlas
 - A colour that can't be read is reported with its group and key, and Solar's
   colour is used for that line.
 - A look that can't be found is reported, and Solar is used.
+- A model that can't be read is reported with its line, and that kind stays a
+  block.
+- A `road.frag` that doesn't compile is reported, and the roads are lines.
 
-## 8. Share it
+## 10. Share it
 
 Zip the folder. Whoever unzips it into `~/.local/share/atlas/looks/` will find
 it under **Look…**. Put the licence of anything you didn't make (fonts,

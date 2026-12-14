@@ -5,11 +5,42 @@
 // platform, 254/127 chosen, 253 being saved, 252 a drive not mounted, 251 a
 // drive's island, 250 a gauge's empty track.
 in vec3 wpos; in vec3 lpos; in vec3 vn; in vec4 col; flat in uint id; in vec3 sz; flat in int layer;
+in vec2 suv; in float edge; uniform int mesh;           // mesh > 0: one of the buildings, see box.vert
 uniform sampler2DArray tiles; uniform uint hover; uniform uint focus; uniform float t; out vec4 o;
 uniform vec3 eye; uniform vec2 fogd; float fog(vec3 w){ return clamp((length(w-eye)-fogd.x)/fogd.y, 0.0, 1.0); }
 float h1(float n){ return fract(sin(n*91.345)*47453.5453); }
 float noise(float x){ float i = floor(x), f = fract(x); return mix(h1(i), h1(i+1.0), f*f*(3.0-2.0*f)); }
+// A building: its faces' outlines inked (edge: 0 on the outline), a waver in
+// the line, hatching on the faces turned from the light, the symbol where the
+// model put it (suv inside 0..1).
+vec3 building(){
+  float seed = float(id % 977u);
+  float px = fwidth(edge);
+  float wob = (noise(dot(wpos, vec3(9.1, 7.3, 8.7)) + seed) - 0.5)*0.9;
+  float a255 = col.a*255.0;
+  bool chosen = abs(a255-254.0) < 0.5;
+  float w = (chosen ? 2.6 : 1.3) + wob;
+  float line = 1.0 - smoothstep(w*px, (w + 1.0)*px, edge);
+  vec3 ink = chosen ? L_CHOSEN : col.rgb*0.75;
+  float light = max(dot(vn, normalize(vec3(0.4,1.0,0.6))), 0.0);
+  vec3 c = mix(L_BACKGROUND, col.rgb, chosen ? 0.24 : 0.15);
+  float g = dot(wpos, vec3(6.0, 6.0, 4.2));                   // pencil strokes, the same slant everywhere
+  float hp = fwidth(g);
+  float hatch = (1.0 - smoothstep(0.10, 0.10 + 1.5*hp, abs(fract(g) - 0.5))) * smoothstep(0.9, 0.3, light);
+  c = mix(c, col.rgb*0.75, hatch*0.5);
+  c *= 0.74 + 0.26*light;                                     // sunlit faces paper-bright, the rest in shade
+  if (layer >= 0 && all(greaterThanEqual(suv, vec2(0.0))) && all(lessThanEqual(suv, vec2(1.0)))) {
+    vec3 pic = texture(tiles, vec3(suv, float(layer))).rgb;
+    if (layer >= L_PREVIEWS) c = mix(c, col.rgb*0.68, pic.g);   // the symbol, inked
+    else c = mix(vec3(0.20,0.14,0.08), vec3(0.95,0.88,0.72), dot(pic, vec3(0.3, 0.59, 0.11)));   // a sepia print
+  }
+  c = mix(c, ink, line);
+  if (id == hover) c = mix(c, col.rgb*0.45, 0.18 + 0.3*line);
+  return c;
+}
+
 void main(){
+  if (mesh > 0) { o = vec4(mix(building(), L_BACKGROUND, fog(wpos)), 1.0); return; }
   bool platform = col.a < 0.75;
   vec3 a = abs(vn);
   vec2 uv = a.x > 0.5 ? lpos.zy*sz.zy : a.y > 0.5 ? lpos.xz*sz.xz : lpos.xy*sz.xy;

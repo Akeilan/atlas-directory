@@ -35,7 +35,7 @@ clean:
 
 # Tests that need no window: make test. Each one makes its own temp folder and
 # removes it again; the Trash test points XDG_DATA_HOME there.
-TESTS = tests/bin/test_tree tests/bin/test_layout tests/bin/test_layout_lib tests/bin/test_slow tests/bin/test_trash
+TESTS = tests/bin/test_tree tests/bin/test_layout tests/bin/test_layout_lib tests/bin/test_slow tests/bin/test_trash tests/bin/test_mesh
 test: $(TESTS)
 	@fail=0; for t in $(TESTS); do $$t || fail=1; done; \
 	if [ $$fail = 0 ]; then echo "all tests passed"; else echo "TESTS FAILED"; exit 1; fi
@@ -58,6 +58,9 @@ tests/bin/test_slow: tests/test_slow.c tests/check.h src/slow.c src/slow.h
 tests/bin/test_trash: tests/test_trash.c tests/check.h src/trash.c src/trash.h
 	@mkdir -p tests/bin
 	$(CC) $(CFLAGS) -o $@ tests/test_trash.c src/trash.c
+tests/bin/test_mesh: tests/test_mesh.c tests/check.h src/mesh.c src/mesh.h $(wildcard looks/expedition/meshes/*.obj)
+	@mkdir -p tests/bin
+	$(CC) $(CFLAGS) -o $@ tests/test_mesh.c src/mesh.c -lm
 
 # put it in your own menu (no root needed)
 install: atlas
@@ -71,7 +74,7 @@ install: atlas
 	cp -r looks/solar $(HOME)/.local/share/doc/atlas/solar
 	# the looks that come with Atlas (replaced on each install: make your own under another name)
 	for l in $(LOOKS_SHIPPED); do rm -rf $(HOME)/.local/share/atlas/looks/$$l && mkdir -p $(HOME)/.local/share/atlas/looks/$$l && \
-	  cp -r looks/$$l/look.ini looks/$$l/shaders looks/$$l/symbols $(HOME)/.local/share/atlas/looks/$$l/; done
+	  cp -r looks/$$l/look.ini $$(ls -d looks/$$l/shaders looks/$$l/symbols looks/$$l/meshes 2>/dev/null) $(HOME)/.local/share/atlas/looks/$$l/; done
 	-update-desktop-database $(HOME)/.local/share/applications
 .PHONY: install
 
