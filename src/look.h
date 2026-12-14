@@ -54,6 +54,13 @@ int         look_network_underground(void);       /* [look] network = undergroun
  * meshes/carriers/<name>.obj, or NULL (Solar's blocks). g_free it. */
 enum { CARRY_COPY, CARRY_MOVE, CARRY_DOWNLOAD, CARRIES };
 char       *look_carrier(int which);
+/* [scenery] <name> = density, smallest, largest[, where]: models
+ * (meshes/scenery/<name>.obj) scattered over the open ground, density of them
+ * per 1000 square units, each between smallest and largest wide; where:
+ * anywhere (0, the default), groves (1: together, with clearings between) or
+ * open (2: in the clearings). Fills paths (g_free each) and spec, at most max;
+ * how many. */
+int         look_scenery(char **paths, float (*spec)[4], int max);
 const char *look_font(void);                   /* a font file, or a fontconfig name */
 const char *look_symbol_font(int *bold);       /* a font family, for cairo */
 char       *look_symbol(const char *shape);    /* the look's own svg for a shape, or NULL; free it */

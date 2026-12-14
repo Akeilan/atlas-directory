@@ -12,7 +12,7 @@ layout(location=7) in vec2 iuv; layout(location=8) in float iedge; layout(locati
 uniform mat4 vp; uniform float t; flat out int layer; out vec3 wpos; out vec3 lpos; out vec3 vn; out vec4 col; flat out uint id; out vec3 sz;
 out vec2 suv; out float edge; out float hgt; out vec3 ln;   // ln: the normal in the model's own frame, stretched, not turned
 const float HIP = 0.35;
-const float SAIL = 15.0, SAILWOOD = 30.0, FLAG = 17.0;
+const float SAIL = 15.0, SAILWOOD = 30.0, FLAG = 17.0, LEAVES = 11.0;
 const float HUB_Y = 1.0;
 // Turned (ibend.x: radians from +z towards +x) and bent round a circle
 // (ibend.y: 1 / its radius, its middle on the +z side): both 0 for most.
@@ -29,6 +29,8 @@ void main(){ vec3 q = p, n = nrm;
     vec2 r = q.xy - vec2(0.0, HUB_Y);
     q.xy = vec2(0.0, HUB_Y) + vec2(r.x*cos(a) - r.y*sin(a), r.x*sin(a) + r.y*cos(a));
   }
+  if (mat == LEAVES && abs(icol.a*255.0 - 246.0) < 0.5)          // the trees stir in the breeze
+    q.xz += vec2(sin(t*1.1 + ipos.x*0.21 + ipos.z*0.13), cos(t*0.9 + ipos.z*0.17))*0.012*max(q.y - 0.3, 0.0);
   if (mat == FLAG) q.z += sin(t*5.0 - q.x*28.0 + float(iid % 89u))*0.03*max(q.x, 0.0)/0.2;   // the pennant flutters
   if (abs(icol.a*255.0 - 247.0) < 0.5) {                       // a villager on the move: legs swing from the hip
     float ph = icol.g*6.2831853;

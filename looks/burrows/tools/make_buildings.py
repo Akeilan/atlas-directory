@@ -28,6 +28,7 @@ PLASTER, WOOD, THATCH, STONE, TURF, DOOR, WINDOW, TRIM, SLATE, PAINT = range(10)
 CANVAS, LEAVES, GLASS, BRICK, IRON, SAIL, FLOWERS, FLAG, GOLD, DARK = range(10, 20)
 SKIN, SHIRT, TROUSERS, HAIR, STRAW, SHINGLE, LOG, SOIL, CREAM, VALANCE = range(20, 30)
 SAILWOOD, BARK, WICKER, BOOT, APPLE, CHEST, CAP = range(30, 37)
+HILL, WATER, WOOL = range(37, 40)
 
 TAU = 2 * math.pi
 
@@ -855,6 +856,116 @@ def carrier_download():
     return m
 
 
+# ---- scenery: scattered over the meadow by Atlas, never on anything ----------------------
+
+def trunk(m, h, r0, r1, lean=(0.0, 0.0)):
+    """a trunk flaring into its roots"""
+    m.lathe(lean[0] * 0, 0, [(r0 * 1.5, 0.0), (r0 * 1.1, 0.05), (r0, 0.12), (r1, h)], 7, BARK)
+
+
+def canopy(m, balls, seg=9, rings=3):
+    for cx, cy, cz, r, sy in balls:
+        m.sphere(cx, cy, cz, r, LEAVES, seg=seg, rings=rings, sy=sy)
+
+
+def oak():
+    """a broad, bushy oak: a short stout trunk, boughs, a wide crown of leafy clumps"""
+    m = Model()
+    trunk(m, 0.46, 0.095, 0.065)
+    m.beam((0.0, 0.32, 0.0), (-0.22, 0.5, 0.06), 0.03, BARK)
+    m.beam((0.0, 0.36, 0.0), (0.22, 0.52, -0.06), 0.028, BARK)
+    m.beam((0.0, 0.38, 0.0), (0.04, 0.52, 0.22), 0.026, BARK)
+    canopy(m, [(0.0, 0.70, 0.0, 0.33, 0.8), (-0.25, 0.56, 0.07, 0.22, 0.8), (0.25, 0.58, -0.06, 0.23, 0.8),
+               (0.05, 0.57, 0.26, 0.21, 0.8), (-0.06, 0.60, -0.25, 0.21, 0.8), (0.18, 0.62, 0.18, 0.19, 0.8),
+               (-0.2, 0.64, -0.14, 0.19, 0.8), (0.02, 0.90, 0.03, 0.22, 0.8), (-0.13, 0.82, 0.12, 0.17, 0.8)])
+    return m
+
+
+def appletree():
+    """a little apple tree, round as a ball, red apples in its leaves"""
+    m = Model()
+    trunk(m, 0.34, 0.06, 0.045)
+    canopy(m, [(0.0, 0.56, 0.0, 0.29, 0.9), (-0.15, 0.55, 0.08, 0.18, 0.9), (0.15, 0.57, -0.06, 0.19, 0.9)], seg=10)
+    rnd = [0.13, 0.71, 0.42, 0.93, 0.27, 0.58, 0.84, 0.06, 0.49, 0.36, 0.77, 0.19]
+    for k, f in enumerate(rnd):
+        a = TAU * (k / len(rnd) + 0.05 * f)
+        el = -0.35 + 0.8 * rnd[(k + 5) % len(rnd)]
+        r = 0.27
+        r = 0.29
+        x, y, z = r * math.cos(el) * math.sin(a), 0.56 + r * 0.9 * math.sin(el), r * math.cos(el) * math.cos(a)
+        m.sphere(x * 1.02, y, z * 1.02, 0.03, APPLE, seg=5, rings=2)
+    return m
+
+
+def bush():
+    """a round bush in three clumps"""
+    m = Model()
+    m.blob(0.0, 0.0, 0.34, 0.0, 0.52, LEAVES, seg=10, rings=4)
+    m.blob(-0.24, 0.12, 0.22, 0.0, 0.34, LEAVES, seg=8, rings=3)
+    m.blob(0.25, -0.1, 0.22, 0.0, 0.32, LEAVES, seg=8, rings=3)
+    return m
+
+
+def hill():
+    """a rolling hill: low, long, smooth, grassed like the meadow it rises from"""
+    m = Model()
+    prof = []
+    for i in range(12):
+        r = 0.5 * (1 - i / 11)
+        prof.append((r, 0.13 * (1 + math.cos(math.pi * r / 0.5)) / 2))
+    m.lathe(0.0, 0.0, prof, 30, HILL, sz=0.66)
+    return m
+
+
+def rocks():
+    """a few boulders, half sunk"""
+    m = Model()
+    for cx, cz, r, sy in ((0.0, 0.0, 0.3, 0.75), (-0.27, 0.18, 0.18, 0.7), (0.24, 0.2, 0.14, 0.8), (0.2, -0.24, 0.12, 0.7)):
+        m.sphere(cx, r * 0.15, cz, r, STONE, seg=7, rings=3, sy=sy)
+    return m
+
+
+def pond():
+    """a pond: still water in a ring of stones, lily pads, reeds at one end"""
+    m = Model()
+    m.lathe(0.0, 0.0, [(0.43, 0.012), (0.3, 0.012), (0.0, 0.012)], 24, WATER, sz=0.72)
+    for k in range(20):
+        a = TAU * k / 20
+        r = 0.045 + 0.02 * ((k * 7) % 5) / 4
+        m.sphere(0.45 * math.sin(a), 0.0, 0.45 * 0.72 * math.cos(a), r, STONE, seg=5, rings=2, sy=0.7)
+    for x, z, r in ((0.1, 0.05, 0.045), (0.16, -0.06, 0.035), (-0.05, 0.12, 0.04), (0.02, -0.1, 0.03)):
+        m.lathe(x, z, [(r, 0.016), (0.0, 0.016)], 7, LEAVES)
+    for k in range(9):
+        x = -0.36 + 0.05 * ((k * 3) % 4)
+        z = -0.12 + 0.03 * k
+        m.beam((x, 0.0, z), (x + 0.01 * (k % 3 - 1), 0.14 + 0.03 * (k % 3), z), 0.006, LEAVES)
+    return m
+
+
+def sheep():
+    """a sheep, woolly, grazing"""
+    m = Model()
+    for x in (-0.11, 0.11):
+        for z in (-0.18, 0.16):
+            m.post(x, z, 0.0, 0.26, 0.03, DARK)
+    m.lathe(0.0, 0.0, [(0.0001, 0.18), (0.2, 0.22), (0.26, 0.34), (0.24, 0.46), (0.15, 0.53), (0.0, 0.55)], 10, WOOL, sz=1.45)
+    m.sphere(0.0, 0.36, 0.38, 0.09, DARK, seg=7, rings=3, sy=1.25)
+    for x in (-0.07, 0.07):
+        m.beam((0.0, 0.41, 0.36), (x * 2.0, 0.42, 0.33), 0.018, DARK)
+    m.sphere(0.0, 0.48, 0.3, 0.08, WOOL, seg=6, rings=2)
+    return m
+
+
+SCENERY = [
+    ("oak", oak, "an oak"),
+    ("appletree", appletree, "an apple tree"),
+    ("bush", bush, "a bush"),
+    ("hill", hill, "a rolling hill"),
+    ("rocks", rocks, "boulders"),
+    ("pond", pond, "a pond"),
+    ("sheep", sheep, "a sheep"),
+]
+
 BUILDINGS = [
     ("burrow", burrow, "a home dug into a grassy hill"),
     ("cottage", cottage, "a thatched cottage"),
@@ -880,3 +991,7 @@ if __name__ == "__main__":
         m = make()
         n = m.write(os.path.join(OUT, "carriers", name + ".obj"), about)
         print(f"carriers/{name}: {n} faces")
+    for name, make, about in SCENERY:
+        m = make()
+        n = m.write(os.path.join(OUT, "scenery", name + ".obj"), about)
+        print(f"scenery/{name}: {n} faces")

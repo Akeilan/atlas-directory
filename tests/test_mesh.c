@@ -54,6 +54,28 @@ int main(void)
     globfree(&g);
     }
 
+    /* Burrows' scenery: each reads, stands inside its square on the ground,
+     * unit normals, no symbol */
+    CHECK_EQ(glob("looks/burrows/meshes/scenery/*.obj", 0, NULL, &g), 0);
+    CHECK(g.gl_pathc >= 5u);
+    for (size_t k = 0; k < g.gl_pathc; k++) {
+        float *v = mesh_load_obj(g.gl_pathv[k], &n, err, sizeof err);
+        CHECK(v != NULL);
+        if (!v) { fprintf(stderr, "%s: %s\n", g.gl_pathv[k], err); continue; }
+        int symbol = 0, inside = 1, unit = 1;
+        for (int i = 0; i < n; i++) {
+            const float *x = v + i * MESH_FLOATS;
+            if (x[6] >= 0 && x[6] <= 1 && x[7] >= 0 && x[7] <= 1) symbol = 1;
+            if (fabsf(x[0]) > 0.5001f || fabsf(x[2]) > 0.5001f || x[1] < -0.001f) inside = 0;
+            if (fabsf(x[3] * x[3] + x[4] * x[4] + x[5] * x[5] - 1) > 1e-3f) unit = 0;
+        }
+        CHECK(!symbol);
+        CHECK(inside);
+        CHECK(unit);
+        free(v);
+    }
+    globfree(&g);
+
     /* a square, anticlockwise from above: 4 fan triangles, facing up */
     const char *p = "tests/bin/m.obj";
     put(p, "v -0.5 1 0.5\nv 0.5 1 0.5\nv 0.5 1 -0.5\nv -0.5 1 -0.5\nvt 0 1\nvt 1 1\nvt 1 0\nvt 0 0\nf 1/1 2/2 3/3 4/4\n");

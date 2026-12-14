@@ -367,6 +367,42 @@ char *look_carrier(int which)
     return p;
 }
 
+int look_scenery(char **paths, float (*spec)[4], int max)
+{
+    if (!dir || !mine || !g_key_file_has_group(mine, "scenery")) return 0;
+    gsize nk = 0;
+    char **keys = g_key_file_get_keys(mine, "scenery", &nk, NULL);
+    int n = 0;
+    for (gsize k = 0; keys && k < nk && n < max; k++) {
+        char *v = g_key_file_get_string(mine, "scenery", keys[k], NULL);
+        float d = 0, lo = 0, hi = 0;
+        char where[32] = "anywhere";
+        int got = v ? sscanf(v, "%f , %f , %f , %31s", &d, &lo, &hi, where) : 0;
+        int w = !strcmp(where, "anywhere") ? 0 : !strcmp(where, "groves") ? 1 : !strcmp(where, "open") ? 2 : -1;
+        if (got < 3 || w < 0 || !(d > 0 && d <= 200 && lo > 0 && hi >= lo && hi <= 100)) {
+            fprintf(stderr, "atlas: look %s: [scenery] %s = %s: want how many per 1000 square units, the smallest and largest width,"
+                            " and where (anywhere, groves or open)\n",
+                    id_, keys[k], v ? v : "");
+            g_free(v);
+            continue;
+        }
+        g_free(v);
+        char *file = g_strdup_printf("%s.obj", g_strstrip(keys[k]));
+        char *p = g_build_filename(dir, "meshes", "scenery", file, NULL);
+        g_free(file);
+        if (!g_file_test(p, G_FILE_TEST_IS_REGULAR)) {
+            fprintf(stderr, "atlas: look %s: [scenery] %s: there's no %s\n", id_, keys[k], p);
+            g_free(p);
+            continue;
+        }
+        paths[n] = p;
+        spec[n][0] = d; spec[n][1] = lo; spec[n][2] = hi; spec[n][3] = (float)w;
+        n++;
+    }
+    g_strfreev(keys);
+    return n;
+}
+
 char *look_mesh(int kind)
 {
     if (!dir || kind <= LK_FOLDER || kind > LK_OTHER) return NULL;
