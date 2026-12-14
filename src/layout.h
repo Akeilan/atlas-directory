@@ -44,6 +44,7 @@ typedef struct {
     float    part_x[ISLAND_PARTS];      /* where each stood: they only ever move right */
     /* out: where things ended up */
     float    base_x[ISLAND_PARTS], base_w[ISLAND_PARTS], base_d[ISLAND_PARTS];
+    float    base_z[ISLAND_PARTS];      /* front to back; Atlas sets it to 0 before each build (City's bases stand on z = 0) */
     float    x0, x1, z0, z1;            /* the island's ground */
     int      arm;                       /* the arm it's on; all of the above is in that arm's own frame */
     float    road_z;                    /* its road across the front, to the hub */

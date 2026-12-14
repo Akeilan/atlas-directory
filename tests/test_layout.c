@@ -154,7 +154,8 @@ int main(void)
     }
 
     /* Radial, the test layout: it loads, its boxes agree with their nodes, no two
-     * folders' platforms overlap, and the subfolders stand round the start folder */
+     * folders' platforms overlap, the subfolders stand round the start folder,
+     * and the computer is in the middle */
     CHECK_EQ(layout_use("layouts/radial.so"), 0);
     CHECK_STR(layout_id(), "radial");
     {
@@ -181,6 +182,12 @@ int main(void)
         for (uint32_t i = 1; i < s.ndirs; i++) {
             const Node *k = &t.n[s.dirs[i]];
             CHECK(hypotf(k->x - r->x, k->z - r->z) > (r->w + r->d) / 2);
+        }
+        /* the computer in the middle, every folder clear of it */
+        CHECK(s.hubx == 0 && s.hubz == 0);
+        for (uint32_t i = 0; i < s.ndirs; i++) {
+            const Node *k = &t.n[s.dirs[i]];
+            CHECK(fabsf(k->x) * 2 >= k->w + 6 || fabsf(k->z) * 2 >= k->d + 4);
         }
         free(s.boxes); free(s.lines); free(s.beams); free(s.dbeams); free(s.dirs); free(s.groups);
     }

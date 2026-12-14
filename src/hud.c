@@ -72,8 +72,8 @@ static void drive_labels(Mat4 vp, int far)
         }
         for (int p = 0; p < is->nparts && dv && k > 0 && far; p++) {
             if (is->root[p] != NONE || p >= dv->nparts) continue;
-            if (is->sky) { lx = is->base_x[p]; lz = is->base_d[p] / 2 + is->sky_dz; }
-            else arm_world(&scene, is->arm, is->base_x[p], is->base_d[p] / 2, &lx, &lz);
+            if (is->sky) { lx = is->base_x[p]; lz = is->base_z[p] + is->base_d[p] / 2 + is->sky_dz; }
+            else arm_world(&scene, is->arm, is->base_x[p], is->base_z[p] + is->base_d[p] / 2, &lx, &lz);
             if (!project(vp, lx, ly + PLATFORM_H, lz, view_w(), win_h, &sx, &sy, &depth) || depth > 320) continue;
             const char *nm = dv->parts[p].name;
             float w = text_width(13, nm);
