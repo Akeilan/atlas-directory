@@ -150,6 +150,22 @@ static int box_kind(const Box *b)
     return n->kind == K_DIR ? -1 : n->cat;
 }
 
+/* a look whose buildings want their proportions ([look] building_height):
+ * each file that stands as one is made at least that tall for its width, so
+ * a cottage isn't squashed flat; its node too, for its label and the camera */
+static void stand_up(Scene *s)
+{
+    float r = look_building_height();
+    if (r <= 0) return;
+    for (uint32_t k = 0; k < s->nboxes; k++) {
+        Box *b = &s->boxes[k];
+        int c = box_kind(b);
+        if (c < 0 || !render_kind_shaped(c)) continue;
+        float h = r * fminf(b->w, b->d);
+        if (h > b->h) { b->h = h; tree.n[b->id].h = h; }
+    }
+}
+
 void relayout(void)
 {
     render_kind_of = box_kind;
@@ -161,6 +177,7 @@ void relayout(void)
     landfill_build(&scene);                      /* the Trash: the Landfill, off to the right */
     { uint32_t nd; const Box *d = bury_digs(&nd); render_digs(d, nd); }
     if (nresults) layout_search(&tree, &scene, results, nresults, spots, &sbase);
+    stand_up(&scene);
     apply_marks();
     render_upload(&scene);
     preview_assign(&scene);

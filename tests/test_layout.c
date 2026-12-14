@@ -230,6 +230,65 @@ int main(void)
         }
         free(s.boxes); free(s.lines); free(s.beams); free(s.dbeams); free(s.dirs); free(s.groups);
     }
+    /* Village, the Burrows look's layout: it loads, its boxes agree with their
+     * nodes, no two folders' greens overlap, and the way by lane from the start
+     * folder to the deepest folder runs along its lanes */
+    CHECK_EQ(layout_use("layouts/village.so"), 0);
+    CHECK_STR(layout_id(), "village");
+    {
+        Scene s;
+        memset(&s, 0, sizeof s);
+        layout_build(&t, &s, 0, NULL, 0);
+        CHECK(s.nboxes > 0 && s.ndirs > 1 && s.nlines > 0);
+        uint32_t agree = 0, drawn = 0;
+        for (uint32_t b = 0; b < s.nboxes; b++) {
+            const Box *q = &s.boxes[b];
+            if (q->id >= t.count) continue;
+            drawn++;
+            const Node *n = &t.n[q->id];
+            if (fabsf(q->x - n->x) < 1e-4f && fabsf(q->z - n->z) < 1e-4f && fabsf(q->w - n->w) < 1e-4f) agree++;
+        }
+        CHECK(drawn > 0);
+        CHECK_EQ(agree, drawn);
+        for (uint32_t i = 0; i < s.ndirs; i++)
+            for (uint32_t j = i + 1; j < s.ndirs; j++) {
+                const Node *a = &t.n[s.dirs[i]], *b = &t.n[s.dirs[j]];
+                CHECK(fabsf(a->x - b->x) * 2 >= a->w + b->w || fabsf(a->z - b->z) * 2 >= a->d + b->d);
+            }
+        uint32_t deep = 0;
+        int dd = 0;
+        for (uint32_t i = 1; i < s.ndirs; i++) {
+            int d = 0;
+            for (uint32_t a = s.dirs[i]; a != 0 && a != NONE; a = t.n[a].parent) d++;
+            if (d > dd) { dd = d; deep = s.dirs[i]; }
+        }
+        static float way[3 * 4000];
+        int m = layout_way(&t, &s, NULL, 0, 0, deep, way, 4000);
+        CHECK(deep != 0 && m > 2);
+        CHECK(m > 0 && fabsf(way[0] - t.n[0].x) < 1e-3f && fabsf(way[2] - t.n[0].z) < 1e-3f);
+        CHECK(m > 0 && fabsf(way[3 * m - 3] - t.n[deep].x) < 1e-3f && fabsf(way[3 * m - 1] - t.n[deep].z) < 1e-3f);
+        int on_road = 0, inside = 0;
+        for (int j = 1; j < m - 1; j++) {
+            float best = 1e30f;
+            for (uint32_t l = 0; l + 1 < s.nlines; l += 2) {
+                float ax = s.lines[l].x, az = s.lines[l].z, bx = s.lines[l + 1].x, bz = s.lines[l + 1].z;
+                float vx = bx - ax, vz = bz - az, L2 = vx * vx + vz * vz;
+                float u = L2 > 0 ? ((way[3 * j] - ax) * vx + (way[3 * j + 2] - az) * vz) / L2 : 0;
+                u = u < 0 ? 0 : u > 1 ? 1 : u;
+                best = fminf(best, hypotf(way[3 * j] - ax - u * vx, way[3 * j + 2] - az - u * vz));
+            }
+            if (best < 0.05f) on_road++;
+            /* (or on a folder's green, crossing it to its middle) */
+            else for (uint32_t i = 0; i < s.ndirs; i++) {
+                const Node *k = &t.n[s.dirs[i]];
+                if (fabsf(way[3 * j] - k->x) * 2 <= k->w + 1e-3f && fabsf(way[3 * j + 2] - k->z) * 2 <= k->d + 1e-3f) { inside++; break; }
+            }
+        }
+        CHECK_EQ(on_road + inside, m - 2);
+        CHECK(on_road > 0);
+        CHECK_EQ(layout_way(&t, &s, NULL, 0, deep, 0, way, 4000), 0);   /* only outwards */
+        free(s.boxes); free(s.lines); free(s.beams); free(s.dbeams); free(s.dirs); free(s.groups);
+    }
     return check_done("layout lib");
 #else
     return check_done("layout");

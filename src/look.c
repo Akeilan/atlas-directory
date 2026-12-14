@@ -399,6 +399,14 @@ int look_network_underground(void)
     return u;
 }
 
+float look_building_height(void)
+{
+    char *v = value("look", "building_height");
+    float h = v ? (float)g_ascii_strtod(v, NULL) : 0;
+    g_free(v);
+    return h > 0 && h <= 3 ? h : 0;
+}
+
 float look_sink(void)
 {
     char *v = value("look", "sink");

@@ -19,6 +19,17 @@ Atlas comes with:
   cross. Folders are arcs of their rings and files face the middle. The
   network's places stand on raised plateaus. Copies follow its roads. It's
   built the way Terraces is: `make layouts/radial.so`.
+- **Village** (`examples/layouts/village.c`, about 720 lines): made for the
+  Burrows look. Each folder is a village green with its files standing on it,
+  room round each. Its subfolders' greens stand round it, each in a wedge of
+  its own as far out as what's open under it needs, and lanes wind out to them,
+  so no two lanes cross and every folder's family stays together. Round a
+  folder with many subfolders they stand in rings, the small ones nearest, a
+  lane round each ring. The places stand round the computer the same way, each
+  drive's on a common edged with wildflowers, the network's on hills. Copies
+  follow the lanes. `make layouts/village.so`.
+
+Radial and Village are installed by `make install`, with the looks.
 
 A layout is a program. It runs inside Atlas, with Atlas's access to your files,
 so install only layouts you trust: your own, or ones whose source you've read.

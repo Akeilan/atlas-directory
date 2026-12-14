@@ -11,10 +11,11 @@
  * the outline, 1 at the face's middle) for shaders that ink the edges. */
 #define MESH_FLOATS 9
 
-/* The faces of an .obj ("v x y z", "vt u v", "f a/ta b/tb c/tc ..."): any
- * polygon, each made into a fan round its middle, with a flat normal from
- * its corners (anticlockwise seen from outside). A face with texture
- * coordinates carries the symbol there; one without carries none.
+/* The faces of an .obj ("v x y z", "vt u v", "vn x y z", "f a/ta/na b/tb/nb ..."):
+ * any polygon, each made into a fan round its middle, with a flat normal from
+ * its corners (anticlockwise seen from outside), or, when every corner names
+ * one (vn), each corner's own, so a rounded thing is shaded smooth. A face
+ * with texture coordinates carries the symbol there; one without carries none.
  * Returns the vertices (free them) and their number, or NULL with why in err. */
 float *mesh_load_obj(const char *path, int *nverts, char *err, size_t errlen);
 

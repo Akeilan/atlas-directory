@@ -346,6 +346,7 @@ static void load_meshes(void)
     for (int j = 0; j < MESHES; j++) g_free(paths[j]);
 }
 
+int render_kind_shaped(int c) { return c >= 0 && c < C_COUNT && nmeshes > 1 ? kind_mesh[c] > 0 : 0; }
 int render_carrier(int which) { return desktop || which < 0 || which >= CARRIES ? 0 : carrier_mesh[which]; }
 
 /* the carriers (Box: feet x, y, z; size w = h = d; r the way it faces, 0..255 a
