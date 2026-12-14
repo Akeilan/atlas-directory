@@ -1,2 +1,4 @@
 atlas
 *.o
+__pycache__/
+*.pyc

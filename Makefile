@@ -17,8 +17,7 @@ install: atlas
 	install -Dm755 atlas $(HOME)/.local/bin/atlas
 	mkdir -p $(HOME)/.local/share/applications
 	sed 's|^Exec=atlas|Exec=$(HOME)/.local/bin/atlas|' atlas.desktop > $(HOME)/.local/share/applications/atlas.desktop
-	install -Dm644 $(HOME)/.local/share/retro-theme/dock-icons/atlas.svg \
-		$(HOME)/.local/share/icons/hicolor/scalable/apps/atlas.svg
+	install -Dm644 icons/atlas.svg $(HOME)/.local/share/icons/hicolor/scalable/apps/atlas.svg
 	-update-desktop-database $(HOME)/.local/share/applications
 .PHONY: install
 
