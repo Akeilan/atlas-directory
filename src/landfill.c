@@ -1,6 +1,6 @@
 /* Atlas: the Landfill. What's in the Trash (home's, and any drive's) as a
  * square lot of its own, off to the right of the map with no road to it, the
- * things thrown out lying on it in a heap. The Trash button flies there.
+ * things thrown out on it in rows, as on a folder. The Trash button flies there.
  * Whatever the layout: it's added after the layout's done. */
 #include "app.h"
 #include <math.h>
@@ -13,14 +13,6 @@
 
 static float lf_x, lf_z, lf_side;
 static int lf_on;
-
-/* the same every time for the same thing: where it lies and which way it's turned */
-static float jiggle(uint32_t id, uint32_t salt)
-{
-    uint32_t h = id * 2654435761u ^ salt * 2246822519u;
-    h ^= h >> 15; h *= 2246822519u; h ^= h >> 13;
-    return (float)(h & 0xffff) / 65535.0f;      /* 0..1 */
-}
 
 static float file_foot(uint64_t size) { return 0.45f + 0.32f * log10f(1.0f + (float)size / 1000.0f); }
 static float file_height(uint64_t size) { return 0.25f + 0.06f * log10f(1.0f + (float)size); }
@@ -62,7 +54,7 @@ void landfill_build(Scene *s)
     for (int p = 1; p < trashes.nparts; p++)          /* the other drives' Trash: the same lot */
         if (trashes.root[p] < tree.count) { Node *o = &tree.n[trashes.root[p]]; o->x = lf_x; o->z = lf_z; o->w = o->d = lf_side; o->h = PLATFORM_H; }
 
-    /* the heap: a grid shaken up, each piece turned any which way */
+    /* what's on it: in rows, each in the middle of its cell, square to the lot */
     uint32_t k = 0;
     for (int p = 0; p < trashes.nparts; p++) {
         uint32_t r = trashes.root[p];
@@ -75,14 +67,12 @@ void landfill_build(Scene *s)
             float foot = f->kind == K_DIR ? 1.5f : file_foot(f->size);
             float h = f->kind == K_DIR ? 0.9f : file_height(f->size);
             if (foot > LF_CELL - 0.4f) foot = LF_CELL - 0.4f;
-            float room = (LF_CELL - foot) / 2;
-            float x = lf_x - lf_side / 2 + LF_EDGE + LF_CELL * (col + 0.5f) + (jiggle(c, 1) - 0.5f) * room;
-            float z = lf_z - lf_side / 2 + LF_EDGE + LF_CELL * (row + 0.5f) + (jiggle(c, 2) - 0.5f) * room;
-            float yaw = (jiggle(c, 3) - 0.5f) * 1.6f;
+            float x = lf_x - lf_side / 2 + LF_EDGE + LF_CELL * (col + 0.5f);
+            float z = lf_z - lf_side / 2 + LF_EDGE + LF_CELL * (row + 0.5f);
             uint8_t rgb[3];
             layout_colour(f, rgb);
             f->x = x; f->z = z; f->w = f->d = foot; f->h = h; f->arm = 0;
-            if (!add(s, (Box){x, PLATFORM_H, z, foot, h, foot, rgb[0], rgb[1], rgb[2], 255, c, yaw, 0})) return;
+            if (!add(s, (Box){x, PLATFORM_H, z, foot, h, foot, rgb[0], rgb[1], rgb[2], 255, c, 0, 0})) return;
         }
     }
     lf_on = 1;
