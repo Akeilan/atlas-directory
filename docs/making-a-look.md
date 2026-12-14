@@ -63,9 +63,13 @@ The groups:
 | Group | What it colours |
 | --- | --- |
 | `[files]` | each kind of file (`folder image video audio document code archive program other`), and folders' edges |
-| `[scene]` | the 3D world: `background`, `grid`, `platform` (a folder's floor), `island` (a drive's ground), `chosen`, `focus`, `saving`, `road`, `beam` (up to network places), the drives, the copy `arc`, pins |
+| `[scene]` | the 3D world: `background`, `grid`, `platform` (a folder's floor), `island` (a drive's ground), `chosen`, `focus`, `saving`, `road`, `beam` (up to network places), the drives, the copy `arc`, pins (`pin_flag` and `pin_pole`, or `pin_light` for a spotlight) |
 | `[panels]` | the flat parts: `text`, `text_dim`, `file_text`, `accent`, `accent2`, `panel`, `surface`, `card`, the buttons, `track` and `mark` (scroll bars), `preview_paper` and `preview_ink` (text previews), `chosen_text` |
 | `[desktop]` | the desktop's own icons: `computer home trash network drive` |
+
+How a pinned folder is marked is `pin` in `[look]`: `spotlight` (Solar's: a
+round spotlight shining down on it from high above) or `flag` (a pennant on a
+pole, standing in it). A look that leaves it out gets Solar's.
 
 Expedition's `[files]` are inks rather than neon: a dark brown for folders, a
 red-brown for images, a bottle green for audio:

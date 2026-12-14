@@ -24,6 +24,7 @@ static const struct { const char *group, *key; } KEYS[LK_COUNT] = {
     [LK_DRIVE_OFFLINE] = {"scene", "drive_offline"}, [LK_ALERT] = {"scene", "alert"},
     [LK_HUB_DESK] = {"scene", "hub_desk"}, [LK_ARC] = {"scene", "arc"}, [LK_ARC_TARGET] = {"scene", "arc_target"},
     [LK_PIN_FLAG] = {"scene", "pin_flag"}, [LK_PIN_POLE] = {"scene", "pin_pole"},
+    [LK_PIN_LIGHT] = {"scene", "pin_light"},
     [LK_TEXT] = {"panels", "text"}, [LK_TEXT_DIM] = {"panels", "text_dim"}, [LK_FILE_TEXT] = {"panels", "file_text"},
     [LK_ACCENT] = {"panels", "accent"}, [LK_ACCENT2] = {"panels", "accent2"}, [LK_PANEL] = {"panels", "panel"},
     [LK_SURFACE] = {"panels", "surface"}, [LK_CARD] = {"panels", "card"}, [LK_BUTTON] = {"panels", "button"},
@@ -449,6 +450,14 @@ float look_road_width(void)
     float w = v ? (float)g_ascii_strtod(v, NULL) : 0;
     g_free(v);
     return w > 0.05f && w < 20 ? w : 1.0f;
+}
+
+int look_pin_spotlight(void)
+{
+    char *v = value("look", "pin");
+    int s = v && !g_ascii_strcasecmp(g_strstrip(v), "spotlight");
+    g_free(v);
+    return s;
 }
 
 int look_network_underground(void)

@@ -19,6 +19,8 @@ extern int (*render_kind_of)(const Box *b);
 /* glowing lines in the world: nseg segments of two points (6 floats), px wide on screen */
 void     render_glow(Mat4 vp, int w, int h, const float *seg, int nseg, const float rgb[3], float alpha, float px);
 void     render_rays(Mat4 vp, float x, float y, float z, float w, float d);
+/* a round spotlight from H above (x, y, z) down to a pool of radius R there */
+void     render_spot(Mat4 vp, float x, float y, float z, float R, float H, const float rgb[3]);
 void     render_scene(Mat4 vp, const float eye[3], float dist, uint32_t hover, uint32_t focus, int w, int h);
 uint32_t render_pick(Mat4 vp, int w, int h, int mx, int my);   /* node under the mouse, or NONE */
 

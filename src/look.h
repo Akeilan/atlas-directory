@@ -13,7 +13,7 @@ enum {
     /* [scene] */
     LK_BACKGROUND, LK_GRID, LK_PLATFORM, LK_ISLAND, LK_CHOSEN, LK_FOCUS, LK_SAVING, LK_ROAD, LK_BEAM,
     LK_BEAM_OFFLINE, LK_DRIVE, LK_DRIVE_OFFLINE, LK_ALERT, LK_HUB_DESK, LK_ARC, LK_ARC_TARGET,
-    LK_PIN_FLAG, LK_PIN_POLE,
+    LK_PIN_FLAG, LK_PIN_POLE, LK_PIN_LIGHT,
     /* [panels] */
     LK_TEXT, LK_TEXT_DIM, LK_FILE_TEXT, LK_ACCENT, LK_ACCENT2, LK_PANEL, LK_SURFACE, LK_CARD, LK_BUTTON,
     LK_BUTTON_HOT, LK_BUTTON_ON, LK_TRACK, LK_MARK, LK_NEW_TEXT, LK_NEW_BG, LK_PREVIEW_PAPER, LK_PREVIEW_INK, LK_CHOSEN_TEXT,
@@ -51,6 +51,7 @@ float       look_road_width(void);                /* [look] road_width: roads as
 float       look_building_height(void);           /* [look] building_height: a building at least this tall for its width; 0: as laid out */
 float       look_sink(void);                      /* [look] sink: folders sunk this far into the ground, in pits; 0: not */
 int         look_network_underground(void);       /* [look] network = underground (else: sky) */
+int         look_pin_spotlight(void);             /* [look] pin = spotlight (else: flag) */
 /* [carriers] copy / move / download: the model carrying it along the roads,
  * meshes/carriers/<name>.obj, or NULL (Solar's blocks). g_free it. */
 enum { CARRY_COPY, CARRY_MOVE, CARRY_DOWNLOAD, CARRIES };

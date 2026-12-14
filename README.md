@@ -286,8 +286,9 @@ rows, as on a folder (folders as crates), whatever the layout. The Trash button 
 `atlas --trash`, the dock's trash can) flies you over to it. Right-click the lot
 to Empty the Trash.
 
-**Pins:** right-click a folder and choose Pin location to plant a red pennant in
-the middle of it, so you can find it again from anywhere on the map. As many as
+**Pins:** right-click a folder and choose Pin location to mark it, so you can
+find it again from anywhere on the map: in Solar a round spotlight shines down
+on it from high above; Expedition and Burrows plant a red pennant in it. As many as
 you like; Remove the pin takes one away, and they all go when the window closes.
 A pinned folder can't be closed, and neither can a folder with a pinned one
 showing inside it.
