@@ -149,6 +149,14 @@ static const char *GLOW_VS =
 static GLuint glow_prog, glow_vao, glow_vbo;
 static GLint gu_col, gu_alpha;
 
+/* glowing lines and rays: light, added to what's there; or, in a look with
+ * lines = ink, ink: what's there is multiplied by what the shader gives */
+static void blend_lines(void)
+{
+    if (look_ink_lines()) glBlendFunc(GL_DST_COLOR, GL_ZERO);
+    else glBlendFunc(GL_ONE, GL_ONE);
+}
+
 static void glow_init(void)
 {
     glGenVertexArrays(1, &glow_vao);
@@ -205,7 +213,7 @@ void render_glow(Mat4 vp, int w, int h, const float *seg, int nseg, const float 
     glEnable(GL_DEPTH_TEST);
     glDepthMask(GL_FALSE);
     glEnable(GL_BLEND);
-    glBlendFunc(GL_ONE, GL_ONE);                 /* light adds up */
+    blend_lines();                               /* light adds up (or ink darkens) */
     glDisable(GL_CULL_FACE);
     glBindVertexArray(glow_vao);
     glBindBuffer(GL_ARRAY_BUFFER, glow_vbo);
@@ -484,7 +492,7 @@ void render_rays(Mat4 vp, float x, float y, float z, float w, float d)
     glEnable(GL_DEPTH_TEST);
     glDepthMask(GL_FALSE);                       /* light: adds up, hides nothing */
     glEnable(GL_BLEND);
-    glBlendFunc(GL_ONE, GL_ONE);
+    blend_lines();
     glDisable(GL_CULL_FACE);
     glBindVertexArray(ray_vao);
     glDrawArrays(GL_TRIANGLES, 0, 24);

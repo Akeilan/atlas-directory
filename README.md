@@ -334,6 +334,16 @@ run on the graphics card, so one from someone else can change how Atlas looks
 but can't run programs.
 `ATLAS_LOOK=<name> atlas` tries one without choosing it.
 
+**Expedition** comes with Atlas too (`looks/expedition`, installed by `make
+install`): a 1930s field notebook. Aged, squared paper; folders sketched in ink
+with pencil hatching on their shaded sides; routes dashed in red pencil; symbols
+drawn by hand (a gramophone for music, a box camera for pictures, a steamer
+trunk for a drive, a compass rose for home); type in a schoolbook serif. It sets
+`lines = ink`, so the copy arc and the saving rays darken the page like ink
+instead of glowing. Its symbols are made by `looks/expedition/tools/make_symbols.py`,
+which is also an example of drawing a whole set. `make install` replaces it, so
+change a copy under another name.
+
 ## Layouts
 
 Where everything stands (the platforms, roads and islands) comes from a layout.

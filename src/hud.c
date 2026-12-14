@@ -40,8 +40,8 @@ static void label(Mat4 vp, uint32_t id, float wx, float wy, float wz, int px, fl
     float fade = depth < maxd * 0.6f ? 1 : 1 - (depth - maxd * 0.6f) / (maxd * 0.4f);
     uint8_t bg[4] = {LABEL_BG[0], LABEL_BG[1], LABEL_BG[2], (uint8_t)(LABEL_BG[3] * fade)};
     uint8_t fg[4] = {LC(LK_TEXT), (uint8_t)(255 * fade)};
-    if (tree.n[id].kind != K_DIR) { fg[0] = 216; fg[1] = 212; fg[2] = 240; }
-    if (is_sel(id)) { fg[0] = 255; fg[1] = 150; fg[2] = 235; }
+    if (tree.n[id].kind != K_DIR) memcpy(fg, LB(LK_FILE_TEXT), 3);
+    if (is_sel(id)) memcpy(fg, LB(LK_CHOSEN_TEXT), 3);
     text_rect(x0, y0, x1 - x0, y1 - y0, bg);
     text_draw(sx - w / 2, y0 + px + 1, px, buf, fg);
 }
