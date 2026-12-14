@@ -19,6 +19,39 @@ again when they no longer read in order or no longer fit, such as when a new
 folder appears among them or one grows. Inspired by the 3D file browsers of the 1990s (SGI's FSN,
 fsv); new code, original look.
 
+## Install
+
+On Linux Mint, Ubuntu or Debian, paste this into a terminal (it asks for your
+password once, for the packages; Atlas itself goes in your own account only):
+
+```bash
+sudo apt install -y git build-essential pkg-config libsdl2-dev libepoxy-dev libfreetype-dev libfontconfig-dev libgdk-pixbuf-2.0-dev libglib2.0-dev libcairo2-dev libx11-dev libxfixes-dev libxrender-dev libudev-dev libjson-glib-dev librsvg2-dev && git clone https://github.com/Akeilan/atlas-directory.git ~/atlas && cd ~/atlas && make && make install && make layouts/radial.so && mkdir -p ~/.local/lib/atlas/layouts && cp layouts/radial.so ~/.local/lib/atlas/layouts/
+```
+
+Then start **Atlas** from the menu, or type `atlas`. It comes with the Solar and
+Expedition looks and the City and Radial layouts (right-click the ground:
+**Look…**, **Layout…**). To update it later:
+
+```bash
+cd ~/atlas && git pull && make && make install
+```
+
+If you like, make it what opens folders and the Trash (undo: see "As your file
+manager" below):
+
+```bash
+xdg-mime default atlas.desktop inode/directory && xdg-mime default atlas-trash.desktop x-scheme-handler/trash
+```
+
+and, on Cinnamon, let it draw the desktop's icons in place of Nemo
+(`make uninstall-desktop` undoes it):
+
+```bash
+cd ~/atlas && make install-desktop
+```
+
+## Building it yourself
+
 ```bash
 make && make install        # menu entry "Atlas", program in ~/.local/bin
 atlas [FOLDER]          # default: your home folder
