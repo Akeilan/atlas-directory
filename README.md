@@ -108,6 +108,13 @@ up the map. The eject mark disconnects. There's no Trash on the network, so
 Delete there offers Delete for good, and says so before it does. Copies to or
 from the network travel down the beam and along the roads. F shows the sky too.
 
+**Recent:** the **Recent** button beside Trash gathers the files opened
+lately, newest first, in front of the map like search results (each with its
+folder in the list; Esc or the button again puts them away). It's the
+desktop's own list (`~/.local/share/recently-used.xbel`), the one Nemo and
+other apps use, and files opened from Atlas (Open, Open with) go on it too.
+Files that aren't on the map (somewhere outside it) are counted, not shown.
+
 **Renaming several at once:** select them and press F2 (or right-click →
 Rename them…). Type a name with **#** for a number and **\*** for each one's
 own name: `Trip ##` gives Trip 01.jpg, Trip 02.jpg…, `* small` gives
