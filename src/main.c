@@ -241,7 +241,7 @@ static void group(uint64_t v, char *out, size_t n)       /* 1234567 -> 1,234,567
 /* what Atlas says that means something didn't work, or wasn't there to do it with: kept in the record */
 static void said_note(const char *msg)
 {
-    static const char *errs[] = {"Couldn't", "couldn't be", "No terminal", "That launcher can't", "Can't ", "Failed", "failed"};
+    static const char *errs[] = {"Couldn't", "couldn't be", "No terminal", "That launcher can't", "Failed", "failed"};   /* not "Can't ...": those refuse a mistake */
     static const char *gaps[] = {"No program to", "Nothing to paste: the clipboard has no files", "isn't something Atlas"};
     for (size_t k = 0; k < sizeof gaps / sizeof *gaps; k++) if (strstr(msg, gaps[k])) { log_gap("said", "%s", msg); return; }
     for (size_t k = 0; k < sizeof errs / sizeof *errs; k++) if (strstr(msg, errs[k])) { log_error("said", "%s", msg); return; }
