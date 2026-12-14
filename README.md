@@ -344,6 +344,8 @@ instead of glowing. Its symbols are made by `looks/expedition/tools/make_symbols
 which is also an example of drawing a whole set. `make install` replaces it, so
 change a copy under another name.
 
+To make one, see [docs/making-a-look.md](docs/making-a-look.md).
+
 ## Layouts
 
 Where everything stands (the platforms, roads and islands) comes from a layout.
@@ -357,7 +359,9 @@ atlas` tries one without choosing it.
 `src/atlas_layout.h` is the interface (version 1): what Atlas gives a layout and
 what the layout fills in. City is written against it like any other
 (`src/layout.c`), and `make layouts/city.so` builds it as a library on its own,
-the way to build one of yours; `make test` checks City both ways. Unlike a look,
+the way to build one of yours; `make test` checks City both ways.
+[docs/making-a-layout.md](docs/making-a-layout.md) walks through a small one,
+Terraces (`examples/layouts/terraces.c`, `make layouts/terraces.so`). Unlike a look,
 a layout is a program: install only ones you trust.
 
 ## A network drive that stops answering

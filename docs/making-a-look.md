@@ -1,0 +1,233 @@
+# Making a look for Atlas
+
+A look decides how Atlas looks: its colours, its fonts, the symbols on the
+roofs of the file blocks, and the shaders that draw the blocks, the ground and
+the roads. It doesn't decide where anything stands; that's a
+[layout](making-a-layout.md).
+
+Atlas comes with two looks:
+
+- **Solar** (`looks/solar`): neon edges on a dark indigo night. It's built into
+  Atlas, and every look starts from it.
+- **Expedition** (`looks/expedition`): a 1930s field notebook. It's the worked
+  example in this guide, because it changes everything a look can change.
+
+A look is only files. Its shaders run on the graphics card and can't reach your
+files or run programs, so a look from someone else is safe to try.
+
+## 1. Start one
+
+A look is a folder in `~/.local/share/atlas/looks/<id>/`, or in
+`/usr/share/atlas/looks/<id>/` for everyone on the computer. The folder's name is
+the look's id. Make `~/.local/share/atlas/looks/moonlight/look.ini`:
+
+```ini
+[look]
+name = Moonlight
+about = Pale blue on black
+
+[scene]
+background = 0.02, 0.03, 0.06
+road = 0.6, 0.75, 1.0
+```
+
+Then right-click the ground in Atlas, choose **Look…**, and pick Moonlight. It
+changes at once in every Atlas that's open, the desktop too, and stays for next
+time. To try a look without choosing it, start Atlas with
+`ATLAS_LOOK=moonlight atlas`.
+
+Write only the lines you want to change. Everything you leave out comes from
+Solar. A typo in a colour is reported (see 7. When something's wrong), and Solar's
+colour is used for that line.
+
+To see everything a look can set, read Solar's own file.
+`make install` puts a copy in `~/.local/share/doc/atlas/solar/look.ini`. It
+lists every key, with a comment on what each one colours.
+
+## 2. Colours
+
+A colour can be written three ways, all the same colour:
+
+```ini
+accent = 79, 227, 255      # 0-255
+accent = 0.31, 0.89, 1.0   # 0-1
+accent = #4fe3ff
+```
+
+The groups:
+
+| Group | What it colours |
+| --- | --- |
+| `[files]` | each kind of file (`folder image video audio document code archive program other`), and folders' edges |
+| `[scene]` | the 3D world: `background`, `grid`, `platform` (a folder's floor), `island` (a drive's ground), `chosen`, `focus`, `saving`, `road`, `beam` (up to network places), the drives, the copy `arc`, pins |
+| `[panels]` | the flat parts: `text`, `text_dim`, `file_text`, `accent`, `accent2`, `panel`, `surface`, `card`, the buttons, `track` and `mark` (scroll bars), `preview_paper` and `preview_ink` (text previews), `chosen_text` |
+| `[desktop]` | the desktop's own icons: `computer home trash network drive` |
+
+Expedition's `[files]` are inks rather than neon: a dark brown for folders, a
+red-brown for images, a bottle green for audio:
+
+```ini
+[files]
+folder = 62, 46, 30
+image = 150, 40, 35
+audio = 45, 95, 55
+```
+
+Light looks work too. Expedition's background is paper (`0.90, 0.84, 0.70`) and
+its text is dark. Check every panel colour against the background, because
+Solar's are all made for dark.
+
+## 3. Fonts
+
+```ini
+[fonts]
+text = C059,Century Schoolbook,serif:bold
+symbols = Nimbus Mono PS,Courier Prime,monospace:bold
+```
+
+- `text` is used for everything Atlas writes: labels, panels, menus. It's a
+  fontconfig pattern, so a list of families works (the first one installed is
+  used), and so does `:bold`. It can also be a font file in the look's folder:
+  `text = Fraunces.ttf`.
+- `symbols` is used for the file extension written on each block (JSON, PDF) and
+  the "Aa" on font files. It's a list of families, and the first one installed
+  is used. Add `:bold` for bold.
+
+A very wide face can run out of room. Expedition first tried a typewriter face
+for everything, but the hint bar along the bottom ran off the edge of the window.
+So typewriter stayed for the symbols only.
+
+## 4. Symbols
+
+Each file block has a symbol on its roof. A look can replace any of them with
+`symbols/<shape>.svg`:
+
+```
+file text code shell data table slides book font picture video music
+archive disc program link eject lock readonly bin binfull computer home
+network drive
+```
+
+Draw each one **white on black, in a 100 × 100 box** (`viewBox="0 0 100 100"`).
+Atlas draws the white parts in the file's own colour. Where a shape has no file,
+Atlas draws its own.
+
+```svg
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <g stroke="#fff" stroke-width="7" fill="none" stroke-linecap="round">
+    <circle cx="50" cy="50" r="40"/>
+  </g>
+</svg>
+```
+
+Keep strokes thick (6 or more). A block is often only a few dozen pixels across
+on screen.
+
+Expedition's 24 symbols are made by a script,
+`looks/expedition/tools/make_symbols.py`. Each drawing is a short function, and
+the pen adds a slow, slight wander to each stroke so the lines look drawn by
+hand. To change one, edit its function and run the script again. It's also a
+good way to make a whole set that matches.
+
+## 5. Shaders
+
+Shaders decide how things are drawn, not just their colour. A look can replace
+any of these with a file of the same name in `shaders/`:
+
+| File | Draws |
+| --- | --- |
+| `box.vert`, `box.frag` | every block: files, folder platforms, drives' islands, the computer |
+| `grid.vert`, `grid.frag` | the ground |
+| `line.frag` | the roads, and the beams up to network places |
+| `glow.frag` | the copy and move arc, pins |
+| `ray.vert`, `ray.frag` | the rays round a file that's about to be saved |
+
+Start from Solar's (in `~/.local/share/doc/atlas/solar/shaders/`). Each file
+begins with `#version 330 core`. Before compiling it, Atlas puts the look's colours in front of
+it as constants, so a shader can use any colour by name:
+
+```glsl
+const vec3 L_BACKGROUND = vec3(0.90, 0.84, 0.70);
+const vec3 L_ROAD = vec3(0.66, 0.15, 0.11);
+// ... every colour from look.ini, its key in capitals: L_FOLDER, L_TEXT, L_ACCENT ...
+const int L_PREVIEWS = ...;   // in box.frag: tile layers below this are pictures, from it up symbols
+```
+
+Line numbers in error messages are still your file's own.
+
+What each fragment shader gets:
+
+- **box.frag**:
+  - `wpos`: the point in the world.
+  - `lpos`: where it is on the box, 0 to 1 each way.
+  - `vn`: the face's direction.
+  - `sz`: the box's size.
+  - `col`: the box's colour. `col.a` says what the box is: 255 a file, 128 a folder's platform, 254/127 those chosen, 253 a file about to be saved, 252 a drive not mounted, 251 a drive's island, 250 a gauge's empty part.
+  - `id`, `hover`, `focus`: which box this is, which one the mouse is over, and which one is in focus.
+  - `layer`: its tile in `tiles` (a picture, or the symbol), −1 for none.
+  - `t`: time in seconds.
+  - `fog(wpos)`: how far into the distance, 0 to 1.
+- **grid.frag**: `wpos`, `fog()`.
+- **line.frag**: `wpos`, `col` (the road's colour, or a beam's), `fog()`.
+- **glow.frag**: `a` (−1 to 1 across the line), `col`, `alpha`.
+- **ray.frag**: `uv`: `uv.x` runs 0 to 4 round the square, one unit per side;
+  `uv.y` runs from 0 at the ground to 1 at the top. `t`.
+
+How Expedition does its main effects:
+
+- **Paper** (`grid.frag`): two layers of value noise, one stretched along x for
+  fibres and one large for blotches of age. On top, a faint rule every 4 units,
+  a firmer one every 20, and now and then a ring where a mug was put down.
+- **Ink sketching** (`box.frag`): the distance to the nearest edge of the face,
+  pushed in and out a little along the edge so the line wavers. Faces are paper
+  tinted slightly by the file's ink. Faces turned away from the light get
+  diagonal hatching.
+- **Red-pencil roads** (`line.frag`): the line is cut into dashes with
+  `fract()` on the position and `discard`.
+
+### Glow or ink
+
+On a dark look, lines of light add to what's under them. On paper they'd
+disappear, so a look can say:
+
+```ini
+[look]
+lines = ink
+```
+
+Then `glow.frag` and `ray.frag` give a colour that the picture under them is
+*multiplied* by. White leaves the picture as it is; the ink's colour darkens it.
+Solar has `lines = glow`.
+
+## 6. Pictures
+
+In box.frag, a tile below `L_PREVIEWS` is a picture's thumbnail. Solar shows it
+as it is. Expedition turns it into a sepia print:
+
+```glsl
+float g = dot(pic, vec3(0.3, 0.59, 0.11));
+c = mix(vec3(0.20, 0.14, 0.08), vec3(0.95, 0.88, 0.72), g);
+```
+
+## 7. When something's wrong
+
+Run Atlas from a terminal to see what it says (a single process, not the desktop):
+
+```
+ATLAS_LOOK=moonlight atlas
+```
+
+- A shader that doesn't compile is reported with its file and line, and Solar's
+  shader is used for that file alone. The rest of your look still applies.
+- A colour that can't be read is reported with its group and key, and Solar's
+  colour is used for that line.
+- A look that can't be found is reported, and Solar is used.
+
+## 8. Share it
+
+Zip the folder. Whoever unzips it into `~/.local/share/atlas/looks/` will find
+it under **Look…**. Put the licence of anything you didn't make (fonts,
+especially) in the folder.
+
+If you change Expedition itself, copy it under another name first. `make install`
+replaces `~/.local/share/atlas/looks/expedition` with Atlas's own every time.

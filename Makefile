@@ -22,9 +22,14 @@ atlas: $(SRC) $(wildcard src/*.h) $(wildcard src/*.inc) src/look_builtin.h
 layouts/city.so: src/layout.c src/layout.h src/atlas_layout.h src/tree.h src/look.h
 	@mkdir -p layouts
 	$(CC) $(CFLAGS) -fPIC -shared -fvisibility=hidden -o $@ src/layout.c -lm
+# the example layout in docs/making-a-layout.md: built by make test, so a change
+# to the interface that would break it shows
+layouts/terraces.so: examples/layouts/terraces.c src/layout.h src/atlas_layout.h src/tree.h src/look.h
+	@mkdir -p layouts
+	$(CC) $(CFLAGS) -fPIC -shared -fvisibility=hidden -o $@ examples/layouts/terraces.c -lm
 
 clean:
-	rm -f atlas src/look_builtin.h layouts/city.so
+	rm -f atlas src/look_builtin.h layouts/city.so layouts/terraces.so
 	rm -rf tests/bin
 .PHONY: clean
 
@@ -44,7 +49,7 @@ LAYOUT_TEST = tests/test_layout.c tests/check.h src/layout.c src/layout.h src/at
 tests/bin/test_layout: $(LAYOUT_TEST)
 	@mkdir -p tests/bin
 	$(CC) $(CFLAGS) -DCITY_BUILTIN -o $@ tests/test_layout.c src/layout.c src/layouts.c src/tree.c src/look.c $(LDLIBS) -ldl
-tests/bin/test_layout_lib: $(LAYOUT_TEST) layouts/city.so
+tests/bin/test_layout_lib: $(LAYOUT_TEST) layouts/city.so layouts/terraces.so
 	@mkdir -p tests/bin
 	$(CC) $(CFLAGS) -DCITY_BUILTIN -DLIB='"layouts/city.so"' -o $@ tests/test_layout.c src/layout.c src/layouts.c src/tree.c src/look.c $(LDLIBS) -ldl
 tests/bin/test_slow: tests/test_slow.c tests/check.h src/slow.c src/slow.h

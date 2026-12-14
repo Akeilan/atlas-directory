@@ -5,6 +5,7 @@
 #include "look.h"
 #include "look_builtin.h"
 #include <glib.h>
+#include <fontconfig/fontconfig.h>
 #include <glib/gstdio.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -86,6 +87,30 @@ static char *value(const char *group, const char *key)
     return v ? v : g_key_file_get_string(solar, group, key, NULL);
 }
 
+/* The symbols are drawn with cairo, which takes one family, not a list: of
+ * "A,B,monospace", the first that's installed (else the last, which fontconfig
+ * then stands in for). */
+static void first_installed(const char *list, char *out, size_t n)
+{
+    gchar **fams = g_strsplit(list, ",", -1);
+    int k = 0;
+    while (fams[k]) k++;
+    snprintf(out, n, "%s", k ? g_strstrip(fams[k - 1]) : "sans-serif");
+    for (int i = 0; i < k - 1; i++) {
+        const char *want = g_strstrip(fams[i]);
+        FcPattern *p = FcPatternCreate();
+        FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)want);
+        FcObjectSet *os = FcObjectSetBuild(FC_FAMILY, NULL);
+        FcFontSet *fs = FcFontList(NULL, p, os);
+        int have = fs && fs->nfont > 0;
+        if (fs) FcFontSetDestroy(fs);
+        FcObjectSetDestroy(os);
+        FcPatternDestroy(p);
+        if (have) { snprintf(out, n, "%s", want); break; }
+    }
+    g_strfreev(fams);
+}
+
 static void apply(void)
 {
     for (int k = 0; k < LK_COUNT; k++) {
@@ -119,7 +144,9 @@ static void apply(void)
     f = value("fonts", "symbols");
     const char *s = f ? f : "sans-serif:bold";
     const char *colon = strchr(s, ':');
-    snprintf(sfont_, sizeof sfont_, "%.*s", colon ? (int)(colon - s) : (int)strlen(s), s);
+    char fam[sizeof sfont_];
+    snprintf(fam, sizeof fam, "%.*s", colon ? (int)(colon - s) : (int)strlen(s), s);
+    first_installed(fam, sfont_, sizeof sfont_);
     sbold = colon && strstr(colon, "bold");
     g_free(f);
 }
