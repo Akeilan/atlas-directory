@@ -2,6 +2,7 @@
 #include "ops.h"
 #include "trash.h"
 #include "xfer.h"
+#include "slow.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -131,7 +132,7 @@ static int join(char *out, size_t len, const char *dir, const char *name)
     return snprintf(out, len, "%s/%s", dir, name) >= (int)len;
 }
 
-static int exists(const char *path) { struct stat st; return lstat(path, &st) == 0; }
+static int exists(const char *path) { struct stat st; return safe_lstat(path, &st) == 0; }
 
 /* a node's full path; -1 if it's no longer on the map (a folder above it left), when
  * its path would only be its name, read from wherever Atlas was started */
@@ -146,8 +147,58 @@ static int path_of(uint32_t i, char *buf, size_t len)
 static int taken(const char *src, const char *dst)
 {
     struct stat a, b;
-    if (lstat(dst, &b) != 0) return 0;
-    return lstat(src, &a) != 0 || a.st_dev != b.st_dev || a.st_ino != b.st_ino;
+    if (safe_lstat(dst, &b) != 0) return 0;
+    return safe_lstat(src, &a) != 0 || a.st_dev != b.st_dev || a.st_ino != b.st_ino;
+}
+
+/* the drive this is on answers (a network one that doesn't: a second at most, then
+ * nothing is done and Atlas says so, instead of the window hanging on it) */
+static int answering(const char *path)
+{
+    if (slow_ok(path)) return 1;
+    say("Nothing done: that network drive isn't answering");
+    return 0;
+}
+
+/* why something failed, in words: a network drive that gave up is said so */
+static const char *why(int e)
+{
+    return e == ETIMEDOUT ? "that network drive isn't answering (it may still happen once it's back)" : strerror(e);
+}
+
+/* the Trash, with the time limit on network drives */
+typedef struct { char path[PATH_MAX], out[PATH_MAX], name[PATH_MAX]; } TBlob;
+static int put_fn(void *b) { TBlob *t = b; char *r = trash_put(t->path); if (!r) return -1; snprintf(t->out, sizeof t->out, "%s", r); free(r); return 0; }
+static int back_fn(void *b) { TBlob *t = b; return trash_take_back(t->name, t->path); }
+static int restore_fn(void *b) { TBlob *t = b; return trash_restore(t->path, t->out, sizeof t->out); }
+static char *trash_put_t(const char *path)
+{
+    TBlob *t = calloc(1, sizeof *t);
+    snprintf(t->path, sizeof t->path, "%s", path);
+    char *r = slow_call(path, put_fn, t, sizeof *t) ? NULL : strdup(t->out);
+    int e = errno;
+    free(t);
+    errno = e;
+    return r;
+}
+static int trash_take_back_t(const char *name, const char *path)
+{
+    TBlob *t = calloc(1, sizeof *t);
+    snprintf(t->name, sizeof t->name, "%s", name); snprintf(t->path, sizeof t->path, "%s", path);
+    int r = slow_call(path, back_fn, t, sizeof *t), e = errno;
+    free(t);
+    errno = e;
+    return r;
+}
+static int trash_restore_t(const char *path, char *out, size_t len)
+{
+    TBlob *t = calloc(1, sizeof *t);
+    snprintf(t->path, sizeof t->path, "%s", path);
+    int r = slow_call(path, restore_fn, t, sizeof *t), e = errno;
+    if (!r) snprintf(out, len, "%s", t->out);
+    free(t);
+    errno = e;
+    return r;
 }
 
 static const char *base_of(const char *p) { const char *s = strrchr(p, '/'); return s && s[1] ? s + 1 : p; }
@@ -206,13 +257,14 @@ static int move_one(uint32_t i, uint32_t to, int quiet)
     if (tree_within(T, to, i)) { if (!quiet) say("Can't move a folder into itself"); return 0; }
     if (T->n[to].other_fs) return 2;
     if (path_of(i, src, sizeof src) || path_of(to, dst, sizeof dst)) return 0;
+    if (!answering(src) || !answering(dst)) return 0;
     size_t l = strlen(dst);
     if (l + strlen(n) + 2 > sizeof dst) return 0;
     snprintf(dst + l, sizeof dst - l, "/%s", n);
     if (exists(dst)) return 2;
-    if (rename(src, dst) != 0) {
+    if (slow_rename(src, dst) != 0) {
         if (errno == EXDEV) return 2;
-        sayf("Couldn't move %s: %s", n, strerror(errno));
+        sayf("Couldn't move %s: %s", n, why(errno));
         return 0;
     }
     trash_forget(src);                        /* out of the Trash this way: its record goes */
@@ -296,9 +348,9 @@ int ops_trash(const uint32_t *ids, int n)
     char path[PATH_MAX];
     for (int k = 0; k < n; k++) {
         uint32_t i = ids[k];
-        if (i == 0 || T->n[i].parent == NONE || path_of(i, path, sizeof path)) continue;
-        char *tn = trash_put(path);
-        if (!tn) { sayf("Couldn't put %s in the Trash: %s", tree_name(T, i), strerror(errno)); continue; }
+        if (i == 0 || T->n[i].parent == NONE || path_of(i, path, sizeof path) || !answering(path)) continue;
+        char *tn = trash_put_t(path);
+        if (!tn) { sayf("Couldn't put %s in the Trash: %s", tree_name(T, i), why(errno)); continue; }
         if (!*tn) undoable = 0;
         o->id[done] = i; o->from[done] = T->n[i].parent; o->name[done] = tn;
         tree_remove(T, i);
@@ -322,7 +374,7 @@ int ops_restore(const uint32_t *ids, int n)
     for (int k = 0; k < n; k++) {
         uint32_t i = ids[k];
         if (i >= T->count || T->n[i].parent == NONE || path_of(i, path, sizeof path)) continue;
-        if (trash_restore(path, out, sizeof out)) { sayf("Couldn't put %s back: %s", tree_name(T, i), strerror(errno)); continue; }
+        if (trash_restore_t(path, out, sizeof out)) { sayf("Couldn't put %s back: %s", tree_name(T, i), why(errno)); continue; }
         uint32_t p = T->n[i].parent;
         tree_remove(T, i);
         o->name[done++] = strdup(out);
@@ -367,8 +419,9 @@ int ops_rename(uint32_t i, const char *name)
     if (!strcmp(old, name)) return 0;
     if (path_of(i, src, sizeof src) || path_of(T->n[i].parent, dir, sizeof dir) ||
         join(dst, sizeof dst, dir, name)) return 0;
+    if (!answering(dir)) return 0;
     if (taken(src, dst)) { sayf("There's already a %s here", name); return 0; }
-    if (rename(src, dst) != 0) { sayf("Couldn't rename %s: %s", old, strerror(errno)); return 0; }
+    if (slow_rename(src, dst) != 0) { sayf("Couldn't rename %s: %s", old, why(errno)); return 0; }
     Op *o = push_op(U_RENAME, 1);
     o->id[0] = i; o->name[0] = strdup(old);
     tree_rename(T, i, name);
@@ -396,6 +449,7 @@ static int rename_set(const uint32_t *ids, char *const *names, int n, char *err,
             snprintf(tmp[k], PATH_MAX, "%s/.atlas-renaming-%d-%d", dir, (int)getpid(), k) >= PATH_MAX) {
             snprintf(err, el, "couldn't find %s", tree_name(T, ids[k])); goto out;
         }
+        if (!slow_ok(dir)) { snprintf(err, el, "that network drive isn't answering"); goto out; }
     }
     for (k = 0; k < n; k++) {                     /* no two the same, and nothing else in the way */
         for (int q = 0; q < k; q++) if (!strcmp(dst[q], dst[k])) { snprintf(err, el, "two would both be called %s", names[k]); goto out; }
@@ -403,12 +457,12 @@ static int rename_set(const uint32_t *ids, char *const *names, int n, char *err,
         for (int q = 0; q < n; q++) if (!strcmp(src[q], dst[k])) theirs = 1;
         if (!theirs && taken(src[k], dst[k])) { snprintf(err, el, "there's already a %s there", names[k]); goto out; }
     }
-    for (; done1 < n; done1++) if (rename(src[done1], tmp[done1])) break;
-    if (done1 == n) for (; done2 < n; done2++) if (rename(tmp[done2], dst[done2])) break;
+    for (; done1 < n; done1++) if (slow_rename(src[done1], tmp[done1])) break;
+    if (done1 == n) for (; done2 < n; done2++) if (slow_rename(tmp[done2], dst[done2])) break;
     if (done1 < n || done2 < n) {                  /* put back what was done */
-        snprintf(err, el, "%s", strerror(errno));
-        for (k = done2 - 1; k >= 0; k--) rename(dst[k], tmp[k]);
-        for (k = done1 - 1; k >= 0; k--) rename(tmp[k], src[k]);
+        snprintf(err, el, "%s", why(errno));
+        for (k = done2 - 1; k >= 0; k--) slow_rename(dst[k], tmp[k]);
+        for (k = done1 - 1; k >= 0; k--) slow_rename(tmp[k], src[k]);
         goto out;
     }
     for (k = 0; k < n; k++) tree_rename(T, ids[k], names[k]);
@@ -442,15 +496,15 @@ uint32_t ops_new_folder(uint32_t parent) { return ops_make_folder(parent, NULL);
 uint32_t ops_make_folder(uint32_t parent, const char *base)
 {
     char dir[PATH_MAX], path[PATH_MAX], name[NAME_MAX + 1];
-    if (parent == NONE || path_of(parent, dir, sizeof dir)) return NONE;
+    if (parent == NONE || path_of(parent, dir, sizeof dir) || !answering(dir)) return NONE;
     for (int k = 1; k < 1000; k++) {
         if (!base) { if (k == 1) snprintf(name, sizeof name, "New Folder"); else snprintf(name, sizeof name, "New Folder %d", k); }
         else if (k == 1) snprintf(name, sizeof name, "%s", base);
         else snprintf(name, sizeof name, "%.240s (%d)", base, k);
         if (join(path, sizeof path, dir, name)) return NONE;
-        if (mkdir(path, 0755) == 0) {
+        if (slow_mkdir(path, 0755) == 0) {
             struct stat st;
-            lstat(path, &st);
+            safe_lstat(path, &st);
             uint32_t i = tree_add_sorted(T, parent, name, K_DIR, 0, st.st_mtime, 0);
             if (i == NONE) return NONE;
             T->n[i].scanned = 1;
@@ -458,33 +512,38 @@ uint32_t ops_make_folder(uint32_t parent, const char *base)
             o->id[0] = i;
             return i;
         }
-        if (errno != EEXIST) { sayf("Couldn't make a folder here: %s", strerror(errno)); return NONE; }
+        if (errno != EEXIST) { sayf("Couldn't make a folder here: %s", why(errno)); return NONE; }
     }
     return NONE;
 }
 
 /* a new file in parent: empty, or a copy of a template. Named base ("Notes.txt"),
  * or "Notes (2).txt" and so on when that's taken. The new node, or NONE. */
-uint32_t ops_new_file(uint32_t parent, const char *tmpl, const char *base)
+/* making the file: on the helper when the drive is a network one */
+typedef struct { char dir[PATH_MAX], tmpl[PATH_MAX], base[NAME_MAX + 1], name[NAME_MAX + 1], path[PATH_MAX];
+                 int has_tmpl, stage; struct stat st; } NewFile;   /* stage: 1 template, 2 making, 3 filling */
+static int new_file_fn(void *b)
 {
-    char dir[PATH_MAX], path[PATH_MAX], name[NAME_MAX + 1];
-    if (parent == NONE || path_of(parent, dir, sizeof dir)) return NONE;
-    const char *dot = strrchr(base, '.');
+    NewFile *f = b;
+    const char *base = f->base, *dot = strrchr(base, '.');
     if (!dot || dot == base) dot = base + strlen(base);   /* no extension (or a hidden name) */
     int in = -1;
-    if (tmpl && (in = open(tmpl, O_RDONLY | O_CLOEXEC)) < 0) { sayf("Couldn't read the template: %s", strerror(errno)); return NONE; }
+    f->stage = 1;
+    if (f->has_tmpl && (in = open(f->tmpl, O_RDONLY | O_CLOEXEC)) < 0) return -1;
     int out = -1;
     mode_t mode = 0666;
     struct stat ts;
     if (in >= 0 && !fstat(in, &ts) && (ts.st_mode & 0111)) mode = 0777;   /* a script template stays runnable */
+    f->stage = 2;
     for (int k = 1; k < 1000 && out < 0; k++) {
-        if (k == 1) snprintf(name, sizeof name, "%s", base);
-        else snprintf(name, sizeof name, "%.*s (%d)%s", (int)(dot - base) > 200 ? 200 : (int)(dot - base), base, k, dot);
-        if (join(path, sizeof path, dir, name)) break;
-        out = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode);   /* by the umask */
+        if (k == 1) snprintf(f->name, sizeof f->name, "%s", base);
+        else snprintf(f->name, sizeof f->name, "%.*s (%d)%s", (int)(dot - base) > 200 ? 200 : (int)(dot - base), base, k, dot);
+        if (join(f->path, sizeof f->path, f->dir, f->name)) break;
+        out = open(f->path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode);   /* by the umask */
         if (out < 0 && errno != EEXIST) break;
     }
-    if (out < 0) { sayf("Couldn't make a file here: %s", strerror(errno)); if (in >= 0) close(in); return NONE; }
+    if (out < 0) { int e = errno; if (in >= 0) close(in); errno = e; return -1; }
+    f->stage = 3;
     char buf[65536];
     ssize_t r;
     int bad = 0;
@@ -497,11 +556,33 @@ uint32_t ops_new_file(uint32_t parent, const char *tmpl, const char *base)
         }
         if (bad) break;
     }
+    int e = errno;
     if (in >= 0) close(in);
-    if (close(out) != 0) bad = 1;
-    if (bad) { sayf("Couldn't make %s: %s", name, strerror(errno)); unlink(path); return NONE; }
-    struct stat st;
-    lstat(path, &st);
+    if (close(out) != 0) { bad = 1; e = errno; }
+    if (bad) { unlink(f->path); errno = e; return -1; }
+    lstat(f->path, &f->st);
+    return 0;
+}
+
+uint32_t ops_new_file(uint32_t parent, const char *tmpl, const char *base)
+{
+    NewFile *f = calloc(1, sizeof *f);
+    if (parent == NONE || path_of(parent, f->dir, sizeof f->dir) || !answering(f->dir)) { free(f); return NONE; }
+    snprintf(f->base, sizeof f->base, "%s", base);
+    if (tmpl) { f->has_tmpl = 1; snprintf(f->tmpl, sizeof f->tmpl, "%s", tmpl); }
+    if (slow_call(f->dir, new_file_fn, f, sizeof *f)) {
+        int e = errno;
+        if (e == ETIMEDOUT) sayf("Couldn't make a file here: %s", why(e));
+        else if (f->stage == 1) sayf("Couldn't read the template: %s", why(e));
+        else if (f->stage == 2) sayf("Couldn't make a file here: %s", why(e));
+        else sayf("Couldn't make %s: %s", f->name, why(e));
+        free(f);
+        return NONE;
+    }
+    char name[NAME_MAX + 1];
+    snprintf(name, sizeof name, "%s", f->name);
+    struct stat st = f->st;
+    free(f);
     uint32_t i = tree_add_sorted(T, parent, name, K_FILE, (uint64_t)st.st_size, st.st_mtime, 0);
     if (i == NONE) return NONE;
     Op *o = push_op(U_NEWFILE, 1);
@@ -518,7 +599,7 @@ uint32_t ops_new_file(uint32_t parent, const char *tmpl, const char *base)
 int ops_make_links(const uint32_t *ids, int n, uint32_t dir)
 {
     char where[PATH_MAX], src[PATH_MAX], path[PATH_MAX], name[NAME_MAX + 1];
-    if (dir == NONE || path_of(dir, where, sizeof where)) return 0;
+    if (dir == NONE || path_of(dir, where, sizeof where) || !answering(where)) return 0;
     uint32_t made[n > 0 ? n : 1];
     int nm = 0, bad = 0, err = 0;
     for (int k = 0; k < n; k++) {
@@ -531,12 +612,12 @@ int ops_make_links(const uint32_t *ids, int n, uint32_t dir)
             else if (c == 1) snprintf(name, sizeof name, "Link to %.240s", b);
             else snprintf(name, sizeof name, "Link to %.230s (%d)", b, c);
             if (join(path, sizeof path, where, name)) break;
-            if (symlink(src, path) == 0) ok = 1;
+            if (slow_symlink(src, path) == 0) ok = 1;
             else if (errno != EEXIST) { err = errno; break; }
         }
         if (!ok) { bad++; continue; }
         struct stat st;
-        lstat(path, &st);
+        safe_lstat(path, &st);
         uint32_t i = tree_add_sorted(T, dir, name, K_LINK, (uint64_t)st.st_size, st.st_mtime, 0);
         if (i != NONE) made[nm++] = i;
     }
@@ -544,7 +625,7 @@ int ops_make_links(const uint32_t *ids, int n, uint32_t dir)
         Op *o = push_op(U_NEWLINK, nm);
         for (int k = 0; k < nm; k++) o->id[k] = made[k];
     }
-    if (bad) sayf("Couldn't make %d link%s: %s", bad, bad == 1 ? "" : "s", err ? strerror(err) : "no free name");
+    if (bad) sayf("Couldn't make %d link%s: %s", bad, bad == 1 ? "" : "s", err ? why(err) : "no free name");
     else if (nm == 1) sayf("Made a link: %s   Ctrl+Z: undo", tree_name(T, made[0]));
     else if (nm) sayf("Made %d links   Ctrl+Z: undo", nm);
     return nm;
@@ -623,7 +704,7 @@ int ops_undo(void)
         for (int k = 0; k < o->n; k++) {
             uint32_t i = o->id[k], p = o->from[k];
             if (!o->name[k][0] || !tree_alive(T, p) || path_of(p, dir, sizeof dir) ||
-                join(path, sizeof path, dir, tree_name(T, i)) || trash_take_back(o->name[k], path)) { failed++; continue; }
+                join(path, sizeof path, dir, tree_name(T, i)) || !answering(dir) || trash_take_back_t(o->name[k], path)) { failed++; continue; }
             tree_restore(T, i, p);
             r->id[r->n++] = i;
             changed = 1;
@@ -648,8 +729,8 @@ int ops_undo(void)
     case U_RENAME: {
         uint32_t i = o->id[0];
         if (!tree_alive(T, i) || path_of(i, from, sizeof from) ||
-            path_of(T->n[i].parent, dir, sizeof dir) || join(path, sizeof path, dir, o->name[0]) ||
-            taken(from, path) || rename(from, path) != 0) { failed++; break; }
+            path_of(T->n[i].parent, dir, sizeof dir) || join(path, sizeof path, dir, o->name[0]) || !answering(dir) ||
+            taken(from, path) || slow_rename(from, path) != 0) { failed++; break; }
         Redo *r = push_redo(U_RENAME, 1);
         r->id[0] = i; r->a[0] = strdup(tree_name(T, i));
         tree_rename(T, i, o->name[0]);
@@ -659,8 +740,12 @@ int ops_undo(void)
     }
     case U_NEWDIR: {
         uint32_t i = o->id[0];
-        if (!tree_alive(T, i) || path_of(i, path, sizeof path) || rmdir(path) != 0) {
-            say("The new folder isn't empty any more: left it"); break;
+        if (!tree_alive(T, i) || path_of(i, path, sizeof path)) break;
+        if (!answering(path)) { failed++; break; }
+        if (slow_rmdir(path) != 0) {
+            if (errno == ETIMEDOUT) sayf("Couldn't remove the new folder: %s", why(errno));
+            else say("The new folder isn't empty any more: left it");
+            break;
         }
         Redo *r = push_redo(U_NEWDIR, 1);
         r->to = T->n[i].parent; r->a[0] = strdup(tree_name(T, i));
@@ -677,12 +762,12 @@ int ops_undo(void)
             struct stat st;
             char to[PATH_MAX];
             ssize_t tl;
-            if (!tree_alive(T, i) || path_of(i, path, sizeof path) || lstat(path, &st) || !S_ISLNK(st.st_mode)) continue;
-            if ((tl = readlink(path, to, sizeof to - 1)) < 0) continue;
+            if (!tree_alive(T, i) || path_of(i, path, sizeof path) || !answering(path) || safe_lstat(path, &st) || !S_ISLNK(st.st_mode)) continue;
+            if ((tl = slow_readlink(path, to, sizeof to - 1)) < 0) continue;
             to[tl] = 0;
             uint32_t d = T->n[i].parent;
             char *name = strdup(tree_name(T, i));
-            if (unlink(path) == 0) {
+            if (slow_unlink(path) == 0) {
                 tree_remove(T, i);
                 r->id[gone] = d; r->a[gone] = name; r->c[gone] = strdup(to);
                 gone++;
@@ -697,10 +782,12 @@ int ops_undo(void)
         uint32_t i = o->id[0];
         struct stat st;
         char now[64];
-        if (!tree_alive(T, i) || path_of(i, path, sizeof path) || lstat(path, &st)) { say("The new file isn't there any more"); break; }
+        if (!tree_alive(T, i) || path_of(i, path, sizeof path)) { say("The new file isn't there any more"); break; }
+        if (!answering(path)) { failed++; break; }
+        if (safe_lstat(path, &st)) { say("The new file isn't there any more"); break; }
         snprintf(now, sizeof now, "%lld %lld", (long long)st.st_size, (long long)st.st_mtime);
         if (strcmp(now, o->name[0])) { say("The new file has been changed since: left it"); break; }
-        if (unlink(path) != 0) { sayf("Couldn't remove the new file: %s", strerror(errno)); break; }
+        if (slow_unlink(path) != 0) { sayf("Couldn't remove the new file: %s", why(errno)); break; }
         Redo *r = push_redo(U_NEWFILE, 1);
         r->to = T->n[i].parent; r->a[0] = strdup(tree_name(T, i)); r->b[0] = o->tmpl ? strdup(o->tmpl) : NULL;
         tree_remove(T, i);
@@ -712,7 +799,7 @@ int ops_undo(void)
         int n = 0;
         Redo *r = push_redo(U_RESTORE, o->n);
         for (int k = 0; k < o->n; k++) {
-            char *tn = trash_put(o->name[k]);
+            char *tn = answering(o->name[k]) ? trash_put_t(o->name[k]) : NULL;
             if (!tn) { failed++; continue; }
             r->b[n] = strdup(o->name[k]); r->c[n] = tn; n++;   /* where it was; its name in the Trash */
             parent_of(o->name[k], dir, sizeof dir);
@@ -733,14 +820,14 @@ int ops_undo(void)
         if (x->kind == X_COPY) {               /* the copies go to the Trash; anything they replaced comes back */
             int n = 0;
             for (int k = 0; k < x->n; k++) {
-                char *tn = trash_put(x->made[k]);
+                char *tn = answering(x->made[k]) ? trash_put_t(x->made[k]) : NULL;
                 if (!tn) { failed++; continue; }
                 free(tn); n++;
                 parent_of(x->made[k], dir, sizeof dir);
                 resync_path(dir);
             }
             for (int k = 0; k < x->nrep; k++)
-                if (!trash_take_back(x->rep_name[k], x->rep_path[k])) { parent_of(x->rep_path[k], dir, sizeof dir); resync_path(dir); }
+                if (!trash_take_back_t(x->rep_name[k], x->rep_path[k])) { parent_of(x->rep_path[k], dir, sizeof dir); resync_path(dir); }
             resync_trash();
             if (n) { sayf("Put the %d cop%s in the Trash   Ctrl+Y: redo", n, n == 1 ? "y" : "ies"); changed = 1; }
         } else {                               /* a move: back where each came from, in the background */
@@ -806,7 +893,7 @@ int ops_redo(void)
         for (int k = 0; k < r.n; k++) {
             struct stat st;
             if (!tree_alive(T, r.id[k]) || path_of(r.id[k], dir, sizeof dir) || join(path, sizeof path, dir, r.a[k]) ||
-                symlink(r.c[k], path) != 0 || lstat(path, &st)) continue;
+                !answering(dir) || slow_symlink(r.c[k], path) != 0 || safe_lstat(path, &st)) continue;
             uint32_t i = tree_add_sorted(T, r.id[k], r.a[k], K_LINK, (uint64_t)st.st_size, st.st_mtime, 0);
             if (i != NONE) made[nm++] = i;
         }
@@ -822,7 +909,7 @@ int ops_redo(void)
         int m = 0;
         Op *o = push_op(U_RESTORE, r.n);
         for (int k = 0; k < r.n; k++) {
-            if (!r.c[k] || !r.c[k][0] || trash_take_back(r.c[k], r.b[k])) continue;
+            if (!r.c[k] || !r.c[k][0] || !answering(r.b[k]) || trash_take_back_t(r.c[k], r.b[k])) continue;
             o->name[m++] = strdup(r.b[k]);
             parent_of(r.b[k], dir, sizeof dir);
             resync_path(dir);
@@ -962,7 +1049,7 @@ int ops_resync(uint32_t dir)
     if (dir == NONE || !tree_alive(T, dir) || T->n[dir].kind != K_DIR || !T->n[dir].scanned) return 0;
     char path[PATH_MAX];
     if (path_of(dir, path, sizeof path)) return 0;
-    if (T->n[dir].net) { read_later(dir, path); return 0; }
+    if (T->n[dir].net || slow_net(path)) { read_later(dir, path); return 0; }   /* any network drive: never read here */
     Disk *e;
     size_t n;
     if (read_disk(path, &e, &n)) return 0;

@@ -140,8 +140,13 @@ static void tell(const char *msg)
 
 /* ---- a call on a helper thread, waited for a second at most -------------------------- */
 
-enum { OP_STAT, OP_LSTAT, OP_ACCESS, OP_REALPATH };
-typedef struct { int op, mode, ret, err, done, left; char path[PATH_MAX], res[PATH_MAX]; struct stat st; } Call;
+enum { OP_STAT, OP_LSTAT, OP_ACCESS, OP_REALPATH, OP_RENAME, OP_MKDIR, OP_RMDIR, OP_UNLINK, OP_SYMLINK, OP_READLINK, OP_FN };
+typedef struct {
+    int op, mode, ret, err, done, left;
+    char path[PATH_MAX], path2[PATH_MAX], res[PATH_MAX];
+    struct stat st;
+    int (*fn)(void *); void *blob; size_t blen;   /* OP_FN: fn(blob), blob the helper's own copy */
+} Call;
 
 static void *call_run(void *arg)
 {
@@ -153,6 +158,13 @@ static void *call_run(void *arg)
     case OP_LSTAT:    r = lstat(c->path, &c->st); break;
     case OP_ACCESS:   r = access(c->path, c->mode); break;
     case OP_REALPATH: r = realpath(c->path, c->res) ? 0 : -1; break;
+    case OP_RENAME:   r = rename(c->path, c->path2); break;
+    case OP_MKDIR:    r = mkdir(c->path, (mode_t)c->mode); break;
+    case OP_RMDIR:    r = rmdir(c->path); break;
+    case OP_UNLINK:   r = unlink(c->path); break;
+    case OP_SYMLINK:  r = symlink(c->path2, c->path); break;
+    case OP_READLINK: { ssize_t l = readlink(c->path, c->res, sizeof c->res - 1); if (l >= 0) c->res[l] = 0; r = (int)l; break; }
+    case OP_FN:       r = c->fn(c->blob); break;
     }
     int err = errno;
     pthread_mutex_lock(&mu);
@@ -160,16 +172,18 @@ static void *call_run(void *arg)
     int left = c->left;
     pthread_cond_broadcast(&cv);
     pthread_mutex_unlock(&mu);
-    if (left) free(c);                 /* nobody's waiting for it any more */
+    if (left) { if (c->op == OP_FN) free(c->blob); free(c); }   /* nobody's waiting for it any more */
     return NULL;
 }
 
 static void *probe(void *arg)          /* a drive that stopped answering: wait for it, however long */
 {
-    char *key = arg;
+    char *key = arg, ask[PATH_MAX];
     struct stat st;
-    for (;;) {
-        int r = stat(key, &st);
+    static unsigned asked;
+    for (;;) {             /* a name never there: the drive itself must say so (its own root may come from a cache) */
+        snprintf(ask, sizeof ask, "%s/.atlas-probe-%d-%u", key, (int)getpid(), __atomic_add_fetch(&asked, 1, __ATOMIC_RELAXED));
+        int r = stat(ask, &st);
         if (r == 0 || (errno != ETIMEDOUT && errno != EINTR)) break;   /* it answered (even "no") */
         sleep(2);
     }
@@ -223,8 +237,12 @@ static int timed(Call *c)
     Call *h = malloc(sizeof *h);
     *h = *c;
     h->done = h->left = 0;
+    if (c->op == OP_FN) { h->blob = malloc(c->blen ? c->blen : 1); memcpy(h->blob, c->blob, c->blen); }
     pthread_t t;
-    if (pthread_create(&t, NULL, call_run, h)) { free(h); call_run(c); errno = c->err; return c->ret; }
+    if (pthread_create(&t, NULL, call_run, h)) {
+        if (c->op == OP_FN) free(h->blob);
+        free(h); call_run(c); errno = c->err; return c->ret;
+    }
     pthread_detach(t);
     struct timespec until;
     clock_gettime(CLOCK_REALTIME, &until);
@@ -244,6 +262,7 @@ static int timed(Call *c)
     pthread_mutex_unlock(&mu);
     c->ret = h->ret; c->err = h->err; c->st = h->st;
     memcpy(c->res, h->res, sizeof c->res);
+    if (c->op == OP_FN) { memcpy(c->blob, h->blob, c->blen); free(h->blob); }
     free(h);
     errno = c->err;
     return c->ret;
@@ -295,6 +314,43 @@ char *safe_realpath(const char *path, char *resolved)
     free(c);
     errno = e;
     return r ? NULL : resolved;
+}
+
+static int simple(int op, const char *path, const char *path2, int mode)
+{
+    Call *c = call_new(op, path);
+    if (path2) snprintf(c->path2, sizeof c->path2, "%s", path2);
+    c->mode = mode;
+    int r = timed(c), e = errno;
+    free(c);
+    errno = e;
+    return r;
+}
+
+int slow_rename(const char *from, const char *to) { return simple(OP_RENAME, from, to, 0); }
+int slow_mkdir(const char *path, mode_t mode) { return simple(OP_MKDIR, path, NULL, (int)mode); }
+int slow_rmdir(const char *path) { return simple(OP_RMDIR, path, NULL, 0); }
+int slow_unlink(const char *path) { return simple(OP_UNLINK, path, NULL, 0); }
+int slow_symlink(const char *target, const char *path) { return simple(OP_SYMLINK, path, target, 0); }
+
+ssize_t slow_readlink(const char *path, char *buf, size_t len)
+{
+    Call *c = call_new(OP_READLINK, path);
+    int r = timed(c), e = errno;
+    if (r >= 0) { snprintf(buf, len, "%s", c->res); r = (int)strlen(buf); }
+    free(c);
+    errno = e;
+    return r;
+}
+
+int slow_call(const char *path, int (*fn)(void *), void *blob, size_t len)
+{
+    Call *c = call_new(OP_FN, path);
+    c->fn = fn; c->blob = blob; c->blen = len;
+    int r = timed(c), e = errno;
+    free(c);
+    errno = e;
+    return r;
 }
 
 int safe_exists(const char *path) { struct stat st; return safe_stat(path, &st) == 0; }
