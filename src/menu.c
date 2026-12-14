@@ -4,6 +4,7 @@
 #include "look.h"
 #include "app.h"
 #include "symbol.h"
+#include "spots.h"
 
 static int perm_mode;                          /* the menu is the tick boxes of who may use perm_id */
 static uint32_t perm_id = NONE;
@@ -278,6 +279,38 @@ static void looks_fill(void)
 
 void look_switch(const char *id) { look_apply(id, 1); }
 
+/* ---- the layouts there are; picking one lays everything out again with it ---- */
+
+static char **layout_ids, **layout_names;
+static int nlayouts;
+
+static void layouts_fill(void)
+{
+    look_list_free(layout_ids, layout_names, nlayouts);
+    nlayouts = layout_list(&layout_ids, &layout_names);
+    nmenu = 0; menu_sel = -1;
+    snprintf(menu_head, sizeof menu_head, "Layout");
+    for (int k = 0; k < nlayouts && nmenu < MENU_MAX; k++) {
+        char l[96];
+        snprintf(l, sizeof l, "%.60s%s", layout_names[k], strcmp(layout_ids[k], layout_id()) ? "" : "   · in use");
+        add_item(A_LAYOUT + k, l);
+    }
+    menu_open = 1;
+}
+
+void layout_switch(const char *id)
+{
+    if (!strcmp(id, layout_id())) return;
+    if (layout_spots_moved) { spots_save(&tree); layout_spots_moved = 0; }   /* the old layout's, kept for it */
+    if (layout_use(id)) { sayf("Couldn't load the layout %s (what went wrong is in the report)", id); return; }
+    layout_remember(id);
+    for (uint32_t i = 0; i < tree.count; i++) tree.n[i].has_spot = 0;     /* where folders stood is the old layout's */
+    spots_load();                                                         /* this one's, from last time */
+    relayout();
+    fly_to_node(here());
+    sayf("Layout: %s", layout_name());
+}
+
 /* remember: chosen here (and so for next time, and for every other Atlas); else
  * following one chosen in another Atlas */
 void look_apply(const char *id, int remember)
@@ -343,6 +376,7 @@ void open_menu(uint32_t target, int x, int y)
         if (nact && !tr && !save_mode) add_item(A_ACTIONS, "Actions…");
         if (!tr && !save_mode && scripts_any(NULL)) add_item(A_SCRIPTS, "Scripts…");
         add_item(A_LOOKS, "Look…");
+        if (!desk_mode) add_item(A_LAYOUTS, "Layout…");
     } else {
         int n;
         targets_for(target, &n);
@@ -483,6 +517,14 @@ void menu_do(int k)
         if (a == A_COPYTO || a == A_MOVETO) { if (pick_gather(t)) dest_fill(a == A_MOVETO); return; }
         if (a == A_SENDTO) { if (pick_gather(t)) send_fill(); return; }
         if (a == A_LOOKS) { looks_fill(); return; }
+        if (a == A_LAYOUTS) { layouts_fill(); return; }
+        if (a >= A_LAYOUT && a < A_LAYOUT + nlayouts) {
+            char id[256];
+            snprintf(id, sizeof id, "%s", layout_ids[a - A_LAYOUT]);
+            menu_open = 0;
+            layout_switch(id);
+            return;
+        }
         if (a >= A_LOOK && a < A_LOOK + nlooks) {
             char id[256];
             snprintf(id, sizeof id, "%s", look_ids[a - A_LOOK]);
