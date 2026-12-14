@@ -268,8 +268,30 @@ void tree_drop_root(Tree *t, uint32_t i)
             t->files -= f; t->dirs -= d; t->bytes -= t->n[i].size;
             t->n[i].island = 0;
             t->roots[k] = t->roots[--t->nroots];
+            if (t->ngone == 64) { memmove(t->gone, t->gone + 1, 63 * sizeof *t->gone); t->ngone--; }   /* the oldest is let go */
+            t->gone[t->ngone++] = i;
             return;
         }
+}
+
+/* The same drive (or share) back at the same place: its old nodes come back
+ * instead of a second copy being read (nodes are never freed, so each copy
+ * would stay for good). What changed meanwhile is for the caller to read again. */
+uint32_t tree_revive_root(Tree *t, const char *path)
+{
+    if (t->nroots >= 64) return NONE;
+    for (uint32_t k = t->ngone; k-- > 0;) {
+        uint32_t i = t->gone[k];
+        if (strcmp(tree_name(t, i), path)) continue;
+        memmove(t->gone + k, t->gone + k + 1, (t->ngone - k - 1) * sizeof *t->gone);
+        t->ngone--;
+        uint64_t f = 0, d = 0;
+        count_subtree(t, i, &f, &d);
+        t->files += f; t->dirs += d; t->bytes += t->n[i].size;
+        tree_add_root(t, i);
+        return i;
+    }
+    return NONE;
 }
 
 uint32_t tree_root_at(const Tree *t, const char *path)

@@ -33,7 +33,8 @@ typedef struct {
 
 int  drives_init(unsigned wake_event);              /* 0 if it works; reads them once straight away */
 int  drives_get(Drive *out, int max);               /* the latest list (call after the wake event) */
-int  drives_note(char *out, size_t len);            /* 1 if something went wrong, to tell the user */
+int  drives_note(char *out, size_t len);
+long long drives_mount_id(const char *path);       /* the mount path is on: a new number each time something is mounted (-1: unknown). Local paths only: it asks the drive */            /* 1 if something went wrong, to tell the user */
 
 /* asked of the system; done in the background, the list catches up by itself.
  * Any password is asked for by the system's own password box. */

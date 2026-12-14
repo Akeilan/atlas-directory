@@ -990,10 +990,13 @@ static void *reader(void *arg)
         j->ok = read_disk(j->path, &j->e, &j->n) == 0;
         pthread_mutex_lock(&rmu);
         rnow = NULL;
+        int first = !rgot;                       /* one nudge per batch: a whole drive's folders would flood the queue */
         j->next = rgot; rgot = j;
-        SDL_Event ev = {0};
-        ev.type = ops_wake;
-        SDL_PushEvent(&ev);
+        if (first) {
+            SDL_Event ev = {0};
+            ev.type = ops_wake;
+            SDL_PushEvent(&ev);
+        }
     }
     return NULL;
 }
@@ -1007,6 +1010,39 @@ static void read_later(uint32_t dir, const char *path)
     j->dir = dir; j->path = strdup(path);
     while (*end) end = &(*end)->next;
     *end = j;
+    if (!rstarted) {
+        pthread_t th;
+        rstarted = pthread_create(&th, NULL, reader, NULL) == 0;
+        if (rstarted) pthread_detach(th);
+    }
+    pthread_cond_signal(&rcv);
+    pthread_mutex_unlock(&rmu);
+}
+
+/* a drive back (or mounted again): every folder of it Atlas has read, read
+ * again in the background, so what changed while it was away shows */
+void ops_refresh(uint32_t root)
+{
+    if (root == NONE || !tree_alive(T, root)) return;
+    RJob *head = NULL, **end = &head;
+    char path[PATH_MAX];
+    for (uint32_t i = root; i != NONE;) {
+        const Node *n = &T->n[i];
+        int dir = n->kind == K_DIR && !n->arch && !n->inarch;
+        if (dir && n->scanned && !n->ghost && !path_of(i, path, sizeof path)) {
+            RJob *j = calloc(1, sizeof *j);
+            j->dir = i; j->path = strdup(path);
+            *end = j; end = &j->next;
+        }
+        if (dir && n->first != NONE) { i = n->first; continue; }
+        while (i != root && T->n[i].next == NONE) i = T->n[i].parent;
+        i = i == root ? NONE : T->n[i].next;
+    }
+    if (!head) return;
+    pthread_mutex_lock(&rmu);
+    RJob **tail = &rwant;
+    while (*tail) tail = &(*tail)->next;
+    *tail = head;
     if (!rstarted) {
         pthread_t th;
         rstarted = pthread_create(&th, NULL, reader, NULL) == 0;

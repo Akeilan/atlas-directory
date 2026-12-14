@@ -31,5 +31,6 @@ extern int ops_hush, ops_hushed;                         /* a clean finish says 
 int      ops_undo(void);
 int      ops_redo(void);                              /* again what undo took back */
 int      ops_resync(uint32_t dir);                    /* re-read one folder from disk */
+void ops_refresh(uint32_t root);           /* a drive back: all of it Atlas has read, read again in the background */
 
 #endif
