@@ -1,5 +1,7 @@
 #define _GNU_SOURCE
 #include "xshare.h"
+#include "log.h"
+#include <glib.h>
 #include <SDL.h>
 #include <X11/Xatom.h>
 #include <X11/Xlib.h>
@@ -199,12 +201,20 @@ static int read_prop(Atom prop, Atom *type, char **out, size_t *len)
     return 0;
 }
 
-static Atom asked;                       /* what we asked the owner for */
+static Atom asked;                       /* what we asked the owner for (None: nothing asked) */
+static Atom targets_prop;                /* the "does it hold files?" answer comes here: never mixed with a paste's */
+static gint64 asked_at;
 
-static void request(Atom what) { asked = what; XConvertSelection(dpy, A[A_CLIPBOARD], what, A[A_PROP], win, CurrentTime); XFlush(dpy); }
+static void request(Atom what)
+{
+    asked = what; asked_at = g_get_monotonic_time();
+    XConvertSelection(dpy, A[A_CLIPBOARD], what, A[A_PROP], win, CurrentTime);
+    XFlush(dpy);
+}
 
 static void deliver(char **p, int n, int cut)
 {
+    asked = None;
     pthread_mutex_lock(&mu);
     freev(got, ngot > 0 ? ngot : 0);
     got = p; ngot = n; got_cut = cut;
@@ -220,8 +230,8 @@ static void on_notify(XSelectionEvent *e)
     char *data = NULL;
     size_t len = 0;
     Atom type = None;
-    if (e->property != None) read_prop(e->property, &type, &data, &len);
-    if (checking_targets) {                    /* does it hold files? (for the menu) */
+    if (e->target == A[A_TARGETS]) {          /* does it hold files? (for the menu) */
+        if (e->property != None) read_prop(e->property, &type, &data, &len);
         checking_targets = 0;
         int has = 0;
         if (data && type == XA_ATOM)
@@ -233,6 +243,8 @@ static void on_notify(XSelectionEvent *e)
         free(data);
         return;
     }
+    if (asked == None || e->target != asked) return;   /* an answer to nothing we're waiting for */
+    if (e->property != None) read_prop(e->property, &type, &data, &len);
     if (!data || !len) {
         free(data);
         if (asked == A[A_GNOME]) { request(A[A_URIS]); return; }    /* not a file manager: a plain list? */
@@ -384,7 +396,7 @@ static void *run(void *arg)
                 if (f->owner != win && f->owner != None) {
                     pthread_mutex_lock(&mu); clip_ours = 0; clip_has = 0; pthread_mutex_unlock(&mu);
                     checking_targets = 1;
-                    XConvertSelection(dpy, A[A_CLIPBOARD], A[A_TARGETS], A[A_PROP], win, f->selection_timestamp);
+                    XConvertSelection(dpy, A[A_CLIPBOARD], A[A_TARGETS], targets_prop, win, f->selection_timestamp);
                     XFlush(dpy);
                 } else if (f->owner == None) { pthread_mutex_lock(&mu); clip_has = 0; pthread_mutex_unlock(&mu); }
             }
@@ -413,6 +425,10 @@ static void *run(void *arg)
         if (ask_now) {
             if (XGetSelectionOwner(dpy, A[A_CLIPBOARD]) == None) deliver(NULL, 0, 0);
             else request(A[A_GNOME]);
+        }
+        if (asked != None && g_get_monotonic_time() - asked_at > 3 * G_USEC_PER_SEC) {   /* the owner never answered */
+            log_error("pasting", "the program holding the clipboard didn't answer in 3 seconds");
+            deliver(NULL, 0, 0);
         }
         if (cmd == 1) {
             char *list = uri_list(dp, ndp, "\n");
@@ -444,6 +460,7 @@ int xshare_init(unsigned wake, unsigned long own_window)
     if (!(dpy = XOpenDisplay(NULL))) return -1;
     if (pipe2(pipe_fd, O_CLOEXEC | O_NONBLOCK)) return -1;
     XInternAtoms(dpy, (char **)names, A_N, False, A);
+    targets_prop = XInternAtom(dpy, "ATLAS_TARGETS", False);
     XSetWindowAttributes at = {0};
     at.event_mask = PropertyChangeMask;
     win = XCreateWindow(dpy, DefaultRootWindow(dpy), -10, -10, 1, 1, 0, CopyFromParent, InputOnly, CopyFromParent, CWEventMask, &at);

@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 /* Atlas: the desktop's own parts (see desk.h). */
 #include "desk.h"
+#include "log.h"
 #include <SDL2/SDL_syswm.h>
 #include <X11/Xatom.h>
 #include <X11/Xlib.h>
@@ -183,7 +184,7 @@ int desk_over_other(unsigned long our, int gx, int gy)
     if (cd) XFree(cd);
     Window *w = (Window *)data;
     int over = 0;
-    int (*old)(Display *, XErrorEvent *) = XSetErrorHandler(NULL);
+    /* a window may close while we look: Atlas's own X error handler ignores that (see main) */
     for (long i = (long)n - 1; i >= 0 && !over; i--) {
         if (w[i] == (Window)our) break;                       /* below this, ours covers everything */
         unsigned char *p = NULL; unsigned long pn;
@@ -207,7 +208,6 @@ int desk_over_other(unsigned long our, int gx, int gy)
         XTranslateCoordinates(d, w[i], root, 0, 0, &x, &y, &child);
         if (gx >= x && gy >= y && gx < x + wa.width && gy < y + wa.height) over = 1;
     }
-    XSetErrorHandler(old);
     XFree(data);
     return over;
 }
@@ -254,6 +254,8 @@ static void read_prefs(void)
         p.lines = has_key(gs, "text-ellipsis-limit") ? g_settings_get_int(gs, "text-ellipsis-limit") : 3;
         p.hadj = has_key(gs, "horizontal-grid-adjust") ? (float)g_settings_get_double(gs, "horizontal-grid-adjust") : 1;
         p.vadj = has_key(gs, "vertical-grid-adjust") ? (float)g_settings_get_double(gs, "vertical-grid-adjust") : 1;
+        if (p.lines < 1) p.lines = 3;               /* the labels have room for 8 lines at most */
+        if (p.lines > 8) p.lines = 8;
         if (p.hadj < 0.5f || p.hadj > 3) p.hadj = 1;
         if (p.vadj < 0.5f || p.vadj > 3) p.vadj = 1;
     }
@@ -285,7 +287,110 @@ static void read_layout(void)
     if (ch) wake();
 }
 
-static void on_changed(GSettings *s, const char *key, gpointer u) { (void)s; (void)key; (void)u; read_prefs(); read_layout(); }
+/* Nemo's desktop settings Atlas doesn't follow: kept in the record when they've been changed from the usual */
+static void ignored_setting(GSettings *s, const char *key)
+{
+    static const char *ignored[] = {"font", "background-fade"};
+    for (size_t k = 0; k < sizeof ignored / sizeof *ignored; k++) {
+        if (strcmp(key, ignored[k])) continue;
+        GVariant *v = g_settings_get_user_value(s, key);
+        if (!v) return;                              /* never changed: nothing's missed */
+        char *t = g_variant_print(v, FALSE);
+        log_gap("a Nemo desktop setting", "%s is %s; Atlas doesn't follow it", key, t);
+        g_free(t);
+        g_variant_unref(v);
+    }
+}
+
+static void on_changed(GSettings *s, const char *key, gpointer u) { (void)u; ignored_setting(s, key); read_prefs(); read_layout(); }
+
+/* Nemo still being opened: what by, and on what. Programs that start Nemo itself,
+ * rather than asking for "the file manager", are the gaps left in replacing it. */
+static GHashTable *nemo_seen;                        /* pids and windows already noted */
+static Display *nemo_dpy;
+
+static char *proc_line(long pid, const char *what)  /* /proc/pid/cmdline as words, or comm */
+{
+    char p[64];
+    snprintf(p, sizeof p, "/proc/%ld/%s", pid, what);
+    gchar *s = NULL;
+    gsize n = 0;
+    if (!g_file_get_contents(p, &s, &n, NULL)) return g_strdup("?");
+    for (gsize k = 0; k + 1 < n; k++) if (!s[k]) s[k] = ' ';
+    g_strchomp(s);
+    return s;
+}
+
+static long proc_parent(long pid)
+{
+    char p[64];
+    snprintf(p, sizeof p, "/proc/%ld/stat", pid);
+    gchar *s = NULL;
+    long pp = 0;
+    if (g_file_get_contents(p, &s, NULL, NULL)) {
+        char *e = strrchr(s, ')');                   /* after the name, which may hold spaces */
+        if (e) sscanf(e + 2, "%*c %ld", &pp);
+    }
+    g_free(s);
+    return pp;
+}
+
+static gboolean nemo_look(gpointer u)
+{
+    (void)u;
+    if (!nemo_seen) nemo_seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    GDir *d = g_dir_open("/proc", 0, NULL);          /* a nemo program that's new */
+    const char *e;
+    while (d && (e = g_dir_read_name(d))) {
+        if (e[0] < '1' || e[0] > '9') continue;
+        long pid = atol(e);
+        char *comm = proc_line(pid, "comm");
+        if (!strcmp(comm, "nemo")) {
+            char *key = g_strdup_printf("pid %ld", pid);
+            if (!g_hash_table_contains(nemo_seen, key)) {
+                char *cmd = proc_line(pid, "cmdline");
+                long pp = proc_parent(pid);
+                char *by = pp > 1 ? proc_line(pp, "cmdline") : g_strdup("the system");
+                log_gap("Nemo was started", "%.200s  (started by: %.120s%s)", cmd, by, strlen(by) > 120 ? "…" : "");
+                g_free(cmd); g_free(by);
+                g_hash_table_add(nemo_seen, key);
+            } else g_free(key);
+        }
+        g_free(comm);
+    }
+    if (d) g_dir_close(d);
+    if (!nemo_dpy) nemo_dpy = XOpenDisplay(NULL);    /* a Nemo window that's new: the running one opened it */
+    if (nemo_dpy) {
+        Atom list = XInternAtom(nemo_dpy, "_NET_CLIENT_LIST", False), name = XInternAtom(nemo_dpy, "_NET_WM_NAME", False);
+        Atom utf8 = XInternAtom(nemo_dpy, "UTF8_STRING", False), type;
+        int fmt;
+        unsigned long n = 0, after;
+        unsigned char *data = NULL;
+        if (XGetWindowProperty(nemo_dpy, DefaultRootWindow(nemo_dpy), list, 0, 4096, False, XA_WINDOW, &type, &fmt, &n, &after, &data) == Success && data) {
+            Window *w = (Window *)data;
+            for (unsigned long k = 0; k < n; k++) {
+                XClassHint ch = {0};
+                if (!XGetClassHint(nemo_dpy, w[k], &ch)) continue;
+                int is_nemo = ch.res_class && !strcmp(ch.res_class, "Nemo");
+                if (ch.res_name) XFree(ch.res_name);
+                if (ch.res_class) XFree(ch.res_class);
+                if (!is_nemo) continue;
+                char *key = g_strdup_printf("window %lx", (unsigned long)w[k]);
+                if (g_hash_table_contains(nemo_seen, key)) { g_free(key); continue; }
+                g_hash_table_add(nemo_seen, key);
+                unsigned char *t = NULL;
+                unsigned long tn = 0;
+                Atom tt;
+                int tf;
+                XGetWindowProperty(nemo_dpy, w[k], name, 0, 1024, False, utf8, &tt, &tf, &tn, &after, &t);
+                log_gap("a Nemo window opened", "\"%s\"", t && tn ? (char *)t : "(no title)");
+                if (t) XFree(t);
+            }
+            XFree(data);
+        }
+    }
+    return G_SOURCE_CONTINUE;
+}
 static void on_trash(GFileMonitor *m, GFile *f, GFile *o, GFileMonitorEvent ev, gpointer u) { (void)m; (void)f; (void)o; (void)ev; (void)u; read_prefs(); }
 
 static volatile int first_read;
@@ -308,6 +413,12 @@ static void *watch_run(void *arg)
     read_prefs();
     read_layout();
     first_read = 1;
+    if (gs) { ignored_setting(gs, "font"); ignored_setting(gs, "background-fade"); }
+    nemo_look(NULL);                                 /* what's open already is noted too */
+    GSource *every = g_timeout_source_new(700);      /* on this thread's own loop (g_timeout_add would use the main one's) */
+    g_source_set_callback(every, nemo_look, NULL, NULL);
+    g_source_attach(every, ctx);
+    g_source_unref(every);
     GMainLoop *loop = g_main_loop_new(ctx, FALSE);
     g_main_loop_run(loop);
     return NULL;

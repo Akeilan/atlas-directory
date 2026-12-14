@@ -561,7 +561,9 @@ static void *run_job(void *arg)
 {
     Job *j = arg;
     int out[2], err[2];
-    if (pipe(out) || pipe(err)) goto done;
+    /* close-on-exec: other programs Atlas starts meanwhile mustn't hold these open (the read would never end) */
+    if (pipe2(out, O_CLOEXEC)) goto done;
+    if (pipe2(err, O_CLOEXEC)) { close(out[0]); close(out[1]); goto done; }
     posix_spawn_file_actions_t fa;
     posix_spawn_file_actions_init(&fa);
     posix_spawn_file_actions_adddup2(&fa, out[1], 1);
@@ -575,8 +577,16 @@ static void *run_job(void *arg)
     GString *o = g_string_new(NULL), *e = g_string_new(NULL);
     char buf[4096];
     ssize_t r;
-    while ((r = read(out[0], buf, sizeof buf)) > 0) g_string_append_len(o, buf, r);
-    while ((r = read(err[0], buf, sizeof buf)) > 0) g_string_append_len(e, buf, r);
+    struct pollfd pf[2] = {{out[0], POLLIN, 0}, {err[0], POLLIN, 0}};   /* both at once: a full one can't stall the other */
+    while (pf[0].fd >= 0 || pf[1].fd >= 0) {
+        if (poll(pf, 2, -1) < 0) { if (errno == EINTR) continue; break; }
+        for (int k = 0; k < 2; k++) {
+            if (pf[k].fd < 0 || !pf[k].revents) continue;
+            r = read(pf[k].fd, buf, sizeof buf);
+            if (r > 0) g_string_append_len(k ? e : o, buf, r);
+            else if (r == 0 || errno != EINTR) pf[k].fd = -1;
+        }
+    }
     close(out[0]); close(err[0]);
     int st = 1;
     if (ok) { waitpid(pid, &st, 0); st = WIFEXITED(st) ? WEXITSTATUS(st) : 1; }

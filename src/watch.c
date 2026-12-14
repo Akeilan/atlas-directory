@@ -95,14 +95,24 @@ void watch_set(Tree *t, const uint32_t *dirs, uint32_t n)
     free(want);
 }
 
+int watch_waiting(void)
+{
+    pthread_mutex_lock(&lock);
+    int n = nfired;
+    pthread_mutex_unlock(&lock);
+    return n;
+}
+
 int watch_take(uint32_t *out, int max)
 {
     int k = 0;
     pthread_mutex_lock(&lock);
-    for (int f = 0; f < nfired && k < max; f++)
+    int f = 0;
+    for (; f < nfired && k < max; f++)
         for (uint32_t i = 0; i < nw; i++)
             if ((int)wdv[i] == fired[f]) { out[k++] = node[i]; break; }
-    nfired = 0;
+    memmove(fired, fired + f, (size_t)(nfired - f) * sizeof *fired);   /* the rest: next time, not lost */
+    nfired -= f;
     pthread_mutex_unlock(&lock);
     return k;
 }

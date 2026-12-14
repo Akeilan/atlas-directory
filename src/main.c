@@ -24,6 +24,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <sys/vfs.h>
 #include <pwd.h>
 #include <grp.h>
 #include <ftw.h>
@@ -54,6 +55,7 @@
 #include "network.h"
 #include "archive.h"
 #include "desk.h"
+#include "log.h"
 #include <signal.h>
 #include <gio/gdesktopappinfo.h>
 #include <gio/gio.h>
@@ -236,10 +238,33 @@ static void group(uint64_t v, char *out, size_t n)       /* 1234567 -> 1,234,567
     out[o] = 0;
 }
 
+/* what Atlas says that means something didn't work, or wasn't there to do it with: kept in the record */
+static void said_note(const char *msg)
+{
+    static const char *errs[] = {"Couldn't", "couldn't be", "No terminal", "That launcher can't", "Can't ", "Failed", "failed"};
+    static const char *gaps[] = {"No program to", "Nothing to paste: the clipboard has no files", "isn't something Atlas"};
+    for (size_t k = 0; k < sizeof gaps / sizeof *gaps; k++) if (strstr(msg, gaps[k])) { log_gap("said", "%s", msg); return; }
+    for (size_t k = 0; k < sizeof errs / sizeof *errs; k++) if (strstr(msg, errs[k])) { log_error("said", "%s", msg); return; }
+}
+
+/* a key that does nothing here: kept in the record, as a sign of something people expect */
+static void key_gap(const SDL_Keysym *ks)
+{
+    SDL_Keycode k = ks->sym;
+    if (k == SDLK_LCTRL || k == SDLK_RCTRL || k == SDLK_LSHIFT || k == SDLK_RSHIFT || k == SDLK_LALT || k == SDLK_RALT ||
+        k == SDLK_LGUI || k == SDLK_RGUI || k == SDLK_CAPSLOCK || k == SDLK_NUMLOCKCLEAR || k == SDLK_MODE || k == SDLK_UNKNOWN)
+        return;
+    int ctrl = ks->mod & KMOD_CTRL, alt = ks->mod & KMOD_ALT, shift = ks->mod & KMOD_SHIFT;
+    const char *where = desk_mode ? "on the desktop" : "in a window";
+    if (!ctrl && !alt && k < 128 && k > ' ') { log_gap("a key", "typing letters %s (only some letters do something)", where); return; }
+    log_gap("a key", "%s%s%s%s %s", ctrl ? "Ctrl+" : "", alt ? "Alt+" : "", shift ? "Shift+" : "", SDL_GetKeyName(k), where);
+}
+
 static void say(const char *msg)
 {
     snprintf(notice, sizeof notice, "%s", msg);
     notice_at = now();
+    said_note(notice);
 }
 
 static void sayf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -250,6 +275,7 @@ static void sayf(const char *fmt, ...)
     vsnprintf(notice, sizeof notice, fmt, ap);
     va_end(ap);
     notice_at = now();
+    said_note(notice);
 }
 
 static int top(uint32_t i) { return i < tree.count && tree.n[i].parent == NONE; }   /* a top folder (start, or a drive) */
@@ -568,13 +594,22 @@ static void spawn(char *const argv[])
 
 /* ---- launchers (.desktop files) and programs: run, as Nemo does, after asking when it should ---- */
 
-static int launcher_trusted(const char *path)   /* marked runnable (and not marked untrusted by Nemo) */
+/* drives where every file looks runnable (FAT, exFAT, NTFS, most USB sticks): there the mark means nothing */
+static int marks_all_runnable(const char *path)
+{
+    struct statfs sf;
+    if (statfs(path, &sf)) return 1;
+    unsigned long t = (unsigned long)sf.f_type;
+    return t == 0x4d44 || t == 0x2011BAB0 || t == 0x5346544e || t == 0x7366746e || t == 0x65735546;
+}
+
+static int launcher_trusted(const char *path)   /* marked runnable (and not marked untrusted by Nemo), as Nemo does */
 {
     struct stat st;
     if (stat(path, &st) || !(st.st_mode & S_IXUSR)) return 0;
     GFile *f = g_file_new_for_path(path);
     GFileInfo *fi = g_file_query_info(f, "metadata::trusted", G_FILE_QUERY_INFO_NONE, NULL, NULL);
-    int ok = 1;
+    int ok = !marks_all_runnable(path);            /* on such a drive only "Allow launching" counts */
     if (fi && g_file_info_has_attribute(fi, "metadata::trusted"))
         ok = !g_strcmp0(g_file_info_get_attribute_string(fi, "metadata::trusted"), "true");
     if (fi) g_object_unref(fi);
@@ -1392,6 +1427,7 @@ static void ghost_to(uint32_t dir)              /* into another folder */
 /* started on files ("Show in folder"): once they're read in, pick them out and go to them */
 static char **reveal;
 static int reveal_open;                      /* atlas --open: the archive revealed opens in place */
+static int select_given;                     /* atlas --select: what's given is shown in its folder, a folder too */
 static int nreveal;
 
 static uint32_t find_item(const char *path)    /* a file or a folder */
@@ -1702,7 +1738,7 @@ static uint32_t drop_target(void) { return folder_of(hover); }
 
 static uint32_t here(void)                    /* the folder you're at */
 {
-    return focus != NONE ? focus : 0;
+    return focus != NONE && !desk_mode ? focus : 0;   /* the desktop is always at its own folder */
 }
 
 static int arch_locked(const uint32_t *ids, int n, const char *doing);
@@ -4507,6 +4543,11 @@ int main(int argc, char **argv)
         if (!g_file_test(is, G_FILE_TEST_EXISTS) && g_file_test(was, G_FILE_TEST_IS_DIR)) rename(was, is);
         g_free(was); g_free(is);
     }
+    log_init(argc > 1 && !strcmp(argv[1], "--desktop") ? "desktop" : argc > 1 && !strcmp(argv[1], "--save") ? "save"
+             : argc > 1 && !strncmp(argv[1], "--net-", 6) ? "network" : "window");
+    if (argc > 1 && !strcmp(argv[1], "--report")) return log_report(stdout, argc > 2 && !strcmp(argv[2], "all"));
+    for (int a = 1; a < argc; a++)              /* file:///a%20b as other programs pass them */
+        if (!strncmp(argv[a], "file://", 7)) { char *p = g_filename_from_uri(argv[a], NULL, NULL); if (p) argv[a] = p; }
     if (argc > 2 && !strncmp(argv[1], "--net-", 6)) return network_helper(argc, argv);   /* connecting, for the window */
     /* the desktop's icons open these: the Computer (the whole map), the Trash, the network,
      * connecting to a server, an archive opened in place */
@@ -4522,6 +4563,12 @@ int main(int argc, char **argv)
     else if (argc > 1 && !strcmp(argv[1], "--network")) { want_network = 1; argv[1] = ""; }
     else if (argc > 1 && !strcmp(argv[1], "--connect")) { want_connect = 1; argv[1] = ""; }
     else if (argc > 2 && !strcmp(argv[1], "--open")) { reveal_open = 1; argv++; argc--; }
+    else if (argc > 2 && !strcmp(argv[1], "--select")) { select_given = 1; argv++; argc--; }   /* folders too: picked out in their parent */
+    else if (argc > 1 && !strncmp(argv[1], "--", 2) && strcmp(argv[1], "--save")) {   /* asked for something it doesn't know */
+        log_gap("a command option", "atlas %s", argv[1]);
+        fprintf(stderr, "atlas: %s isn't something Atlas knows; opening as usual\n", argv[1]);
+        argv[1] = "";
+    }
     static char desk_dir[PATH_MAX];
     if (desk_mode) {
         if (desk_single()) { fprintf(stderr, "atlas: the desktop is already being drawn\n"); return 0; }
@@ -4564,10 +4611,11 @@ int main(int argc, char **argv)
     if (!strncmp(start, "file://", 7)) start += 7;
     if (!realpath(start, root)) {
         fprintf(stderr, "atlas: can't open %s, showing your home folder\n", start);
+        log_error("a folder to open", "%s: %s", start, g_strerror(errno));
         if (!realpath(home, root)) snprintf(root, sizeof root, "/");
     }
     struct stat st;
-    if (stat(root, &st) == 0 && !S_ISDIR(st.st_mode)) {
+    if (stat(root, &st) == 0 && (!S_ISDIR(st.st_mode) || (select_given && strcmp(root, "/")))) {
         char *slash = strrchr(root, '/');
         if (!save_mode) {                        /* given files: open their folder, on them */
             reveal = calloc((size_t)argc, sizeof *reveal);
@@ -4600,7 +4648,7 @@ int main(int argc, char **argv)
     if (desk_mode) {                            /* the whole screen, every monitor */
         ndmon = desk_mons(dmon, DESK_MONS, &dscreen_w, &dscreen_h);
         win_w = dscreen_w; win_h = dscreen_h; wx = 0; wy = 0;
-        wflags = SDL_WINDOW_OPENGL | SDL_WINDOW_BORDERLESS | SDL_WINDOW_ALLOW_HIGHDPI;
+        wflags = SDL_WINDOW_OPENGL | SDL_WINDOW_BORDERLESS | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_HIDDEN;   /* shown once it's marked */
     }
     SDL_Window *win = SDL_CreateWindow(title, wx, wy, win_w, win_h, (Uint32)wflags);
     if (!win) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
@@ -4618,8 +4666,13 @@ int main(int argc, char **argv)
         SDL_RaiseWindow(win);
     }
     the_win = win;
+    /* other programs' windows come and go while Atlas looks at them (drags, the desktop): an X error
+     * about one that just closed is no reason to end. One handler for good, so the threads that set
+     * their own for a moment can't leave Xlib's (which exits) behind. */
+    XSetErrorHandler(ignore_x_error);
     if (desk_mode) {
-        desk_window(win);
+        desk_window(win);                        /* every workspace, below everything: set before it shows, as window managers want */
+        SDL_ShowWindow(win);
         SDL_SysWMinfo wmi;
         SDL_VERSION(&wmi.version);
         if (SDL_GetWindowWMInfo(win, &wmi) && wmi.subsystem == SDL_SYSWM_X11) desk_xwin = (unsigned long)wmi.info.x11.window;
@@ -4677,6 +4730,13 @@ int main(int argc, char **argv)
 
     if (save_mode) start_edit(E_SAVE, NONE, save_name, 0);
     if (want_connect) start_edit(E_CONNECT, NONE, "", 0);
+    if (!save_mode) {                           /* something new in the record: say so, once */
+        int crashes = 0, fresh = log_unseen(&crashes);
+        if (crashes) sayf("Atlas stopped unexpectedly last time. What happened: atlas --report%s", desk_mode ? " (or right-click the desktop)" : "");
+        else if (fresh) sayf("Atlas noted %d new thing%s it couldn't do: atlas --report%s", fresh, fresh == 1 ? "" : "s",
+                             desk_mode ? " (or right-click the desktop)" : "");
+        if (fresh) log_mark_told();
+    }
     double started = now();
     double prev = now();
     double spots_saved = 0;
@@ -4866,7 +4926,10 @@ int main(int argc, char **argv)
                 drops[ndrops++] = strdup(ev.drop.file);
                 SDL_free(ev.drop.file);
                 break;
-            case SDL_DROPTEXT:
+            case SDL_DROPTEXT:                       /* not files: Nemo would make a file (or a web link) of it */
+                log_gap("a drop", "%s was dropped %s (Atlas takes only files)",
+                        ev.drop.file && (!strncmp(ev.drop.file, "http://", 7) || !strncmp(ev.drop.file, "https://", 8)) ? "a web link" : "some text",
+                        desk_mode ? "on the desktop" : "in a window");
                 SDL_free(ev.drop.file);
                 break;
             case SDL_DROPCOMPLETE: {                 /* dropped: into the folder under the pointer */
@@ -5006,7 +5069,7 @@ int main(int argc, char **argv)
                 }
                 if (k == SDLK_ESCAPE && carrying != NONE) { carrying = NONE; pressed_on = NONE; dragging = 0; break; }
                 if (k == SDLK_SLASH || (k == SDLK_f && ctrl)) { pick_scope(); start_edit(E_SEARCH, NONE, "", k == SDLK_SLASH); break; }
-                if (ctrl) break;
+                if (ctrl) { key_gap(&ev.key.keysym); break; }
                 float step = cam.dist * 0.08f;
                 float fx = -sinf(cam.yaw), fz = -cosf(cam.yaw), rx = cosf(cam.yaw), rz = -sinf(cam.yaw);
                 if (k == SDLK_q) running = 0;
@@ -5049,6 +5112,7 @@ int main(int argc, char **argv)
                 else if (k == SDLK_RIGHT || k == SDLK_d) { cam.tx += rx * step; cam.tz += rz * step; }
                 else if (k == SDLK_EQUALS || k == SDLK_PLUS || k == SDLK_KP_PLUS) cam.dist *= 0.8f;
                 else if (k == SDLK_MINUS || k == SDLK_KP_MINUS) cam.dist *= 1.25f;
+                else key_gap(&ev.key.keysym);
                 need_pick = 1;
                 break;
             }
@@ -5078,7 +5142,7 @@ int main(int argc, char **argv)
                 }
                 else if (ev.type == wake_watch) {
                     uint32_t got[256];
-                    int n = watch_take(got, 256);
+                    int n = watch_take(got, 256 - nchanged);   /* what doesn't fit waits in the watcher, not lost */
                     for (int g = 0; g < n; g++) {
                         int dup = 0;
                         for (int c = 0; c < nchanged; c++) if (changed_dirs[c] == got[g]) dup = 1;
@@ -5098,6 +5162,7 @@ int main(int argc, char **argv)
             int ch = 0;
             for (int c = 0; c < nchanged; c++) ch |= ops_resync(changed_dirs[c]);
             nchanged = 0;
+            if (watch_waiting()) { SDL_Event we = {.type = wake_watch}; SDL_PushEvent(&we); }   /* more were waiting */
             if (ch) { sel_prune(); prune_results(); relayout_soon(); }
         }
         /* new folders found: lay out again, at most a few times a second while scanning */

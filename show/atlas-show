@@ -8,6 +8,7 @@ and Nemo's desktop waits behind it (and answers again if this one stops).
 """
 import os
 import shutil
+import time
 from urllib.parse import urlparse, unquote
 import gi
 gi.require_version("Gio", "2.0")
@@ -16,6 +17,25 @@ from gi.repository import Gio, GLib
 NAME = "org.freedesktop.FileManager1"
 PATH = "/org/freedesktop/FileManager1"
 ATLAS = os.environ.get("ATLAS_BIN") or shutil.which("atlas") or os.path.expanduser("~/.local/bin/atlas")
+WHO = "show"
+
+_noted = set()
+
+
+def record(kind, what, detail):
+    """into Atlas's record (atlas --report): GAP = asked for something Atlas doesn't do, ERROR = it failed"""
+    line = "\t".join(s.replace("\t", " ").replace("\n", " ") for s in (WHO, kind, what, detail))
+    if line in _noted:
+        return
+    _noted.add(line)
+    d = os.path.join(GLib.get_user_state_dir(), "atlas")
+    try:
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "report"), "a") as f:
+            f.write(f"{time.time():.3f}\t{line}\n")
+    except OSError:
+        pass
+
 
 XML = """<node>
  <interface name="org.freedesktop.FileManager1">
@@ -30,7 +50,11 @@ def to_path(uri):
     if uri.startswith("/"):
         return uri
     u = urlparse(uri)
-    return unquote(u.path) if u.scheme == "file" else None
+    p = unquote(u.path) if u.scheme == "file" else ""
+    if not p.startswith("/"):                   # another kind of place (sftp://, smb://...), or not a path at all
+        record("GAP", "Show in folder", f"a place Atlas can't show: {uri}")
+        return None
+    return p
 
 
 def environment(bus):
@@ -60,12 +84,15 @@ def launch(bus, args, startup_id):
                          | GLib.SpawnFlags.STDOUT_TO_DEV_NULL | GLib.SpawnFlags.STDERR_TO_DEV_NULL)
     except GLib.Error as e:
         print("atlas-show: couldn't start Atlas:", e.message, flush=True)
+        record("ERROR", "Show in folder", f"couldn't start Atlas: {e.message}")
         return
 
 
 def on_call(bus, sender, path, iface, method, params, inv):
     uris, startup_id = params.unpack()
     paths = [p for p in map(to_path, uris) if p]
+    if method == "ShowItemProperties":
+        record("GAP", "Show in folder", "a program asked for a file's Properties: Atlas shows the file, with its details in the side panel")
     if method == "ShowFolders":
         for p in paths:
             launch(bus, [p], startup_id)
@@ -74,7 +101,7 @@ def on_call(bus, sender, path, iface, method, params, inv):
         for p in paths:
             groups.setdefault(os.path.dirname(p.rstrip("/")) or "/", []).append(p)
         for files in groups.values():
-            launch(bus, files, startup_id)
+            launch(bus, ["--select"] + files, startup_id)
     inv.return_value(None)
 
 

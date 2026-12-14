@@ -6,6 +6,7 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -17,7 +18,7 @@ typedef struct Result {
     struct Result *next;
     uint32_t dir;
     char *path;
-    uint8_t other_fs;
+    uint8_t other_fs, failed;  /* failed: it couldn't be opened (gone, or renamed meanwhile) */
     dev_t dev;
     size_t n;
     Entry *e;
@@ -62,7 +63,7 @@ static Result *read_folder(Scanner *s, Work *w)
     r->dev = w->dev;
     r->path = strdup(w->path);
     int fd = open(w->path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (fd < 0) return r;
+    if (fd < 0) { r->failed = errno == ENOENT || errno == ENOTDIR; return r; }
     struct stat st;
     if (fstat(fd, &st) == 0 && st.st_dev != w->dev) {   /* another drive or /proc: leave it */
         r->other_fs = 1;
@@ -185,6 +186,21 @@ uint32_t scan_merge(Scanner *s, Tree *t)
     while (list) {
         Result *r = list;
         list = r->next;
+        char now_at[4096];                       /* where it is now: renamed or moved since it was asked for? */
+        int moved = r->dir < t->count && tree_alive(t, r->dir) && !tree_path(t, r->dir, now_at, sizeof now_at) &&
+                    strcmp(now_at, r->path);
+        if (moved) {
+            free(r->path);
+            r->path = strdup(now_at);
+            if (r->failed) {                     /* read it again, there */
+                pthread_mutex_lock(&s->lock);
+                push_work(s, r->dir, r->dev, r->path);
+                pthread_cond_signal(&s->cond);
+                pthread_mutex_unlock(&s->lock);
+                free(r->e); free(r->pool); free(r->path); free(r);
+                continue;
+            }
+        }
         Node *dir = &t->n[r->dir];
         dir->scanned = 1;
         dir->other_fs = r->other_fs;

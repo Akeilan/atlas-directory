@@ -14,6 +14,9 @@
 #include <string.h>
 #include <strings.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <errno.h>
+#include <sys/stat.h>
 
 static unsigned wake_ev;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -157,14 +160,37 @@ void archive_unmount(const char *path)
 
 typedef struct { char **names; int n; char *dir, *out; int fmt; } MakeArg;
 
+/* the made file into place under its name, never over another one: "Name (2).zip" and so on if
+ * that's taken by now (two at once, or something new meanwhile). fin: the name it got. */
+static int put_new(const char *tmp, const char *dir, const char *out, char *fin, size_t len)
+{
+    const char *ext = strstr(out, ".tar.");
+    if (!ext) ext = strrchr(out, '.');
+    if (!ext || ext == out) ext = out + strlen(out);
+    for (int k = 1; k < 1000; k++) {
+        if (k == 1) snprintf(fin, len, "%s/%s", dir, out);
+        else snprintf(fin, len, "%s/%.*s (%d)%s", dir, (int)(ext - out), out, k, ext);
+        if (renameat2(AT_FDCWD, tmp, AT_FDCWD, fin, RENAME_NOREPLACE) == 0) return 0;
+        if (errno == EEXIST) continue;
+        if (errno != EINVAL && errno != ENOSYS) return -1;
+        if (link(tmp, fin) == 0) { unlink(tmp); return 0; }   /* drives without "no replace" */
+        if (errno == EEXIST) continue;
+        struct stat st;                                         /* no links either (FAT): look, then move */
+        if (lstat(fin, &st) == 0) continue;
+        return rename(tmp, fin);
+    }
+    errno = EEXIST;
+    return -1;
+}
+
 static void *make_job(void *arg)
 {
     MakeArg *a = arg;
     ArchiveJob j = {.kind = AJ_MADE};
     char tmp[4096], fin[4096];
-    snprintf(tmp, sizeof tmp, "%s/.%s.part", a->dir, a->out);   /* hidden till it's whole */
+    static int seq;                                  /* hidden till it's whole; each job its own */
+    snprintf(tmp, sizeof tmp, "%s/.%s.%d-%d.part", a->dir, a->out, (int)getpid(), __atomic_add_fetch(&seq, 1, __ATOMIC_RELAXED));
     snprintf(fin, sizeof fin, "%s/%s", a->dir, a->out);
-    snprintf(j.path, sizeof j.path, "%s", fin);
     char **argv = calloc((size_t)a->n + 10, sizeof *argv);
     int k = 0;
     if (a->fmt == AR_TXZ) { argv[k++] = "tar"; argv[k++] = "-cJf"; argv[k++] = tmp; argv[k++] = "--"; }
@@ -177,13 +203,14 @@ static void *make_job(void *arg)
     int st = 0;
     unlink(tmp);
     if (g_spawn_sync(a->dir, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, &out, &err, &st, NULL) &&
-        g_spawn_check_wait_status(st, NULL) && rename(tmp, fin) == 0) j.ok = 1;
+        g_spawn_check_wait_status(st, NULL) && put_new(tmp, a->dir, a->out, fin, sizeof fin) == 0) j.ok = 1;
     else {
         unlink(tmp);
         const char *why = err && *err ? err : out;   /* 7z says what's wrong on stdout */
         const char *e = why ? strstr(why, "ERROR") : NULL;
         first_line(e ? e : why, j.err, sizeof j.err);
     }
+    snprintf(j.path, sizeof j.path, "%s", fin);
     g_free(err); g_free(out); free(argv);
     for (int i = 0; i < a->n; i++) free(a->names[i]);
     free(a->names); free(a->dir); free(a->out); free(a);

@@ -6,6 +6,9 @@
  * check never holds up the menu. "desktop" ones show only on the desktop (atlas --desktop). */
 #define _GNU_SOURCE
 #include "actions.h"
+#include <signal.h>
+#include <sys/wait.h>
+#include "log.h"
 #include <gio/gio.h>
 #include <gio/gunixmounts.h>
 #include <pthread.h>
@@ -50,9 +53,21 @@ static int check_one(const char *cond, const char *dir)
     if (!strncmp(cond, "exec ", 5)) {
         char *prog = in_dir(dir, g_strstrip(g_strdup(cond + 5))), **argv = NULL;
         int st = -1;
-        if (g_shell_parse_argv(prog, NULL, &argv, NULL))
-            g_spawn_sync(dir, argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL,
-                         NULL, NULL, NULL, NULL, &st, NULL);
+        GPid pid = 0;
+        if (g_shell_parse_argv(prog, NULL, &argv, NULL) &&
+            g_spawn_async(dir, argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL |
+                          G_SPAWN_DO_NOT_REAP_CHILD, NULL, NULL, &pid, NULL)) {
+            int w = 0;                               /* 3 s at most: a check that hangs counts as "no" */
+            for (int t = 0; t < 300 && (w = waitpid(pid, &st, WNOHANG)) == 0; t++) g_usleep(10000);
+            if (w == 0) {
+                kill(pid, SIGKILL);
+                waitpid(pid, &st, 0);
+                st = -1;
+                log_error("a Nemo action", "its check \"%s\" took over 3 seconds; counted as not met", cond);
+            } else if (w < 0) st = -1;
+            else st = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+            g_spawn_close_pid(pid);
+        }
         g_strfreev(argv); g_free(prog);
         return st == 0;
     }
@@ -77,10 +92,15 @@ static void *checker(void *arg)
     int n = nchecks;
     pthread_mutex_unlock(&cmu);
     for (int k = 0; k < n; k++) {
-        int ok = check_one(checks[k].cond, checks[k].dir);   /* cond and dir never change once made */
-        pthread_mutex_lock(&cmu);
-        checks[k].ok = ok;
+        pthread_mutex_lock(&cmu);                  /* copies: the list may grow (and move) meanwhile */
+        char *cond = k < nchecks ? g_strdup(checks[k].cond) : NULL, *dir = k < nchecks ? g_strdup(checks[k].dir) : NULL;
         pthread_mutex_unlock(&cmu);
+        if (!cond) break;
+        int ok = check_one(cond, dir);
+        pthread_mutex_lock(&cmu);
+        if (k < nchecks && !strcmp(checks[k].cond, cond)) checks[k].ok = ok;
+        pthread_mutex_unlock(&cmu);
+        g_free(cond); g_free(dir);
     }
     pthread_mutex_lock(&cmu);
     checking = 0;
@@ -147,6 +167,29 @@ static void load_dir(const char *dir, char **off)
         GKeyFile *kf = g_key_file_new();
         const char *G = "Nemo Action";
         if (!g_key_file_load_from_file(kf, path, G_KEY_FILE_NONE, NULL) || !g_key_file_has_group(kf, G)) goto next;
+        {                                          /* parts Atlas doesn't follow: kept in the record */
+            static const char *known[] = {"Active", "Name", "Comment", "Exec", "Selection", "Dependencies", "Extensions",
+                "Mimetypes", "Conditions", "Quote", "Separator", "UriScheme", "Files", "Locations", "Terminal",
+                "Icon-Name", "Stock-Id", NULL};
+            char **keys = g_key_file_get_keys(kf, G, NULL, NULL);
+            for (int k = 0; keys && keys[k]; k++) {
+                char *base = g_strdup(keys[k]), *br = strchr(base, '[');
+                if (br) *br = 0;                   /* Name[fr] and the like */
+                int ok = 0;
+                for (int q = 0; known[q]; q++) if (!strcmp(base, known[q])) ok = 1;
+                if (!ok) log_gap("a Nemo action", "%s has %s=, which Atlas doesn't follow", f, base);
+                g_free(base);
+            }
+            g_strfreev(keys);
+            char **cs = g_key_file_get_string_list(kf, G, "Conditions", NULL, NULL);
+            for (int k = 0; cs && cs[k]; k++) {
+                const char *c = g_strstrip(cs[k]);
+                if (*c && strcmp(c, "desktop") && strcmp(c, "removable") && strncmp(c, "gsettings ", 10) &&
+                    strncmp(c, "exec ", 5) && strncmp(c, "dbus ", 5))
+                    log_gap("a Nemo action", "%s has the condition \"%s\", which Atlas doesn't know (the action never shows)", f, c);
+            }
+            g_strfreev(cs);
+        }
         GError *e = NULL;
         gboolean active = g_key_file_get_boolean(kf, G, "Active", &e);
         if (e) { active = TRUE; g_clear_error(&e); }
@@ -187,9 +230,11 @@ static void load_dir(const char *dir, char **off)
                 int have = 0;
                 for (int q = 0; q < nchecks; q++) if (!strcmp(checks[q].cond, cond[k]) && !strcmp(checks[q].dir, dir)) have = 1;
                 if (!have) {
+                    pthread_mutex_lock(&cmu);       /* the checker may be reading it */
                     checks = realloc(checks, (size_t)(nchecks + 1) * sizeof *checks);
                     checks[nchecks].cond = g_strdup(cond[k]); checks[nchecks].dir = g_strdup(dir); checks[nchecks].ok = 0;
                     nchecks++;
+                    pthread_mutex_unlock(&cmu);
                 }
             }
         acts = realloc(acts, (size_t)(nacts + 1) * sizeof *acts);
@@ -388,6 +433,34 @@ static char *device_of(const char *path)
     return d;
 }
 
+/* Exec="sh -c '... %F ...'": the shell reads what's in its quotes a second time, so a name there
+ * is quoted for it too. Otherwise a file called $(something) would run something. */
+static int inner_shell;
+
+static int runs_shell(const char *exec)
+{
+    char **v = NULL;
+    if (!g_shell_parse_argv(exec, NULL, &v, NULL)) return 1;   /* can't tell: the careful way */
+    const char *b = strrchr(v[0], '/');
+    b = b ? b + 1 : v[0];
+    int sh = 0, c = 0;
+    static const char *shells[] = {"sh", "bash", "dash", "zsh", "ksh", "mksh", "fish", "busybox", NULL};
+    for (int k = 0; shells[k]; k++) if (!strcmp(b, shells[k])) sh = 1;
+    if (!strcmp(b, "env") || !strcmp(b, "pkexec") || !strcmp(b, "sudo")) sh = 1;   /* "env bash -c ..." and the like */
+    for (int k = 1; v[k]; k++) if (v[k][0] == '-' && v[k][1] != '-' && strchr(v[k], 'c')) c = 1;
+    g_strfreev(v);
+    return sh && c;
+}
+
+static void put_value(GString *g, const char *s, int how, int quoted)
+{
+    if (quoted && inner_shell && how >= 0) {
+        char *x = g_shell_quote(s);
+        put(g, x, how);
+        g_free(x);
+    } else put(g, s, how);
+}
+
 static char *expand(const Action *a, const char *src, char *const *paths, int n, const char *parent, int label)
 {
     GString *g = g_string_new(NULL);
@@ -409,7 +482,7 @@ static char *expand(const Action *a, const char *src, char *const *paths, int n,
                 if (k) g_string_append(g, sep);
                 char *u = t == 'U' ? g_filename_to_uri(paths[k], NULL, NULL) : g_strdup(paths[k]);
                 if (wrap && !q) g_string_append_c(g, '"');
-                put(g, u ? u : paths[k], how);
+                put_value(g, u ? u : paths[k], how, q != 0);
                 if (wrap && !q) g_string_append_c(g, '"');
                 g_free(u);
             }
@@ -427,7 +500,7 @@ static char *expand(const Action *a, const char *src, char *const *paths, int n,
         default:  g_string_append_c(g, '%'); g_string_append_c(g, t); continue;
         }
         if (wrap && !q && t != 'X') g_string_append_c(g, '"');
-        put(g, v, t == 'X' ? -1 : how);
+        put_value(g, v, t == 'X' ? -1 : how, q != 0);
         if (wrap && !q && t != 'X') g_string_append_c(g, '"');
         g_free(v);
     }
@@ -481,7 +554,9 @@ int actions_run(int k, char *const *paths, int n, const char *parent, char *msg,
     size_t el = strlen(ex);
     int local = el >= 2 && ex[0] == '<' && ex[el - 1] == '>';   /* <prog args>: prog is in the action's folder */
     char *body = local ? g_strndup(ex + 1, el - 2) : g_strdup(ex);
+    inner_shell = runs_shell(body);
     char *cmd = expand(a, body, paths, n, parent, 0), **argv = NULL;
+    inner_shell = 0;
     GError *err = NULL;
     int r = -1;
     if (g_shell_parse_argv(cmd, NULL, &argv, &err)) {

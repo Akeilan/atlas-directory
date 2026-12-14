@@ -299,7 +299,32 @@ the grid, how many lines a name may take. Where you put each icon is kept
   F5, and Ctrl+wheel or Ctrl+= / Ctrl+- / Ctrl+0 for the icon size.
 - `atlas --computer`, `--trash`, `--network`, `--connect` and `--open FILE` are
   what the desktop's own icons open; they work from anywhere.
-  `atlas --desktop-quit` stops the desktop.
+  `atlas --select PATH…` shows things picked out in their folder (folders too):
+  what other programs' "Show in folder" asks for. `atlas --desktop-quit` stops
+  the desktop.
+
+## What went wrong, and what's missing
+
+Atlas keeps a record of what it couldn't do, in `~/.local/state/atlas/report`,
+so that whatever replacing Nemo missed shows up instead of going unnoticed:
+
+- **Atlas stopped unexpectedly**: a crash, with where in the program it happened
+  (a `crash-….txt` beside the record holds the full list).
+- **Things that went wrong**: a copy, a launch, a mount that failed; a paste the
+  other program never answered; a Nemo action whose check hung.
+- **Things asked for that Atlas doesn't do (yet)**: keys that do nothing, command
+  options it doesn't know, text or web links dropped on it, a Nemo started
+  anyway (and by what), Nemo actions or desktop settings it doesn't follow,
+  Open dialogs that other programs asked for (the usual GTK one does those).
+
+Each thing is written once per run. When something new is in it, Atlas says so
+once when it starts. To read it:
+
+    atlas --report        # what's new since you last looked
+    atlas --report all    # everything
+
+or right-click the desktop: "What Atlas couldn't do…". The record keeps to about
+half a megabyte by dropping the oldest half.
 
 Colours: pink pictures, amber video, green audio, cyan documents, mint code,
 lilac archives, orange programs, white everything else.
