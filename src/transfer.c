@@ -83,25 +83,25 @@ static int road_to_hub(uint32_t r, float *P, int max)
                 float Q[6][3];
                 int m = bury_path(k, Q);
                 if (max < 2 + m) return 0;
-                P[n * 3] = is->base_x[p]; P[n * 3 + 1] = net_y() + PLATFORM_H; P[n * 3 + 2] = is->road_z; n++;
+                P[n * 3] = is->base_x[p]; P[n * 3 + 1] = net_y() + deck_base(); P[n * 3 + 2] = is->road_z; n++;
                 for (int j = 0; j < m; j++, n++) memcpy(P + n * 3, Q[j], sizeof Q[j]);
                 return n;
             }
             if (is->sky) {                          /* along its road to the beam, and down it to the computer */
                 if (max < 6) return 0;
-                float pts[4][3] = {{is->base_x[p], SKY_Y + PLATFORM_H, is->road_z}, {is->sky_bx, SKY_Y + PLATFORM_H, is->road_z},
-                                   {scene.hubx + 3.0f, 4.0f, scene.hubz - 0.6f}, {scene.hubx, PLATFORM_H, scene.hubz}};
+                float pts[4][3] = {{is->base_x[p], SKY_Y + deck_base(), is->road_z}, {is->sky_bx, SKY_Y + deck_base(), is->road_z},
+                                   {scene.hubx + 3.0f, 4.0f, scene.hubz - 0.6f}, {scene.hubx, deck_base(), scene.hubz}};
                 for (int j = 0; j < 4; j++, n++) memcpy(P + n * 3, pts[j], sizeof pts[j]);
                 return n;
             }
             float pts[2][2] = {{is->base_x[p], is->road_z}, {0, is->road_z}};
             for (int j = 0; j < 2; j++) {
                 arm_world(&scene, is->arm, pts[j][0], pts[j][1], &P[n * 3], &P[n * 3 + 2]);
-                P[n * 3 + 1] = PLATFORM_H; n++;
+                P[n * 3 + 1] = deck_base(); n++;
             }
             k = nisl; break;
         }
-    P[n * 3] = scene.hubx; P[n * 3 + 1] = PLATFORM_H; P[n * 3 + 2] = scene.hubz; n++;
+    P[n * 3] = scene.hubx; P[n * 3 + 1] = deck_base(); P[n * 3 + 2] = scene.hubz; n++;
     return n;
 }
 
@@ -204,6 +204,21 @@ static void wire_cube(const float P[3], float half, float ang, float tilt, float
 
 /* a copy or move under way: the first block draws an arc from where it comes from
  * to where it goes, more follow it, and the last one wipes the arc away behind it */
+/* a carrier at s along P (n points), facing the way it goes: feet on the ground */
+static int carrier_at(const float *P, int n, float s, float size, Box *out)
+{
+    float a[3], b[3];
+    poly_at(P, n, s, a);
+    poly_at(P, n, s + 0.05f, b);
+    float dx = b[0] - a[0], dz = b[2] - a[2];
+    if (dx * dx + dz * dz < 1e-8f) { poly_at(P, n, s - 0.05f, b); dx = a[0] - b[0]; dz = a[2] - b[2]; }
+    float yaw = dx * dx + dz * dz > 1e-8f ? atan2f(dx, dz) : 0;
+    float stride = size * 0.7f, step = s / stride;
+    *out = (Box){a[0], a[1] - deck_base(), a[2], size, size, size,   /* routes keep a folder's top over the ground */
+                 (uint8_t)((int)lroundf(yaw / 6.2831853f * 256) & 255), (uint8_t)((int)(step * 256) & 255), 0, 247, NONE};
+    return 1;
+}
+
 void draw_transfer(Mat4 vp, int w, int h)
 {
     static uint32_t since, last_tick;
@@ -213,6 +228,7 @@ void draw_transfer(Mat4 vp, int w, int h)
     static uint32_t bnode = NONE, rk[32], rg[32], lit_g = NONE;   /* rk/rg: where each block heads on to */
     static char at_path[PATH_MAX];             /* the folder being filled, however deep */
     static float lit;                          /* how far along its street is lit */
+    static int moving;                         /* a move (not a copy): kept for the last of it */
     uint32_t t = SDL_GetTicks();
     double dt = last_tick ? (t - last_tick) / 1000.0 : 0;
     if (dt > 0.25) dt = 0.25;                 /* a stall: don't jump */
@@ -258,7 +274,9 @@ void draw_transfer(Mat4 vp, int w, int h)
             bnode = b;
         }
         if (xs.at[0]) snprintf(at_path, sizeof at_path, "%s", xs.at);
+        moving = xs.kind == X_MOVE;
     }
+    int walker = render_carrier(moving);       /* the look's: porters, say, for the blocks */
     if (nm < 2 || LM <= 0) return;
     if (!arc_paused) clock += dt;
     arc_live = 1;
@@ -292,18 +310,25 @@ void draw_transfer(Mat4 vp, int w, int h)
     /* the road lit as far as the first block has got; pink as far as the copy has */
     static float seg[512 * 6];
     const float *CYAN = LF(LK_ARC), *PINKF = LF(LK_ARC_TARGET);
-    int n = poly_piece(M, nm, tail * LM, head * LM, seg);
-    render_glow(vp, w, h, seg, n, CYAN, 0.35f, 6);
-    render_glow(vp, w, h, seg, n, CYAN, 0.8f, 1.5f);
-    n = poly_piece(M, nm, tail * LM, (frac < head ? frac : head) * LM, seg);
-    render_glow(vp, w, h, seg, n, PINKF, 0.35f, 10);
-    render_glow(vp, w, h, seg, n, PINKF, 1.0f, 2.5f);
+    int n;
+    if (!walker || !render_trail(vp, M, nm, deck_base(), tail * LM, head * LM, (frac < head ? frac : head) * LM)) {
+        n = poly_piece(M, nm, tail * LM, head * LM, seg);
+        render_glow(vp, w, h, seg, n, CYAN, 0.35f, 6);
+        render_glow(vp, w, h, seg, n, CYAN, 0.8f, 1.5f);
+        n = poly_piece(M, nm, tail * LM, (frac < head ? frac : head) * LM, seg);
+        render_glow(vp, w, h, seg, n, PINKF, 0.35f, 10);
+        render_glow(vp, w, h, seg, n, PINKF, 1.0f, 2.5f);
+    }
 
     /* the blocks: one sets off every ARC_GAP while it's under way, and one more at the end */
     float sz = (D * 0.03f + 0.7f) / 2;      /* half what it was: the user's choice */
     if (sz > 2) sz = 2;                     /* on the roads, not up in the sky */
     static float edges[16 * 12 * 6];
     int ne = 0;
+    static Box walkers[64];
+    int nw = 0;
+    float wsize = 1.5f + sz * 0.8f;           /* a carrier: a figure, so taller than the blocks were */
+    if (wsize > 2.6f) wsize = 2.6f;
     double stop_at = arc_phase == 2 ? t_end : clock;
     int k0 = (int)((clock - ARC_TRAVEL - STREET_MAX - 0.5) / ARC_GAP);   /* those long since in: skipped */
     for (int k = k0 > 0 ? k0 : 0; ; k++) {
@@ -326,25 +351,33 @@ void draw_transfer(Mat4 vp, int w, int h)
         float P[3];
         if (u < 1) {
             float life = np < 2 && u > 0.92f ? (1 - u) / 0.08f : 1;   /* landing: shrinks into the folder */
-            poly_at(M, nm, u * LM, P);
-            wire_cube(P, sz / 2 * life, u * 3.3f + k * 1.1f, -0.6f, edges, &ne);
+            if (walker) { if (nw < 64) carrier_at(M, nm, u * LM, wsize * life, &walkers[nw++]); }
+            else {
+                poly_at(M, nm, u * LM, P);
+                wire_cube(P, sz / 2 * life, u * 3.3f + k * 1.1f, -0.6f, edges, &ne);
+            }
         } else if (np > 1) {                   /* on along the streets */
             float L = poly_len(R, np), v = L / vs > STREET_MAX ? L / STREET_MAX : vs;
             float s = (float)(age - ARC_TRAVEL) * v;
             if (g == gnow && (s < L ? s : L) > lit) lit = s < L ? s : L;
             if (s < L) {
                 float fin = sz * 1.5f, life = L - s < fin ? (L - s) / fin : 1;
-                poly_at(R, np, s, P);
-                wire_cube(P, sz / 2 * life, 3.3f + k * 1.1f + s * 0.3f, -0.6f, edges, &ne);
+                if (walker) { if (nw < 64) carrier_at(R, np, s, wsize * life, &walkers[nw++]); }
+                else {
+                    poly_at(R, np, s, P);
+                    wire_cube(P, sz / 2 * life, 3.3f + k * 1.1f + s * 0.3f, -0.6f, edges, &ne);
+                }
             }
         }
         if (last) break;
     }
+    if (walker) render_carriers(vp, walkers, nw, walker);
     render_glow(vp, w, h, edges, ne, CYAN, 0.3f, 7);
     render_glow(vp, w, h, edges, ne, CYAN, 1.0f, 1.6f);
 
     /* the street lit as far as the blocks have got; the last one wipes it */
-    if (nnow > 1) {
+    if (nnow > 1 && walker && render_trail(vp, route, nnow, deck_base(), last_s, lit, lit)) {}
+    else if (nnow > 1) {
         n = poly_piece(route, nnow, last_s, lit, seg);
         render_glow(vp, w, h, seg, n, CYAN, 0.35f, 6);
         render_glow(vp, w, h, seg, n, CYAN, 0.8f, 1.5f);

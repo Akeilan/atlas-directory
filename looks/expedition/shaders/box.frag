@@ -19,23 +19,25 @@ vec3 building(){
   float wob = (noise(dot(wpos, vec3(9.1, 7.3, 8.7)) + seed) - 0.5)*0.9;
   float a255 = col.a*255.0;
   bool chosen = abs(a255-254.0) < 0.5;
+  bool porter = abs(a255-247.0) < 0.5;                        // carrying a copy or a move: col is its pose, not a colour
+  vec3 tint = porter ? L_ARC_TARGET : col.rgb;
   float w = (chosen ? 2.6 : 1.3) + wob;
   float line = 1.0 - smoothstep(w*px, (w + 1.0)*px, edge);
-  vec3 ink = chosen ? L_CHOSEN : col.rgb*0.75;
+  vec3 ink = chosen ? L_CHOSEN : tint*0.75;
   float light = max(dot(vn, normalize(vec3(0.4,1.0,0.6))), 0.0);
-  vec3 c = mix(L_BACKGROUND, col.rgb, chosen ? 0.24 : 0.15);
+  vec3 c = mix(L_BACKGROUND, tint, chosen ? 0.24 : porter ? 0.35 : 0.15);
   float g = dot(wpos, vec3(6.0, 6.0, 4.2));                   // pencil strokes, the same slant everywhere
   float hp = fwidth(g);
   float hatch = (1.0 - smoothstep(0.10, 0.10 + 1.5*hp, abs(fract(g) - 0.5))) * smoothstep(0.9, 0.3, light);
-  c = mix(c, col.rgb*0.75, hatch*0.5);
+  c = mix(c, tint*0.75, hatch*0.5);
   c *= 0.74 + 0.26*light;                                     // sunlit faces paper-bright, the rest in shade
   if (layer >= 0 && all(greaterThanEqual(suv, vec2(0.0))) && all(lessThanEqual(suv, vec2(1.0)))) {
     vec3 pic = texture(tiles, vec3(suv, float(layer))).rgb;
-    if (layer >= L_PREVIEWS) c = mix(c, col.rgb*0.68, pic.g);   // the symbol, inked
+    if (layer >= L_PREVIEWS) c = mix(c, tint*0.68, pic.g);   // the symbol, inked
     else c = mix(vec3(0.20,0.14,0.08), vec3(0.95,0.88,0.72), dot(pic, vec3(0.3, 0.59, 0.11)));   // a sepia print
   }
   c = mix(c, ink, line);
-  if (id == hover) c = mix(c, col.rgb*0.45, 0.18 + 0.3*line);
+  if (id == hover) c = mix(c, tint*0.45, 0.18 + 0.3*line);
   return c;
 }
 

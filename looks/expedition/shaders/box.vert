@@ -9,7 +9,23 @@ layout(location=5) in uint iid; layout(location=6) in int ilayer;
 layout(location=7) in vec2 iuv; layout(location=8) in float iedge;
 uniform mat4 vp; flat out int layer; out vec3 wpos; out vec3 lpos; out vec3 vn; out vec4 col; flat out uint id; out vec3 sz;
 out vec2 suv; out float edge;
-void main(){ vec3 w = ipos + p*isize;
-  wpos=w; lpos=p+vec3(0.5,0.0,0.5); col=icol; id=iid; layer=ilayer; sz=isize; suv=iuv; edge=iedge;
-  vn = normalize(nrm/max(isize, vec3(1e-4)));          // a sloping face stays right when stretched
+// A carrier walking a copy along (col.a 247): icol.r is the way it faces
+// (a turn from +z towards +x), icol.g where it is in its stride. Its legs
+// (below the hips) swing from the hip, a figure's two legs opposite, the front
+// and back bearers of a stretcher out of step; it bobs a little.
+const float HIP = 0.35;
+void main(){ vec3 q = p, n = nrm;
+  if (abs(icol.a*255.0 - 247.0) < 0.5) {
+    float ph = icol.g*6.2831853;
+    if (q.y < HIP) {
+      float side = q.x < 0.0 ? 1.0 : -1.0, back = q.z < -0.15 ? 3.1415927 : 0.0;
+      q.z += sin(ph + back)*side*0.16*(HIP - q.y)/HIP;
+    } else q.y += 0.02*abs(cos(ph));
+    float a = icol.r*6.2831853, c = cos(a), s = sin(a);
+    q.xz = vec2(q.x*c + q.z*s, -q.x*s + q.z*c);
+    n.xz = vec2(n.x*c + n.z*s, -n.x*s + n.z*c);
+  }
+  vec3 w = ipos + q*isize;
+  wpos=w; lpos=q+vec3(0.5,0.0,0.5); col=icol; id=iid; layer=ilayer; sz=isize; suv=iuv; edge=iedge;
+  vn = normalize(n/max(isize, vec3(1e-4)));          // a sloping face stays right when stretched
   gl_Position = vp*vec4(w,1); }

@@ -48,7 +48,8 @@ int         look_ink_lines(void);
 char       *look_mesh(int kind);
 float       look_road_width(void);
 float       look_sink(void);
-int         look_network_underground(void);   /* [look] network = underground (else: sky) */                      /* [look] sink: folders sunk this far into the ground, in pits; 0: not */                /* [look] road_width: roads as ground strips this wide (road.frag) */              /* [look] lines = ink: glows and rays darken, as ink on paper */
+int         look_network_underground(void);
+char       *look_carrier(int move);               /* [carriers] copy/move: meshes/carriers/<name>.obj, or NULL */   /* [look] network = underground (else: sky) */                      /* [look] sink: folders sunk this far into the ground, in pits; 0: not */                /* [look] road_width: roads as ground strips this wide (road.frag) */              /* [look] lines = ink: glows and rays darken, as ink on paper */
 const char *look_font(void);                   /* a font file, or a fontconfig name */
 const char *look_symbol_font(int *bold);       /* a font family, for cairo */
 char       *look_symbol(const char *shape);    /* the look's own svg for a shape, or NULL; free it */

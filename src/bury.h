@@ -22,8 +22,9 @@ void  bury(Scene *s, Island *isl, int nisl);
  * its wall (-x, +x, -z, +z), g where along that wall (0..255) */
 const Box *bury_digs(uint32_t *n);
 
-/* a network island's way to the computer, from where its road meets its rope:
- * up to 6 points, the last on the computer's tower. 0: not buried */
+/* a network island's way to the computer, from where its road meets its rope,
+ * out through the tunnel and up the shaft: up to 6 points, the last at the
+ * computer, each a folder's top over the ground (as routes go). 0: not buried */
 int   bury_path(int k, float P[][3]);
 
 #endif

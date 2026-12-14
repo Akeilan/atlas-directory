@@ -6,6 +6,8 @@
 in vec3 wpos; in float along; in float across; out vec4 o;
 uniform vec3 eye; uniform vec2 fogd; float fog(vec3 w){ return clamp((length(w-eye)-fogd.x)/fogd.y, 0.0, 1.0); }
 uniform vec3 col;
+uniform vec3 span;                // a copy's trail: walked from span.x to span.y, done up to span.z; roads: all of it
+uniform vec3 col2;                // (the look's arc_target: Expedition keeps to col, the arc's red ink)
 const float STEP = 0.42;          // from one foot to the other
 const float GAIT = 0.085;         // each foot's distance from the walker's line
 float wander(float s){ return 0.13*sin(s*0.55) + 0.06*sin(s*1.37 + 1.7); }   // the walker's line, from the road's middle
@@ -31,5 +33,6 @@ void main(){
   }
   float px = fwidth(d);
   float ink = 1.0 - smoothstep(1.0 - px, 1.0 + px, d);
-  if (ink < 0.05) discard;
-  o = vec4(mix(mix(L_BACKGROUND, col, 0.85*ink), L_BACKGROUND, fog(wpos)), 1.0); }
+  if (ink < 0.05 || along < span.x || along > span.y) discard;
+  vec3 c = along < span.z ? col : mix(col, L_BACKGROUND, 0.55);   // a trail: fresh red prints as far as it's got, faint ahead
+  o = vec4(mix(mix(L_BACKGROUND, c, 0.85*ink), L_BACKGROUND, fog(wpos)), 1.0); }

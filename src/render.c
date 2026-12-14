@@ -72,6 +72,10 @@ int (*render_kind_of)(const Box *b);
 
 /* roads as strips on the ground, in a look with road.frag */
 static GLuint road_prog, road_vao, road_vbo;
+static GLuint trail_vao, trail_vbo, carrier_vbo;
+static GLint ru2_span, ru2_col2;
+static int carrier_mesh[2];                    /* [carriers]: the models walking a copy, a move; 0: none */
+static float last_eye[3], last_fs = 1e9f, last_fr = 1;   /* as the scene was last drawn: for what's drawn over it */
 static GLint ru2_vp, ru2_eye, ru2_fog, ru2_col, ru2_t, ru2_clip, lu_clip;
 static GLsizei nroadv;
 static float road_w = 1.0f;
@@ -260,7 +264,99 @@ static void load_meshes(void)
         paths[nmeshes] = p;
         kind_mesh[c] = nmeshes++;
     }
+    for (int mv = 0; mv < 2; mv++) {            /* what walks a copy, a move */
+        carrier_mesh[mv] = 0;
+        char *p = look_carrier(mv);
+        if (!p) continue;
+        int j = 1;
+        while (j < nmeshes && strcmp(paths[j], p)) j++;
+        if (j < nmeshes) { carrier_mesh[mv] = j; g_free(p); continue; }
+        char err[200];
+        int n = 0;
+        float *v = nmeshes < MESHES ? mesh_load_obj(p, &n, err, sizeof err) : NULL;
+        if (!v) {
+            fprintf(stderr, "atlas: look %s: %s: %s; blocks carry it\n", look_id(), p, nmeshes < MESHES ? err : "too many models");
+            g_free(p);
+            continue;
+        }
+        Mesh *m = &meshes[nmeshes];
+        glGenBuffers(1, &m->vbo);
+        glBindBuffer(GL_ARRAY_BUFFER, m->vbo);
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)n * MESH_FLOATS * (GLsizeiptr)sizeof(float), v, GL_STATIC_DRAW);
+        free(v);
+        m->n = n;
+        mesh_arrays(m);
+        paths[nmeshes] = p;
+        carrier_mesh[mv] = nmeshes++;
+    }
     for (int j = 0; j < MESHES; j++) g_free(paths[j]);
+}
+
+int render_carrier(int move) { return desktop ? 0 : carrier_mesh[move ? 1 : 0]; }
+
+/* the carriers (Box: feet x, y, z; size w = h = d; r the way it faces, 0..255 a
+ * turn from +z towards +x; g its step, 0..255 a stride; a 247), model m */
+void render_carriers(Mat4 vp, const Box *b, int n, int m)
+{
+    if (n <= 0 || m <= 0 || m >= nmeshes) return;
+    glBindBuffer(GL_ARRAY_BUFFER, carrier_vbo);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)n * (GLsizeiptr)sizeof(Box), b, GL_STREAM_DRAW);
+    glEnable(GL_DEPTH_TEST);
+    glUseProgram(box_prog);
+    glUniformMatrix4fv(bu_vp, 1, GL_FALSE, vp.m);
+    glUniform3fv(bu_eye, 1, last_eye);
+    glUniform2f(bu_fog, last_fs, last_fr);
+    glUniform1ui(bu_hover, 0);                 /* the carriers are NONE: never under the pointer */
+    glUniform1ui(bu_focus, 0);
+    glUniform1f(bu_time, (float)(SDL_GetTicks() % 1000000) / 1000.0f);
+    glUniform1i(bu_mesh, m);
+    glBindVertexArray(meshes[m].vao);
+    instance_attribs_from(carrier_vbo, 0);
+    glDisableVertexAttribArray(6);
+    glVertexAttribI1i(6, -1);
+    glDrawArraysInstanced(GL_TRIANGLES, 0, meshes[m].n, (GLsizei)n);
+}
+
+/* a copy's trail along P (n points, base over the ground), drawn by the look's
+ * road.frag: from..to along it walked (the arc colour), up to inked done (the
+ * target colour). 0: the look has no road.frag */
+int render_trail(Mat4 vp, const float *P, int n, float base, float from, float to, float inked)
+{
+    if (!road_prog || n < 2 || desktop) return 0;
+    static float *v;
+    static int cap;
+    if ((n - 1) * 6 * 5 > cap) { cap = (n - 1) * 6 * 5 + 300; v = realloc(v, (size_t)cap * sizeof *v); if (!v) { cap = 0; return 0; } }
+    float lift = (sink > 0 ? RIM - 0.005f : 0.12f) + 0.006f - base, h = road_w / 2, run = 0;   /* just over the roads */
+    int nv = 0;
+    for (int k = 0; k + 1 < n; k++) {
+        const float *a = P + k * 3, *b = a + 3;
+        float dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], L = sqrtf(dx * dx + dz * dz), L3 = sqrtf(dx * dx + dy * dy + dz * dz);
+        if (L < 1e-3f) { run += L3; continue; }  /* up or down a shaft: no prints */
+        dx /= L; dz /= L;
+        float nx = -dz, nz = dx, s0 = run, s1 = run + L3;
+        float q[4][5] = {{a[0] - nx * h, a[1] + lift, a[2] - nz * h, s0, -h}, {a[0] + nx * h, a[1] + lift, a[2] + nz * h, s0, h},
+                         {b[0] + nx * h, b[1] + lift, b[2] + nz * h, s1, h}, {b[0] - nx * h, b[1] + lift, b[2] - nz * h, s1, -h}};
+        static const int idx[6] = {0, 1, 2, 0, 2, 3};
+        for (int i = 0; i < 6; i++) memcpy(v + (size_t)(nv++) * 5, q[idx[i]], sizeof q[0]);
+        run += L3;
+    }
+    glBindBuffer(GL_ARRAY_BUFFER, trail_vbo);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)nv * 5 * (GLsizeiptr)sizeof(float), v, GL_STREAM_DRAW);
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+    glUseProgram(road_prog);
+    glUniformMatrix4fv(ru2_vp, 1, GL_FALSE, vp.m);
+    glUniform3fv(ru2_eye, 1, last_eye);
+    glUniform2f(ru2_fog, last_fs, last_fr);
+    glUniform2f(ru2_clip, 0, 0);
+    glUniform3fv(ru2_col, 1, LF(LK_ARC));
+    glUniform3fv(ru2_col2, 1, LF(LK_ARC_TARGET));
+    glUniform3f(ru2_span, from, to, inked);
+    glUniform1f(ru2_t, (float)(SDL_GetTicks() % 1000000) / 1000.0f);
+    glBindVertexArray(trail_vao);
+    glDrawArrays(GL_TRIANGLES, 0, nv);
+    glDepthMask(GL_TRUE);
+    return 1;
 }
 
 /* glowing lines: each segment a strip facing the screen, bright in the middle */
@@ -399,6 +495,8 @@ void render_look(void)
     ru2_clip = glGetUniformLocation(road_prog, "clip");
     ru2_col = glGetUniformLocation(road_prog, "col");
     ru2_t = glGetUniformLocation(road_prog, "t");
+    ru2_span = glGetUniformLocation(road_prog, "span");
+    ru2_col2 = glGetUniformLocation(road_prog, "col2");
     if (meshes[0].vbo) load_meshes();          /* (at start: once the block is there) */
 }
 
@@ -432,6 +530,15 @@ void render_init(void)
     glVertexAttribPointer(1, 1, GL_FLOAT, GL_FALSE, 5 * sizeof(float), (void *)12);
     glVertexAttribPointer(2, 1, GL_FLOAT, GL_FALSE, 5 * sizeof(float), (void *)16);
     for (int i = 0; i < 3; i++) glEnableVertexAttribArray(i);
+    glGenVertexArrays(1, &trail_vao);           /* a copy's trail: a strip like a road's, made each frame */
+    glGenBuffers(1, &trail_vbo);
+    glBindVertexArray(trail_vao);
+    glBindBuffer(GL_ARRAY_BUFFER, trail_vbo);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 5 * sizeof(float), (void *)0);
+    glVertexAttribPointer(1, 1, GL_FLOAT, GL_FALSE, 5 * sizeof(float), (void *)12);
+    glVertexAttribPointer(2, 1, GL_FLOAT, GL_FALSE, 5 * sizeof(float), (void *)16);
+    for (int i = 0; i < 3; i++) glEnableVertexAttribArray(i);
+    glGenBuffers(1, &carrier_vbo);
 
     hole_prog = gl_program(HOLE_VS, HOLE_FS);
     floor_prog = gl_program(FLOOR_VS, FLOOR_FS);
@@ -750,6 +857,8 @@ static void draw_lines(Mat4 vp, const float eye[3], float fs, float fr, int part
         glUniform2f(ru2_fog, fs, fr);
         glUniform2fv(ru2_clip, 1, clip);
         glUniform3fv(ru2_col, 1, LF(LK_ROAD));
+        glUniform3fv(ru2_col2, 1, LF(LK_ROAD));
+        glUniform3f(ru2_span, -1e30f, 1e30f, -1e30f);
         glUniform1f(ru2_t, (float)(SDL_GetTicks() % 1000000) / 1000.0f);
         glBindVertexArray(road_vao);
         glDrawArrays(GL_TRIANGLES, 0, nroadv);
@@ -761,6 +870,7 @@ void render_scene(Mat4 vp, const float eye[3], float dist, uint32_t hover, uint3
 {
     float fs = dist * 1.6f + 30, fr = dist * 5.0f + 150;
     if (desktop) { fs = 1e9f; fr = 1; }
+    memcpy(last_eye, eye, sizeof last_eye); last_fs = fs; last_fr = fr;
     glViewport(0, 0, w, h);
     if (desktop) glClearColor(0, 0, 0, 0);          /* see-through: the wallpaper shows */
     else glClearColor(LF(LK_BACKGROUND)[0], LF(LK_BACKGROUND)[1], LF(LK_BACKGROUND)[2], 1);

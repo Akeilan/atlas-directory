@@ -281,6 +281,44 @@ to side (two sine waves), and each step is placed off that line to the left
 or right, turned the way the walker is going. Each print is two ellipses, a
 sole and a heel.
 
+### Copies and moves on foot
+
+While a copy or a move is under way, Solar sends glowing blocks along the
+roads from one folder to the other. A look can have them carried instead,
+by models that walk:
+
+```ini
+[carriers]
+copy = porter
+move = bearers
+```
+
+Each name is a model in `meshes/carriers/<name>.obj`, made like the
+buildings (see "Buildings"), but with no symbol. It faces +z, the way it
+walks, and stands from y = 0 up to 1. Atlas sizes it a little bigger than the
+blocks were.
+
+It comes to `box.frag` (and `box.vert`) as a block with `col.a` at 247 (out
+of 255), so `col` isn't a colour:
+- `col.r` is the way it faces: a turn from +z towards +x, 0 to 1 for a whole turn.
+- `col.g` is where it is in its stride, 0 to 1.
+
+Turn it in `box.vert`, and swing what's below its hips there.
+
+With carriers, the route is drawn by `road.frag` too, as a strip like a
+road's. Two more uniforms say how much of it to draw:
+- `span.x` to `span.y`: the walked part. Discard the rest.
+- `span.z`: how far the copy has actually got.
+- `col2`: the look's `arc_target` colour, if you want it. `col` is its `arc`.
+
+For ordinary roads, the span covers everything. A look with no carriers
+keeps the glowing route.
+
+Expedition's porters carry copies, a crate on the head. Moves go two bearers
+to a crate, slung from a pole on their shoulders. Their legs swing from the
+hip, the bearers out of step, and they leave fresh red prints. The prints
+are solid as far as the copy has got and faint beyond.
+
 ## 8. Folders in the ground
 
 A look can sink every folder into the ground, in a pit of its own:

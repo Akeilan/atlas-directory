@@ -153,9 +153,11 @@ void bury(Scene *s, Island *isl, int nisl)
             rope(s, top, bottom, is->offline);
             rope(s, mouth, road, is->offline);
         }
-        float P[6][3] = {{bx, DIG_NET + PLATFORM_H, bz}, {mx, y0, mz}, {sx, y0, sz}, {sx, DIG_RIM, sz},
-                         {s->hubx + 3.0f, 4.0f, s->hubz - 0.6f}, {s->hubx, PLATFORM_H, s->hubz}};
+        /* the way, at the height routes keep over the ground (a folder's top) */
+        float deck = PLATFORM_H - look_sink();
+        float P[5][3] = {{bx, DIG_NET + deck, bz}, {mx, DIG_FLOOR + deck, mz}, {sx, DIG_FLOOR + deck, sz}, {sx, deck, sz},
+                         {s->hubx, deck, s->hubz}};
         memcpy(path[k], P, sizeof P);
-        npath[k] = 6;
+        npath[k] = 5;
     }
 }
