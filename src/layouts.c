@@ -179,6 +179,10 @@ int layout_list(char ***idsp, char ***namesp)
 
 /* ---- the calls, passed on ---- */
 
-void layout_build(Tree *t, Scene *s, int show_hidden, Island *isl, int nisl) { L()->build(t, s, show_hidden, isl, nisl); }
+void layout_build(Tree *t, Scene *s, int show_hidden, Island *isl, int nisl)
+{
+    for (int k = 0; k < nisl; k++) memset(isl[k].base_z, 0, sizeof isl[k].base_z);   /* a layout that doesn't say: on z = 0 */
+    L()->build(t, s, show_hidden, isl, nisl);
+}
 void layout_search(Tree *t, Scene *s, const uint32_t *ids, uint32_t n, Spot *spots, Spot *base) { L()->search(t, s, ids, n, spots, base); }
 uint32_t *layout_files(const Tree *t, uint32_t dir, int show_hidden, uint32_t *n) { return L()->files(t, dir, show_hidden, n); }

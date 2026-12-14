@@ -12,10 +12,11 @@ Atlas comes with:
 - **Terraces** (`examples/layouts/terraces.c`, about 300 lines): each folder's
   subfolders in a terrace behind it. It's the worked example in this guide,
   small on purpose: everything a layout must do, nothing more.
-- **Radial** (`examples/layouts/radial.c`, about 400 lines): a test layout.
-  Each folder's subfolders stand on a ring round it, each in a wedge of the
-  circle as wide as what's open under it needs, so roads never cross. It's
-  built the way Terraces is: `make layouts/radial.so`.
+- **Radial** (`examples/layouts/radial.c`, about 450 lines): a test layout.
+  The computer stands in the middle, the drives and network places on a ring
+  round it. Each one's folders stand on the rings beyond, each folder in a
+  wedge of the circle as wide as what's open under it needs, so roads never
+  cross. It's built the way Terraces is: `make layouts/radial.so`.
 
 A layout is a program. It runs inside Atlas, with Atlas's access to your files,
 so install only layouts you trust: your own, or ones whose source you've read.
@@ -198,6 +199,9 @@ The others are each a drive or a network place:
 The layout fills in the "out" part:
 
 - `base_x`, `base_w`, `base_d`: where each base stands.
+- `base_z`: how far forward or back each base stands. Atlas sets it to 0
+  before each build, so a layout whose bases stand on z = 0, as City's and
+  Terraces' do, can leave it.
 - `x0`, `x1`, `z0`, `z1`: the island's ground.
 - `arm`.
 - `road_z`.

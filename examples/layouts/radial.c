@@ -1,16 +1,16 @@
-/* Radial: a test layout for Atlas, a radial tree.
+/* Radial: a test layout for Atlas, a radial tree with the computer in the middle.
  *
- * Each top folder (the start folder, each drive) stands in the middle of its
- * own circle. Its subfolders stand on a ring round it, theirs on the next ring
- * out, and so on. Each folder has a wedge of the circle, as wide as what's open
- * under it needs, and its subfolders share that wedge, so no two folders' roads
- * ever cross. A road runs out from a folder to a ring of its own, halfway to
- * the next, round that ring, and out to each subfolder. A gap is left at the
- * front of each circle for the road to the computer.
+ * The places (each drive's partitions, each place on the network) stand on a
+ * ring round the computer, a road out to each. Each place's folders stand on
+ * the rings beyond it: a folder's subfolders on the next ring out, and so on.
+ * Each place and folder has a wedge of the circle, as wide as what's open under
+ * it needs, and its subfolders share that wedge, so no two roads ever cross. A
+ * road runs out from a folder to a ring of its own, halfway to the next, round
+ * that ring, and out to each subfolder. The start folder's place is at the
+ * back, facing you across the computer.
  *
  * A folder's files stand on its platform in a square, as in Terraces. The
- * drives' circles stand side by side, the computer in front of them; the
- * network's places float above, beamed to it.
+ * network's places float above their wedge, beamed to the computer.
  *
  * Build it, and put it where Atlas looks for layouts:
  *     make layouts/radial.so
@@ -18,8 +18,10 @@
  * then right-click the ground: Layout… → Radial.
  *
  * Not done here: arranging a platform by date or by type, and folders dragged
- * to a spot of their own. Coordinates: x across, z towards you (the front is
- * +z), y up. Angles: 0 at the back (-z), going round to the right. */
+ * to a spot of their own. Copies and moves still take City's way to the
+ * computer (Atlas works that out, not the layout). Coordinates: x across, z
+ * towards you (the front is +z), y up. Angles: 0 at the back (-z), going round
+ * to the right. */
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,10 +33,8 @@ static const AtlasHost *H;
 #define SIB_GAP    1.5f             /* between folders side by side on a ring */
 #define CELL_GAP   0.35f            /* between files on a platform */
 #define MARGIN     0.6f             /* round the files, on a platform */
-#define TREE_GAP   8.0f             /* between one circle and the next */
 #define LINE_Y     0.12f            /* roads lie just above the ground */
 #define GROUND_Y   -0.5f            /* a drive's island rises a little out of the ground */
-#define FRONT_GAP  0.35f            /* radians kept clear at the front, for the road to the computer */
 #define ARC_STEP   0.08f            /* a road round a ring, in pieces this many radians long */
 #define MAX_DEPTH  256
 
@@ -230,51 +230,65 @@ static float place(Tree *t, Scene *s, uint32_t i, float cx, float cz, int depth,
     return reach;
 }
 
-/* a whole circle: measure it, share out its wedges, size its rings. Its radius. */
-static float plan(Tree *t, uint32_t root, int show_hidden, float clear)
+/* ---- the places round the computer: each drive's partition, each network place -- */
+
+#define MAX_PLACES 64
+typedef struct {
+    int      isl, part;
+    uint32_t root;                   /* its folder, or NONE: a base to click to mount it */
+    float    w, d;                   /* its base */
+    float    pad;                    /* how much of the ring it needs: its island, gauge and name */
+    float    weight, phi, wedge;
+    float    x, z;                   /* where its base stands */
+} Place;
+static Place pl[MAX_PLACES];
+static int npl;
+
+/* its island round its base: the gauge and name go in front of it */
+static float island_diag(float w, float d) { return hypotf(w + 3.2f, d + 4.5f) + 1.0f; }
+
+/* where a ray from the middle, going (dx, dz), first meets a rectangle */
+static float ray_rect(float dx, float dz, float x0, float x1, float z0, float z1)
 {
-    deepest = 0;
-    memset(widest, 0, sizeof widest);
-    memset(need, 0, sizeof need);
-    measure(t, root, 0, show_hidden);
-    /* round from just right of the front, all the way to just left of it */
-    share(t, root, (float)M_PI + FRONT_GAP / 2, (float)M_PI + TAU - FRONT_GAP / 2, 0, show_hidden);
-    ring[0] = 0;
-    for (int d = 1; d <= deepest; d++) {
-        float out = ring[d - 1] + (d == 1 ? clear : widest[d - 1] / 2) + RING_GAP + widest[d] / 2;
-        ring[d] = fmaxf(out, need[d]);
+    float tn = 0, tf = 1e30f;
+    float o[2] = {0, 0}, v[2] = {dx, dz}, lo[2] = {x0, z0}, hi[2] = {x1, z1};
+    for (int a = 0; a < 2; a++) {
+        if (fabsf(v[a]) < 1e-6f) { if (o[a] < lo[a] || o[a] > hi[a]) return 0; continue; }
+        float t0 = (lo[a] - o[a]) / v[a], t1 = (hi[a] - o[a]) / v[a];
+        if (t0 > t1) { float q = t0; t0 = t1; t1 = q; }
+        if (t0 > tn) tn = t0;
+        if (t1 < tf) tf = t1;
     }
-    ring[deepest + 1] = ring[deepest] + widest[deepest] + RING_GAP;
-    return ring[deepest] + widest[deepest] / 2;
+    return tn <= tf ? tn : 0;
 }
 
-/* ---- a drive's island: the ground under its bases, a gauge, the eject button ------ */
-
-static void dress_island(Scene *s, Island *is, int k)
+/* a drive's island: the ground under its bases, a gauge, the eject button */
+static void dress_island(Scene *s, Island *is, int k, const float *bz)
 {
     const uint8_t *ink = H->colour(is->offline ? LK_DRIVE_OFFLINE : LK_DRIVE), *alert = H->colour(LK_ALERT);
-    float y = is->sky ? SKY_Y : 0, front = 0;
-    is->x0 = 1e30f; is->x1 = -1e30f;
+    float y = is->sky ? SKY_Y : 0;
+    is->x0 = is->z0 = 1e30f; is->x1 = is->z1 = -1e30f;
     for (int p = 0; p < is->nparts; p++) {
-        float x = is->base_x[p], w = is->base_w[p], d = is->base_d[p];
+        float x = is->base_x[p], z = bz[p], w = is->base_w[p], d = is->base_d[p];
         is->x0 = fminf(is->x0, x - w / 2);
         is->x1 = fmaxf(is->x1, x + w / 2);
-        front = fmaxf(front, d / 2);
+        is->z0 = fminf(is->z0, z - d / 2);
+        is->z1 = fmaxf(is->z1, z + d / 2);
         if (is->full[p] >= 0) {
-            float f = fminf(is->full[p], 1), gz = d / 2 + 1.25f;
+            float f = fminf(is->full[p], 1), gz = z + d / 2 + 1.25f;
             box(s, x, y, gz, w, 0.1f, 0.6f, ink, 250, DRV_ID(k, p, DW_GAUGE));
             if (f > 0.004f) box(s, x - w / 2 + w * f / 2, y, gz, w * f, 0.18f, 0.6f, f > 0.9f ? alert : ink, 255, DRV_ID(k, p, DW_GAUGE));
         }
         float cy = y + (is->root[p] != NONE ? PLATFORM_H : 0.02f), cx = x + w / 2 - 0.7f;
         if (is->eject == p) {
-            box(s, cx, cy, d / 2 - 0.7f, 0.95f, 0.22f, 0.95f, ink, 255, DRV_ID(k, p, DW_EJECT));
+            box(s, cx, cy, z + d / 2 - 0.7f, 0.95f, 0.22f, 0.95f, ink, 255, DRV_ID(k, p, DW_EJECT));
             cx -= 1.2f;
         }
-        if (is->mark[p]) box(s, cx, cy, d / 2 - 0.7f, 0.95f, 0.22f, 0.95f, ink, 255, DRV_ID(k, p, is->mark[p]));
+        if (is->mark[p]) box(s, cx, cy, z + d / 2 - 0.7f, 0.95f, 0.22f, 0.95f, ink, 255, DRV_ID(k, p, is->mark[p]));
     }
     is->x0 -= 1.6f; is->x1 += 1.6f;
-    is->z1 = front + 3.3f;
-    is->z0 = -front - 1.2f;
+    is->z1 += 3.3f;                                    /* room for the gauge and the drive's name */
+    is->z0 -= 1.2f;
     is->road_z = is->z1 + 1.0f;
     is->arm = 0;
     is->sky_dz = 0;
@@ -284,6 +298,9 @@ static void dress_island(Scene *s, Island *is, int k)
 }
 
 /* ---- everything ---------------------------------------------------------------- */
+
+#define HUB_W 6.0f
+#define HUB_D 4.0f
 
 static void radial_build(Tree *t, Scene *s, int show_hidden, Island *isl, int nisl)
 {
@@ -298,31 +315,72 @@ static void radial_build(Tree *t, Scene *s, int show_hidden, Island *isl, int ni
         wedge = realloc(wedge, cap_w * sizeof *wedge);
     }
 
-    float cursor = 0;
+    /* every place, with what's open under it: how much of the circle each needs */
+    deepest = 1;
+    memset(widest, 0, sizeof widest);
+    memset(need, 0, sizeof need);
+    npl = 0;
     for (int k = 0; k < (nisl ? nisl : 1); k++) {
         Island *is = nisl ? &isl[k] : NULL;
-        int nparts = is ? is->nparts : 1;
-        for (int p = 0; p < nparts; p++) {
+        for (int p = 0; p < (is ? is->nparts : 1) && npl < MAX_PLACES; p++) {
+            Place *q = &pl[npl++];
+            memset(q, 0, sizeof *q);
+            q->isl = k; q->part = p;
             uint32_t r = k == 0 ? 0 : is->root[p];
-            float x, w, d;
-            if (r != NONE && r < t->count && (k == 0 || t->n[r].island)) {
-                Node *n = &t->n[r];
-                measure(t, r, 0, show_hidden);         /* its own size first, for the island round it */
-                float clear = hypotf(n->w / 2 + 1.6f, n->d / 2 + 3.3f) + 0.5f;   /* the island, gauge and name */
-                float rad = plan(t, r, show_hidden, clear);
-                float cx = cursor + rad;
-                place(t, s, r, cx, 0, 0, show_hidden);
-                x = n->x; w = n->w; d = n->d;
-                cursor += 2 * rad + TREE_GAP;
-            } else {
-                w = d = 3.4f;
-                x = cursor + w / 2;
-                box(s, x, is->sky ? SKY_Y : 0, 0, w, PLATFORM_H, d, H->colour(LK_DRIVE_OFFLINE), 252, DRV_ID(k, p, DW_BASE));
-                cursor += w + TREE_GAP;
-            }
-            if (is) { is->part_x[p] = is->base_x[p] = x; is->base_w[p] = w; is->base_d[p] = d; }
+            q->root = r != NONE && r < t->count && (k == 0 || t->n[r].island) ? r : NONE;
+            if (q->root != NONE) {
+                measure(t, q->root, 1, show_hidden);
+                q->w = t->n[q->root].w; q->d = t->n[q->root].d;
+            } else q->w = q->d = 3.4f;
+            q->pad = is ? island_diag(q->w, q->d) : hypotf(q->w, q->d);
+            q->weight = fmaxf(q->pad + SIB_GAP, q->root != NONE ? weight[q->root] : 0);
+            if (q->pad > widest[1]) widest[1] = q->pad;
         }
-        if (is) dress_island(s, is, k);
+    }
+    /* round the circle, the start folder's place at the back, facing you across the computer */
+    float total = 0;
+    for (int i = 0; i < npl; i++) total += pl[i].weight;
+    float a = -TAU * pl[0].weight / total / 2;
+    for (int i = 0; i < npl; i++) {
+        Place *q = &pl[i];
+        float b = a + TAU * q->weight / total;
+        q->phi = (a + b) / 2;
+        q->wedge = b - a;
+        float r = (q->pad + SIB_GAP) / q->wedge;
+        if (q->wedge < (float)M_PI) r = fmaxf(r, (q->pad / 2 + SIB_GAP / 2) / sinf(q->wedge / 2));
+        if (npl > 1 && r > need[1]) need[1] = r;
+        if (q->root != NONE) share(t, q->root, a, b, 1, show_hidden);
+        a = b;
+    }
+    /* the rings: the places' first, clear of the computer */
+    ring[0] = 0;
+    for (int d = 1; d <= deepest; d++) {
+        float in = d == 1 ? hypotf(HUB_W, HUB_D) / 2 + RING_GAP : ring[d - 1] + widest[d - 1] / 2 + RING_GAP;
+        ring[d] = fmaxf(in + widest[d] / 2, need[d]);
+    }
+    ring[deepest + 1] = ring[deepest] + widest[deepest] + RING_GAP;
+
+    /* each place, and what's under it, out in its own wedge */
+    float bz[MAX_PLACES];
+    for (int i = 0; i < npl; i++) {
+        Place *q = &pl[i];
+        Island *is = nisl ? &isl[q->isl] : NULL;
+        if (q->root != NONE) {
+            place(t, s, q->root, 0, 0, 1, show_hidden);
+            q->x = t->n[q->root].x; q->z = t->n[q->root].z;
+        } else {
+            q->x = ring[1] * sinf(q->phi); q->z = -ring[1] * cosf(q->phi);
+            box(s, q->x, is && is->sky ? SKY_Y : 0, q->z, q->w, PLATFORM_H, q->d, H->colour(LK_DRIVE_OFFLINE), 252, DRV_ID(q->isl, q->part, DW_BASE));
+        }
+        if (is) {
+            is->part_x[q->part] = is->base_x[q->part] = q->x;
+            is->base_z[q->part] = q->z;                /* off City's line: says so, for the base's name */
+            is->base_w[q->part] = q->w; is->base_d[q->part] = q->d;
+        }
+    }
+    for (int k = 0; k < nisl; k++) {
+        for (int i = 0; i < npl; i++) if (pl[i].isl == k) bz[pl[i].part] = pl[i].z;
+        dress_island(s, &isl[k], k, bz);
     }
 
     s->minx = s->minz = 1e30f; s->maxx = s->maxz = -1e30f;
@@ -332,23 +390,24 @@ static void radial_build(Tree *t, Scene *s, int show_hidden, Island *isl, int ni
         s->minz = fminf(s->minz, q->z - q->d / 2); s->maxz = fmaxf(s->maxz, q->z + q->d / 2);
     }
 
-    /* the computer, in front of the middle: a road to each drive through the gap
-     * at the front of its circle, a beam up to each place on the network */
-    s->hubx = (s->minx + s->maxx) / 2;
-    s->hubz = s->maxz + 6;
+    /* the computer in the middle: a road out to each drive, a beam up to each
+     * place on the network */
+    s->hubx = 0; s->hubz = 0;
     s->arm[0].lo = s->minx; s->arm[0].hi = s->maxx; s->arm[0].front = s->maxz + 2;
-    box(s, s->hubx, 0, s->hubz, 6.0f, 0.3f, 4.0f, H->colour(LK_HUB_DESK), 128, HUB_ID);
-    box(s, s->hubx, 0.3f, s->hubz - 0.8f, 3.4f, 2.4f, 0.4f, H->colour(LK_DRIVE), 255, HUB_ID);
+    box(s, 0, 0, 0, HUB_W, 0.3f, HUB_D, H->colour(LK_HUB_DESK), 128, HUB_ID);
+    box(s, 0, 0.3f, -0.8f, 3.4f, 2.4f, 0.4f, H->colour(LK_DRIVE), 255, HUB_ID);
     for (int k = 0; k < nisl; k++) {
         Island *is = &isl[k];
-        float cx = (is->x0 + is->x1) / 2;
-        if (is->sky) beam(s, is->offline, (Vec3){s->hubx, 2.7f, s->hubz - 0.8f}, (Vec3){cx, SKY_Y, is->z1});
-        else {
-            road(s, 0, cx, is->z1, cx, s->hubz - 3);
-            road(s, 0, cx, s->hubz - 3, s->hubx, s->hubz - 3);
-        }
+        float cx = (is->x0 + is->x1) / 2, cz = (is->z0 + is->z1) / 2, len = hypotf(cx, cz);
+        if (is->sky) { beam(s, is->offline, (Vec3){0, 2.7f, -0.8f}, (Vec3){cx, SKY_Y, cz}); continue; }
+        if (len < 1e-3f) continue;
+        float dx = cx / len, dz = cz / len;
+        float t0 = 1 / fmaxf(fabsf(dx) / (HUB_W / 2), fabsf(dz) / (HUB_D / 2));   /* out of the desk */
+        float t1 = ray_rect(dx, dz, is->x0, is->x1, is->z0, is->z1);            /* to the island's edge */
+        if (t1 > t0) road(s, 0, dx * t0, dz * t0, dx * t1, dz * t1);
     }
-    s->maxz = s->hubz + 2;
+    s->minx = fminf(s->minx, -HUB_W / 2); s->maxx = fmaxf(s->maxx, HUB_W / 2);
+    s->minz = fminf(s->minz, -HUB_D / 2); s->maxz = fmaxf(s->maxz, HUB_D / 2);
 }
 
 /* ---- search results: on a base of their own, left of everything ------------------ */
