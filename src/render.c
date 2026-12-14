@@ -1527,6 +1527,74 @@ uint32_t render_pick(Mat4 vp, int w, int h, int mx, int my)
 }
 
 /* rays from the edges of the w by d top at (x, y, z): drawn after the scene */
+/* A spotlight from above, for a pinned folder in a look with pin = spotlight:
+ * a round cone of light down from a lamp high up to a round pool on the deck.
+ * Made from the vertex number: SPOT_N sides of the cone, then the pool, then
+ * the lamp's face. Soft at its edges, as light in the air is; it brightens
+ * downwards, and shimmers a little. */
+enum { SPOT_N = 64 };
+static const char *SPOT_VS =
+    "#version 330 core\n"
+    "uniform mat4 vp; uniform vec3 c; uniform float R, H, r0; out float v; out float edge; out float across; flat out int part;\n"
+    "void main(){\n"
+    "  int N = 64, id = gl_VertexID; vec4 e4 = inverse(vp)*vec4(0,0,1,0); vec3 eye = e4.xyz/e4.w;\n"
+    "  vec3 p;\n"
+    "  if (id < N*6) {                                  /* the cone: a quad a side */\n"
+    "    int s = id/6, k = id%6; int ks[6] = int[6](0,1,2,0,2,3); int q = ks[k];\n"
+    "    float a = 6.2831853*(float(s) + ((q==1||q==2) ? 1.0 : 0.0))/float(N); float up = q >= 2 ? 1.0 : 0.0;\n"
+    "    vec2 dir = vec2(cos(a), sin(a)); float r = mix(R, r0, up);\n"
+    "    p = vec3(c.x + dir.x*r, c.y + H*up, c.z + dir.y*r); v = up; part = 0; across = 0.0;\n"
+    "    vec3 n = normalize(vec3(dir.x*H, R - r0, dir.y*H)); vec3 look = normalize(eye - p);\n"
+    "    edge = abs(dot(n, look));                        /* face-on: the middle of the beam; edge-on: its rim */\n"
+    "  } else {                                         /* a round face: the pool (then the lamp) */\n"
+    "    int j = id - N*6, f = j/(N*3), s = (j%(N*3))/3, k = j%3;\n"
+    "    float a = 6.2831853*(float(s) + (k==2 ? 1.0 : 0.0))/float(N);\n"
+    "    float r = k == 0 ? 0.0 : (f == 0 ? R*1.08 : r0);\n"
+    "    p = vec3(c.x + cos(a)*r, c.y + (f == 0 ? 0.015 : H), c.z + sin(a)*r);\n"
+    "    across = k == 0 ? 0.0 : 1.0; v = float(f); edge = 1.0; part = 1 + f;\n"
+    "  }\n"
+    "  gl_Position = vp*vec4(p, 1.0); }\n";
+static const char *SPOT_FS =
+    "#version 330 core\n"
+    "in float v; in float edge; in float across; flat in int part; uniform vec3 col; uniform float t; uniform int ink; out vec4 o;\n"
+    "void main(){\n"
+    "  float a;\n"
+    "  if (part == 0) a = 0.30*smoothstep(0.0, 0.7, edge)*pow(1.0 - v, 1.3)*(0.6 + 0.4*smoothstep(1.0, 0.85, v)) + 0.10*smoothstep(0.93, 1.0, v);\n"
+    "  else if (part == 1) a = 0.55*smoothstep(1.0, 0.82, across) * (0.75 + 0.25*smoothstep(0.9, 0.3, across));\n"
+    "  else a = 1.2*smoothstep(1.0, 0.6, across);\n"
+    "  a *= 0.93 + 0.07*sin(t*2.3);\n"
+    "  o = ink == 1 ? vec4(mix(vec3(1.0), col, clamp(a, 0.0, 1.0)), 1.0) : vec4(col*a, a); }\n";
+static GLuint spot_prog;
+static GLint sp_vp, sp_c, sp_R, sp_H, sp_r0, sp_col, sp_t, sp_ink;
+
+void render_spot(Mat4 vp, float x, float y, float z, float R, float H, const float rgb[3])
+{
+    if (!spot_prog) {
+        spot_prog = gl_program_try(SPOT_VS, SPOT_FS, "the spotlight");
+        if (!spot_prog) return;
+        sp_vp = glGetUniformLocation(spot_prog, "vp"); sp_c = glGetUniformLocation(spot_prog, "c");
+        sp_R = glGetUniformLocation(spot_prog, "R"); sp_H = glGetUniformLocation(spot_prog, "H");
+        sp_r0 = glGetUniformLocation(spot_prog, "r0"); sp_col = glGetUniformLocation(spot_prog, "col");
+        sp_t = glGetUniformLocation(spot_prog, "t"); sp_ink = glGetUniformLocation(spot_prog, "ink");
+    }
+    glUseProgram(spot_prog);
+    glUniformMatrix4fv(sp_vp, 1, GL_FALSE, vp.m);
+    glUniform3f(sp_c, x, y, z);
+    glUniform1f(sp_R, R); glUniform1f(sp_H, H); glUniform1f(sp_r0, R * 0.14f);
+    glUniform3fv(sp_col, 1, rgb);
+    glUniform1f(sp_t, (float)(SDL_GetTicks() % 1000000) / 1000.0f);
+    glUniform1i(sp_ink, look_ink_lines());
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);                       /* light: adds up, hides nothing */
+    glEnable(GL_BLEND);
+    blend_lines();
+    glDisable(GL_CULL_FACE);
+    glBindVertexArray(ray_vao);
+    glDrawArrays(GL_TRIANGLES, 0, SPOT_N * 6 + 2 * SPOT_N * 3);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+}
+
 void render_rays(Mat4 vp, float x, float y, float z, float w, float d)
 {
     glUseProgram(ray_prog);

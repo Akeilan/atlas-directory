@@ -114,12 +114,31 @@ void reveal_place(void)
 }
 
 /* the flags on pinned folders: a pole from the middle of the platform and a red
- * flag off it, facing you, the same size on screen near or far */
+ * flag off it, facing you, the same size on screen near or far. Or, in a look
+ * with pin = spotlight, a round spotlight shining down on the folder from high
+ * above. */
 int pins_shown;                         /* flags on screen: they wave, so keep drawing */
+
+static int draw_spots(Mat4 vp)
+{
+    int n = 0;
+    for (int k = 0; k < npins; k++) {
+        uint32_t i = pins[k];
+        if (!tree_alive(&tree, i) || tree.n[i].kind != K_DIR || !tree_visible(&tree, i, show_hidden)) continue;
+        const Node *d = &tree.n[i];
+        float R = 0.5f * (d->w > d->d ? d->w : d->d);
+        float H = R * 5.0f;
+        if (H < 8.0f) H = 8.0f;
+        render_spot(vp, d->x, deck_y(d), d->z, R, H, LF(LK_PIN_LIGHT));
+        n++;
+    }
+    return n;
+}
 
 void draw_pins(Mat4 vp, int w, int h)
 {
     pins_shown = 0;
+    if (look_pin_spotlight()) { pins_shown = draw_spots(vp); return; }
     enum { FILL = 20, CUTS = 4, MAXP = 512 };
     static float poles[6 * MAXP], cloth[6 * MAXP * (FILL + 1) * CUTS];
     int np = 0, nc = 0;
