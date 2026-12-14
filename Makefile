@@ -71,6 +71,8 @@ install: atlas
 	install -Dm755 atlas $(HOME)/.local/bin/atlas
 	mkdir -p $(HOME)/.local/share/applications
 	sed 's|^Exec=atlas|Exec=$(HOME)/.local/bin/atlas|' atlas.desktop > $(HOME)/.local/share/applications/atlas.desktop
+	sed 's|^Exec=atlas|Exec=$(HOME)/.local/bin/atlas|' atlas-trash.desktop > $(HOME)/.local/share/applications/atlas-trash.desktop
+	-update-desktop-database $(HOME)/.local/share/applications 2>/dev/null
 	install -Dm644 icons/atlas.svg $(HOME)/.local/share/icons/hicolor/scalable/apps/atlas.svg
 	# Solar, to start a look of your own from: copy it to ~/.local/share/atlas/looks/<name>
 	rm -rf $(HOME)/.local/share/doc/atlas/solar

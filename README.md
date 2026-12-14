@@ -287,7 +287,10 @@ Pasting a copy next to its original names it "name (copy)".
 
 **As your file manager:** `make install` also registers Atlas for folders.
 To make it what opens folders: `xdg-mime default atlas.desktop inode/directory`;
-to go back to Nemo: `xdg-mime default nemo.desktop inode/directory`. Nemo still
+for the Trash too (the dock's trash can, and anything else that opens
+`trash:///`): `xdg-mime default atlas-trash.desktop x-scheme-handler/trash`;
+to go back to Nemo: `xdg-mime default nemo.desktop inode/directory` (and
+`x-scheme-handler/trash`). Nemo still
 draws the desktop icons, and while it does, Firefox's "Show in folder" goes to Nemo
 (unless `make install-show-in-folder` is in).
 

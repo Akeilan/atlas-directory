@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Atlas Trash
+Comment=The Trash, in Atlas
+Exec=atlas --trash
+Icon=user-trash
+Terminal=false
+NoDisplay=true
+StartupWMClass=atlas
+MimeType=x-scheme-handler/trash;
