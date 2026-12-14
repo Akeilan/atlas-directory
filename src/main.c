@@ -47,9 +47,20 @@ float box_x0, box_y0, box_x1 = -1, box_y1;
 int show_hidden = 0, win_w = 1280, win_h = 800;
 int mouse_x, mouse_y, need_pick = 0, mouse_in = 0;
 
-const uint8_t WHITE[4] = {255, 255, 255, 255}, DIM[4] = {178, 171, 230, 255},
-                     CYAN[4] = {79, 227, 255, 255}, PINK[4] = {255, 79, 216, 255},
-                     PANEL[4] = {11, 8, 32, 200}, LABEL_BG[4] = {11, 8, 32, 150};
+uint8_t WHITE[4], DIM[4], CYAN[4], PINK[4], PANEL[4], LABEL_BG[4];
+
+/* the colours most of the panels use, from the look */
+void ui_colours(void)
+{
+    const struct { uint8_t *to; int k, alpha; } c[] = {
+        {WHITE, LK_TEXT, 255}, {DIM, LK_TEXT_DIM, 255}, {CYAN, LK_ACCENT, 255}, {PINK, LK_ACCENT2, 255},
+        {PANEL, LK_PANEL, 200}, {LABEL_BG, LK_PANEL, 150},
+    };
+    for (size_t i = 0; i < sizeof c / sizeof *c; i++) {
+        memcpy(c[i].to, LB(c[i].k), 3);
+        c[i].to[3] = (uint8_t)c[i].alpha;
+    }
+}
 
 uint32_t results[MAX_RESULTS], nresults = 0, total_matches = 0;
 uint32_t scope[MAX_SCOPE], nscope = 0;   /* search only inside these folders; none: everywhere */
@@ -417,6 +428,8 @@ static void go_network(void)
 
 int main(int argc, char **argv)
 {
+    look_init();                                /* the look: colours first, shaders and fonts once there's a window */
+    ui_colours();
     {                                           /* once: what was kept under the old name (Filescape) */
         char *was = g_build_filename(g_get_user_state_dir(), "filescape", NULL);
         char *is = g_build_filename(g_get_user_state_dir(), "atlas", NULL);
@@ -643,6 +656,7 @@ int main(int argc, char **argv)
         if (carrying != NONE) carry_check();
         if (ow_mode && !menu_open) { ow_mode = 0; if (!editing) SDL_StopTextInput(); }        /* the pointer may be over another program */
         if (notice[0] && now() - notice_at > 6) { notice[0] = 0; dirty = 1; }
+        { char lk[256]; if (look_elsewhere(lk, sizeof lk)) { look_apply(lk, 0); dirty = 1; } }   /* chosen in another Atlas */
         if (editing) dirty = 1;
         for (; have; have = SDL_PollEvent(&ev)) {
             if (desk_mode && desk_event(&ev)) continue;
@@ -1156,7 +1170,7 @@ int main(int argc, char **argv)
         if (!desk_mode) draw_downloads_pct(vp);
         if (!desk_mode) draw_panel();
         else if (dcard != NONE && tree_alive(&tree, dcard)) {   /* Properties, on the desktop: the card by itself */
-            text_rect(dcard_x - 1, dcard_y - 1, PANEL_W + 2, (float)card_h() + 2, (const uint8_t[4]){79, 227, 255, 160});
+            text_rect(dcard_x - 1, dcard_y - 1, PANEL_W + 2, (float)card_h() + 2, (const uint8_t[4]){LC(LK_ACCENT), 160});
             draw_card(dcard_x, dcard_y);
         }
         if (pic_state == PV_READY) {            /* over the card, under any menu */

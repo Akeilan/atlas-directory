@@ -1,6 +1,7 @@
 /* Atlas: the pane on the right: the card about what you clicked, and the
  * list of the folder you're at. Split from main.c. */
 #define _GNU_SOURCE
+#include "look.h"
 #include "app.h"
 
 /* the list on the right */
@@ -86,7 +87,7 @@ void draw_card(float x0, float top)
     if (!card_h()) return;
     uint32_t i = inspected;
     Node *n = &tree.n[i];
-    const uint8_t BG[4] = {24, 18, 58, 255};
+    const uint8_t BG[4] = {LC(LK_CARD), 255};
     uint8_t rgb[3];
     layout_colour(n, rgb);
     uint8_t chip[4] = {rgb[0], rgb[1], rgb[2], 255};
@@ -321,8 +322,8 @@ void draw_panel(void)
     float x0 = (float)panel_x(), bottom = (float)win_h - 66;
     draw_card(x0, 34);
     float top = 34 + (float)card_h();
-    const uint8_t BG[4] = {11, 8, 32, 232}, EDGE[4] = {79, 227, 255, 120}, HOV[4] = {79, 227, 255, 45},
-                  SELB[4] = {255, 79, 216, 90}, HEAD[4] = {18, 14, 44, 255};
+    const uint8_t BG[4] = {LC(LK_PANEL), 232}, EDGE[4] = {LC(LK_ACCENT), 120}, HOV[4] = {LC(LK_ACCENT), 45},
+                  SELB[4] = {LC(LK_ACCENT2), 90}, HEAD[4] = {LC(LK_SURFACE), 255};
     text_rect(x0, top, PANEL_W, bottom - top, BG);
     text_rect(x0, 34, 1, bottom - 34, EDGE);
     text_rect(x0 + 1, top, PANEL_W - 1, 52, HEAD);
@@ -393,8 +394,8 @@ void draw_panel(void)
         } else human(n->size, right, sizeof right);
         float rw = text_width(12, right);
         fit_name(tree_name(&tree, id), 13, PANEL_W - 52 - rw - 14, fitted, sizeof fitted);
-        float ne = text_draw(x0 + 32, y + 17, 13, fitted, n->kind == K_DIR ? WHITE : n->ghost ? (const uint8_t[4]){120, 255, 210, 255}
-                                                                  : (const uint8_t[4]){216, 212, 240, 255});
+        float ne = text_draw(x0 + 32, y + 17, 13, fitted, n->kind == K_DIR ? WHITE : n->ghost ? (const uint8_t[4]){LC(LK_NEW_TEXT), 255}
+                                                                  : (const uint8_t[4]){LC(LK_FILE_TEXT), 255});
         if (recent_on && focus == NONE && n->parent != NONE && !trash_on) {   /* which one: its folder after it */
             char in[300], fin[300];
             snprintf(in, sizeof in, "in %s", tree_name(&tree, n->parent));

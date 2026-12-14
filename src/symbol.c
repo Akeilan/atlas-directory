@@ -7,7 +7,9 @@
 #include "preview.h"
 #include "render.h"
 #include "thumb.h"
+#include "look.h"
 #include <cairo.h>
+#include <librsvg/rsvg.h>
 #include <ctype.h>
 #include <math.h>
 #include <stdio.h>
@@ -18,6 +20,13 @@
 enum { S_FILE, S_TEXT, S_CODE, S_SHELL, S_DATA, S_TABLE, S_SLIDES, S_BOOK, S_FONT, S_PICTURE, S_VIDEO,
        S_MUSIC, S_ARCHIVE, S_DISC, S_PROGRAM, S_LINK, S_EJECT, S_LOCK, S_RO, S_BIN,
        S_COMPUTER, S_HOME, S_NETWORK, S_DRIVE, S_BINFULL, S_COUNT };
+
+/* what a look's own svg for each is called (looks/<name>/symbols/<this>.svg) */
+static const char *const SHAPE_NAME[S_COUNT] = {
+    "file", "text", "code", "shell", "data", "table", "slides", "book", "font", "picture", "video",
+    "music", "archive", "disc", "program", "link", "eject", "lock", "readonly", "bin",
+    "computer", "home", "network", "drive", "binfull",
+};
 
 static struct { int shape; char ext[12]; } made[SYMBOLS];
 static int nmade = 0;
@@ -76,7 +85,9 @@ static void sheet(cairo_t *c)
 static void words(cairo_t *c, const char *s, double size, double cx, double cy)
 {
     cairo_text_extents_t e;
-    cairo_select_font_face(c, "sans-serif", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+    int bold;
+    const char *family = look_symbol_font(&bold);
+    cairo_select_font_face(c, family, CAIRO_FONT_SLANT_NORMAL, bold ? CAIRO_FONT_WEIGHT_BOLD : CAIRO_FONT_WEIGHT_NORMAL);
     cairo_set_font_size(c, size);
     cairo_text_extents(c, s, &e);
     cairo_move_to(c, cx - e.width / 2 - e.x_bearing, cy - e.height / 2 - e.y_bearing);
@@ -215,6 +226,25 @@ static void shape(cairo_t *c, int s)
     }
 }
 
+/* the look's own drawing of a shape: an svg, fitted into the same 100 x 100 */
+static int own_shape(cairo_t *c, int s)
+{
+    char *path = look_symbol(SHAPE_NAME[s]);
+    if (!path) return 0;
+    GError *err = NULL;
+    RsvgHandle *h = rsvg_handle_new_from_file(path, &err);
+    int ok = 0;
+    if (h) {
+        RsvgRectangle box = {0, 0, 100, 100};
+        ok = rsvg_handle_render_document(h, c, &box, &err);
+        g_object_unref(h);
+    }
+    if (!ok) fprintf(stderr, "atlas: symbol %s: %s\n", path, err ? err->message : "couldn't draw it");
+    if (err) g_error_free(err);
+    g_free(path);
+    return ok;
+}
+
 static void draw(int layer, int s, const char *ext)
 {
     cairo_surface_t *f = cairo_image_surface_create(CAIRO_FORMAT_RGB24, TILE, TILE);
@@ -227,11 +257,13 @@ static void draw(int layer, int s, const char *ext)
     cairo_translate(c, (TILE - size) / 2, top);
     cairo_scale(c, size / 100, size / 100);
     cairo_set_line_width(c, ext[0] ? 8.5 : 7.5);
-    shape(c, s);
+    if (!own_shape(c, s)) shape(c, s);
     cairo_restore(c);
     if (ext[0]) {
         cairo_text_extents_t e;
-        cairo_select_font_face(c, "sans-serif", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+        int bold;
+        const char *family = look_symbol_font(&bold);
+        cairo_select_font_face(c, family, CAIRO_FONT_SLANT_NORMAL, bold ? CAIRO_FONT_WEIGHT_BOLD : CAIRO_FONT_WEIGHT_NORMAL);
         cairo_set_font_size(c, 66);
         cairo_text_extents(c, ext, &e);
         words(c, ext, e.width > 208 ? 66 * 208 / e.width : 66, TILE / 2, 196);
@@ -256,6 +288,12 @@ static int add(int s, const char *ext)
     snprintf(made[nmade].ext, sizeof made[nmade].ext, "%s", ext);
     draw(PREVIEWS + nmade, s, ext);
     return nmade++;
+}
+
+/* the look changed: every symbol drawn again, in the same places */
+void symbol_look(void)
+{
+    for (int k = 0; k < nmade; k++) draw(PREVIEWS + k, made[k].shape, made[k].ext);
 }
 
 /* 0: eject, 1: lock, 2: read-only, 3: the Trash; the desktop's: 4 computer, 5 home,

@@ -218,10 +218,9 @@ static void desk_build(DItem *it)
     float x = it->cx / U, front = (it->ly - 3 * s) / (U * sp);
     uint8_t rgb[3];
     if (it->id >= DESK_IDS) {
-        static const uint8_t col[5][3] = {{79, 227, 255}, {79, 227, 255}, {178, 171, 230}, {79, 160, 255}, {255, 184, 79}};
         int k = dspec[it->id - DESK_IDS].kind;
-        uint8_t c[3] = {col[k][0], col[k][1], col[k][2]};
-        if (k == DS_TRASH && dprefs.trash_full) { c[0] = 255; c[1] = 79; c[2] = 216; }
+        uint8_t c[3] = {LC(LK_DESK_COMPUTER + k)};
+        if (k == DS_TRASH && dprefs.trash_full) memcpy(c, LB(LK_ACCENT2), 3);
         float w = 1.3f;
         desk_box(x, 0, front - w / 2, w, 0.55f, w, c, 255, it->id);
         return;
@@ -598,7 +597,7 @@ static int desk_wrap(const char *s, int px, float width, int most, char out[][25
 
 static void desk_labels(void)
 {
-    const uint8_t SELBG[4] = {255, 79, 216, 170}, DROPBG[4] = {79, 227, 255, 150};
+    const uint8_t SELBG[4] = {LC(LK_ACCENT2), 170}, DROPBG[4] = {LC(LK_ACCENT), 150};
     int lines = dprefs.lines > 0 ? dprefs.lines : 3;
     int px = (int)(13 * (desk_arrange()->scale < 1 ? desk_arrange()->scale * 0.3f + 0.7f : 1));
     uint32_t to = carrying != NONE || dropping ? desk_drop_on() : NONE;
@@ -609,7 +608,7 @@ static void desk_labels(void)
         int full = on || it->id == hover || it->id == dspec_hover;        /* picked or pointed at: all of it */
         char ln[8][256];
         int n = desk_wrap(desk_label(it->id), px, dcw - 12, full ? 6 : lines, ln);
-        uint8_t fg[4] = {255, 255, 255, 255};
+        uint8_t fg[4] = {LC(LK_TEXT), 255};
         if (it->id < DESK_IDS && tree.n[it->id].kind != K_DIR) { fg[0] = 232; fg[1] = 228; fg[2] = 250; }
         if (it->id < DESK_IDS && tree.n[it->id].hidden) fg[3] = 170;
         const uint8_t *bg = it->id == to ? DROPBG : on ? SELBG : LABEL_BG;
@@ -622,7 +621,7 @@ static void desk_labels(void)
     if (band_on) {                                   /* the box being dragged out */
         float x0 = (float)(band_x0 < mouse_x ? band_x0 : mouse_x), y0 = (float)(band_y0 < mouse_y ? band_y0 : mouse_y);
         float w = fabsf((float)(mouse_x - band_x0)), h = fabsf((float)(mouse_y - band_y0));
-        text_rect(x0, y0, w, h, (const uint8_t[4]){79, 227, 255, 40});
+        text_rect(x0, y0, w, h, (const uint8_t[4]){LC(LK_ACCENT), 40});
         text_rect(x0, y0, w, 1, CYAN); text_rect(x0, y0 + h - 1, w, 1, CYAN);
         text_rect(x0, y0, 1, h, CYAN); text_rect(x0 + w - 1, y0, 1, h, CYAN);
     }
@@ -862,6 +861,7 @@ static void desk_ground_menu(int x, int y)
     add_item(A_D_ARRANGE, "Arrange the icons…");
     add_item(A_D_BG, "Change the background…");
     add_item(A_D_SETTINGS, "Desktop settings…");
+    add_item(A_LOOKS, "Look…");
     {
         int crashes = 0, fresh = log_unseen(&crashes);
         add_item(A_D_REPORT, crashes ? "What went wrong (Atlas stopped)…" : fresh ? "What Atlas couldn't do (new)…" : "What Atlas couldn't do…");
@@ -1302,7 +1302,7 @@ static void desk_carry_ghost(void)
         DItem *it = desk_item(t[k]);
         if (!it) continue;
         float x0 = it->x0 + dx, y0 = it->y0 + dy, w = it->x1 - it->x0, h = it->ly - it->y0;
-        text_rect(x0, y0, w, h, (const uint8_t[4]){255, 79, 216, 40});
+        text_rect(x0, y0, w, h, (const uint8_t[4]){LC(LK_ACCENT2), 40});
         text_rect(x0, y0, w, 1, PINK); text_rect(x0, y0 + h - 1, w, 1, PINK);
         text_rect(x0, y0, 1, h, PINK); text_rect(x0 + w - 1, y0, 1, h, PINK);
     }

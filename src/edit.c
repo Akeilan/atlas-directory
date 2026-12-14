@@ -1,6 +1,7 @@
 /* Atlas: the text box (search, rename, paths), saving for another program,
  * what's revealed and pinned, typing a path. Split from main.c. */
 #define _GNU_SOURCE
+#include "look.h"
 #include "app.h"
 
 void start_edit(int mode, uint32_t target, const char *initial, int swallow)
@@ -153,7 +154,7 @@ void draw_pins(Mat4 vp, int w, int h)
     }
     pins_shown = np;
     if (!np) return;
-    const float RED[3] = {1.0f, 0.12f, 0.14f}, POLE[3] = {0.95f, 0.85f, 0.9f};
+    const float *RED = LF(LK_PIN_FLAG), *POLE = LF(LK_PIN_POLE);
     render_glow(vp, w, h, poles, np, POLE, 0.9f, 2.2f);
     render_glow(vp, w, h, cloth, nc, RED, 0.08f, 10);   /* strokes overlap: kept low, so it stays red */
     render_glow(vp, w, h, cloth, nc, RED, 0.3f, 5);

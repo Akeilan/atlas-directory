@@ -1,15 +1,23 @@
 # Atlas: make && ./atlas [FOLDER]
-PKGS    = sdl2 epoxy freetype2 fontconfig gdk-pixbuf-2.0 gio-2.0 gio-unix-2.0 cairo x11 libudev xfixes xrender json-glib-1.0
+PKGS    = sdl2 epoxy freetype2 fontconfig gdk-pixbuf-2.0 gio-2.0 gio-unix-2.0 cairo x11 libudev xfixes xrender json-glib-1.0 librsvg-2.0
 CFLAGS ?= -O2 -g
 CFLAGS += -std=c11 -Wall -Wextra -Wno-unused-parameter -Wno-format-truncation $(shell pkg-config --cflags $(PKGS))
 LDLIBS  = $(shell pkg-config --libs $(PKGS)) -lm -lpthread
 SRC     = $(wildcard src/*.c)
 
-atlas: $(SRC) $(wildcard src/*.h) $(wildcard src/*.inc)
+all: atlas
+.PHONY: all
+
+# The Solar look is built in, from looks/solar; other looks are folders like it.
+LOOK    = looks/solar/look.ini $(sort $(wildcard looks/solar/shaders/*))
+src/look_builtin.h: $(LOOK) tools/embed.sh
+	tools/embed.sh $(LOOK) > $@
+
+atlas: $(SRC) $(wildcard src/*.h) $(wildcard src/*.inc) src/look_builtin.h
 	$(CC) $(CFLAGS) -o $@ $(SRC) $(LDLIBS)
 
 clean:
-	rm -f atlas
+	rm -f atlas src/look_builtin.h
 	rm -rf tests/bin
 .PHONY: clean
 
@@ -24,9 +32,9 @@ test: $(TESTS)
 tests/bin/test_tree: tests/test_tree.c tests/check.h src/tree.c src/tree.h
 	@mkdir -p tests/bin
 	$(CC) $(CFLAGS) -o $@ tests/test_tree.c src/tree.c
-tests/bin/test_layout: tests/test_layout.c tests/check.h src/layout.c src/layout.h src/tree.c src/tree.h
+tests/bin/test_layout: tests/test_layout.c tests/check.h src/layout.c src/layout.h src/tree.c src/tree.h src/look.c src/look.h src/look_builtin.h
 	@mkdir -p tests/bin
-	$(CC) $(CFLAGS) -o $@ tests/test_layout.c src/layout.c src/tree.c -lm
+	$(CC) $(CFLAGS) -o $@ tests/test_layout.c src/layout.c src/tree.c src/look.c $(LDLIBS)
 tests/bin/test_slow: tests/test_slow.c tests/check.h src/slow.c src/slow.h
 	@mkdir -p tests/bin
 	$(CC) $(CFLAGS) -o $@ tests/test_slow.c src/slow.c $(LDLIBS)
@@ -40,6 +48,10 @@ install: atlas
 	mkdir -p $(HOME)/.local/share/applications
 	sed 's|^Exec=atlas|Exec=$(HOME)/.local/bin/atlas|' atlas.desktop > $(HOME)/.local/share/applications/atlas.desktop
 	install -Dm644 icons/atlas.svg $(HOME)/.local/share/icons/hicolor/scalable/apps/atlas.svg
+	# Solar, to start a look of your own from: copy it to ~/.local/share/atlas/looks/<name>
+	rm -rf $(HOME)/.local/share/doc/atlas/solar
+	mkdir -p $(HOME)/.local/share/doc/atlas $(HOME)/.local/share/atlas/looks
+	cp -r looks/solar $(HOME)/.local/share/doc/atlas/solar
 	-update-desktop-database $(HOME)/.local/share/applications
 .PHONY: install
 
