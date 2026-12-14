@@ -315,7 +315,9 @@ the grid, how many lines a name may take. Where you put each icon is kept
   what the desktop's own icons open; they work from anywhere.
   `atlas --select PATH…` shows things picked out in their folder (folders too):
   what other programs' "Show in folder" asks for. `atlas --desktop-quit` stops
-  the desktop.
+  the desktop. `atlas --open-all [FOLDER]` opens a window with every folder in
+  home (or FOLDER) and on the drives open, once, to see the whole map; the
+  network's places and archives stay shut.
 
 ## Looks
 
