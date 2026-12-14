@@ -729,6 +729,12 @@ int main(int argc, char **argv)
                 int ctrl = press_ctrl;
                 int in_list = over_panel(ev.button.x, ev.button.y);
                 uint32_t row = in_list ? row_at(ev.button.x, ev.button.y) : NONE;
+                if (!dragging && ev.button.button == SDL_BUTTON_LEFT && carrying == NONE && !desk_mode && !editing &&
+                    ev.button.y < 34 && ev.button.x >= addr_x0 && ev.button.x < addr_x1 && focus != NONE) {   /* the address: type one */
+                    start_goto();
+                    pressed_on = NONE; dirty = 1; button = 0; dragging = 0;
+                    break;
+                }
                 if (in_list && list_outside() && carrying == NONE) {   /* off the map: the list alone */
                     if (!dragging && ev.button.button == SDL_BUTTON_LEFT) outside_click(ev.button.y, ev.button.clicks == 2, ctrl, press_shift);
                     else if (!dragging && ev.button.button == SDL_BUTTON_RIGHT) { menu_in_list = 1; open_menu(NONE, ev.button.x, ev.button.y); }

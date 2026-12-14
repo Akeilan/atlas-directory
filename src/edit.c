@@ -300,14 +300,10 @@ void go_path(char *typed)
         return;
     }
     if (save_mode) { say("That's not on this map: choose a folder that is"); return; }
-    char self[PATH_MAX];
-    ssize_t l = readlink("/proc/self/exe", self, sizeof self - 1);
-    if (l <= 0) { say("Couldn't open a new window"); return; }
-    self[l] = 0;
-    char *argv[] = {self, real, NULL};
-    spawn(argv);
-    char *nm = strrchr(real, '/');
-    sayf("%s isn't on this map: opened it in a new window", nm && nm[1] ? nm + 1 : real);
+    /* not on the map (the system's folders): in the list on the right, the map as it is */
+    if (!S_ISDIR(st.st_mode)) { char *sl = strrchr(real, '/'); if (sl == real) real[1] = 0; else if (sl) *sl = 0; }
+    panel_on = 1;
+    outside_enter(real);
 }
 
 /* Tab: finish the last part of the path, as far as it's certain */

@@ -372,6 +372,34 @@ void draw_edit(float bx, float oy)
     text_draw(bx + bw - text_width(11, hint) - 12, oy + 74, 11, hint, DIM);
 }
 
+/* the address at the top: click it (or Ctrl+L) and type where to go, there */
+float addr_x0, addr_x1;
+
+static void draw_address_edit(void)
+{
+    const uint8_t EDGE[4] = {LC(LK_ACCENT2), 255}, BG[4] = {LC(LK_SURFACE), 255};
+    const char *hint = "Tab: finish it   Enter: go   Esc: cancel";
+    float x0 = addr_x0 - 6, w = addr_x1 - x0;
+    text_rect(x0 - 1, 4, w + 2, 26, EDGE);
+    text_rect(x0, 5, w, 24, BG);
+    float hw = text_width(11, hint), room = w - 16 - (hw + 40 < w / 2 ? hw + 16 : 0);
+    const char *shown = edit_buf;            /* too long: its end, where you're typing */
+    while (*shown && text_width(14, shown) > room - text_width(14, "…")) {
+        shown++;
+        while (((unsigned char)*shown & 0xC0) == 0x80) shown++;
+    }
+    float qx = addr_x0;
+    if (shown != edit_buf) qx = text_draw(qx, 23, 14, "…", WHITE);
+    if (edit_fresh) {                        /* marked: the first key replaces it */
+        const uint8_t MARK[4] = {LC(LK_MARK), 255};
+        text_rect(qx - 2, 8, text_width(14, shown) + 4, 18, MARK);
+    }
+    qx = text_draw(qx, 23, 14, shown, WHITE);
+    if ((SDL_GetTicks() / 500) % 2 == 0) text_rect(qx + 1, 8, 2, 18, WHITE);
+    if (edit_tail[0]) text_draw(qx + 4, 23, 14, edit_tail, DIM);
+    if (hw + 40 < w / 2) text_draw(x0 + w - hw - 10, 22, 11, hint, DIM);
+}
+
 void draw_hud(void)
 {
     char a[PATH_MAX], b[64], c[64], line[PATH_MAX + 128];
@@ -379,7 +407,29 @@ void draw_hud(void)
     /* top: where we are, and the scan */
     text_rect(0, 0, (float)win_w, 34, PANEL);
     float x = text_draw(14, 23, 15, "ATLAS", CYAN);
-    if (focus != NONE && !tree_path(&tree, focus, a, sizeof a)) text_draw(x + 16, 23, 14, a, WHITE);
+    {                                        /* where the address may go: up to the buttons */
+        char l2[160], b2[64], c2[64], s2[32];
+        group(tree.files, b2, sizeof b2); group(tree.dirs, c2, sizeof c2); human(tree.bytes, s2, sizeof s2);
+        snprintf(l2, sizeof l2, "%s%s%s files · %s folders · %s", ops_copying() ? "Copying… " : "",
+                 scan_busy(scanner) ? "Scanning… " : "", b2, c2, s2);
+        float r = win_w - text_width(13, l2) - 14 - 16;
+        if (!save_mode) {
+            uint64_t tb;
+            int tn = trash_count(&tb);
+            char tl[32];
+            if (tn) snprintf(tl, sizeof tl, "Trash · %d", tn); else snprintf(tl, sizeof tl, "Trash");
+            r -= button_w("", tl) + 8 + button_w("", "Recent") + 8 + button_w("", "Network");
+        }
+        addr_x0 = x + 16; addr_x1 = r - 12;
+    }
+    if (editing == E_GOTO) draw_address_edit();
+    else if (focus != NONE && !tree_path(&tree, focus, a, sizeof a)) {
+        if (!menu_open && mouse_y < 34 && mouse_x >= addr_x0 && mouse_x < addr_x1) {   /* it can be typed into */
+            const uint8_t HOV[4] = {LC(LK_ACCENT), 40};
+            text_rect(addr_x0 - 6, 5, addr_x1 - addr_x0 + 6, 24, HOV);
+        }
+        text_draw(x + 16, 23, 14, a, WHITE);
+    }
     else if (recent_on) {
         char r[200], t1[32];
         group(nresults, t1, sizeof t1);
@@ -419,7 +469,7 @@ void draw_hud(void)
         button_draw(rx - button_w("", "Network") - 8, 3, "", "Network", B_NET, net_shown());   /* lit: the network's places on the map */
     }
 
-    if (editing) draw_edit((win_w - (panel_on ? PANEL_W : 0) - 560) / 2.0f, 0);
+    if (editing && editing != E_GOTO) draw_edit((win_w - (panel_on ? PANEL_W : 0) - 560) / 2.0f, 0);
 
     /* bottom: what's under the mouse, and the controls */
     text_rect(0, (float)win_h - 66, (float)win_w, 66, PANEL);

@@ -122,6 +122,7 @@ int  list_outside(void);                /* the list is on a folder off the map (
 void outside_leave(void);
 void outside_enter(const char *path);   /* the list on this folder: the map's, or off it */
 void outside_click(int y, int twice, int ctrl, int shift);
+extern float addr_x0, addr_x1;          /* the address at the top: click it to type one */
 void list_keep(uint32_t dir);           /* the list stays on this folder, whatever's clicked in it */
 void list_anchor_at(uint32_t i);        /* Shift+click in the list runs from here */
 void list_range(uint32_t to);   /* it has a place on the map: not hidden, nor in a hidden folder */
