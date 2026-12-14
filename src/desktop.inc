@@ -42,6 +42,12 @@ static int dpress_spec = -1;                       /* the press began on a speci
 static int band_on, band_x0, band_y0;              /* dragging out a box on empty ground: what it touches is selected */
 static uint32_t *band_keep; static uint32_t nband_keep;   /* Ctrl: what was selected before */
 static float dcw, dch;                             /* a grid cell */
+static GHashTable *dmoved;                         /* keys of icons just put somewhere: they take that spot first */
+static void desk_mark_moved(const char *key)
+{
+    if (!dmoved) dmoved = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    g_hash_table_add(dmoved, g_strdup(key));
+}
 static float dcard_x, dcard_y;
 static char dtype[16]; static double dtype_at;      /* typing a name's beginning picks it */
 static int dmenu_x, dmenu_y;                       /* where the menu was asked for: new things go there */
@@ -273,14 +279,21 @@ static void desk_relayout(void)
     nditem = 0;
     uint32_t want = (uint32_t)ndspec + tree.n[0].nfiles + tree.n[0].ndirs + 8;
     if (want > (uint32_t)capditem) { capditem = (int)want * 2; ditem = realloc(ditem, (size_t)capditem * sizeof *ditem); }
-    for (int k = 0; k < ndspec; k++) ditem[nditem++] = (DItem){.id = DESK_IDS + (uint32_t)k};
-    for (uint32_t c = tree.n[0].first; c != NONE && nditem < capditem; c = tree.n[c].next) {
-        if (tree.n[c].hidden && !show_hidden) continue;
+    /* every spot worth keeping: hidden files' too, while they're not shown */
+    char **keys = malloc(((size_t)want + 1) * sizeof *keys);
+    int nkeys = 0;
+    for (int k = 0; k < ndspec; k++) {
+        ditem[nditem++] = (DItem){.id = DESK_IDS + (uint32_t)k};
+        keys[nkeys++] = (char *)desk_key(DESK_IDS + (uint32_t)k);
+    }
+    for (uint32_t c = tree.n[0].first; c != NONE && nditem < capditem && nkeys < (int)want; c = tree.n[c].next) {
         if (tree.n[c].ghost) continue;
+        keys[nkeys++] = (char *)desk_key(c);
+        if (tree.n[c].hidden && !show_hidden) continue;
         ditem[nditem++] = (DItem){.id = c};
     }
-    char **keys = malloc(((size_t)nditem + 1) * sizeof *keys);
-    for (int k = 0; k < nditem; k++) keys[k] = (char *)desk_key(ditem[k].id);
+    for (int k = 0; k < nditem; k++) ditem[k].moved = dmoved && g_hash_table_contains(dmoved, desk_key(ditem[k].id));
+    if (dmoved) g_hash_table_remove_all(dmoved);
 
     /* the grid's cells, screen by screen */
     doff[0] = 0;
@@ -303,18 +316,18 @@ static void desk_relayout(void)
                 if (it->moved != pass) continue;
                 int x, y;
                 unsigned long long ino = desk_ino(it->id);
-                if (!desk_pos_get(desk_key(it->id), ino, keys, nditem, &x, &y)) {
+                if (!desk_pos_get(desk_key(it->id), ino, keys, nkeys, &x, &y)) {
                     char p[PATH_MAX];               /* where nemo-desktop had it */
                     if (it->id >= DESK_IDS || tree_path(&tree, it->id, p, sizeof p) || !desk_nemo_pos(p, &x, &y)) continue;
                     x += (int)(dcw / 2); y += (int)(dch / 2);
                 }
                 int m = dmon_at((float)x, (float)y, 1);
                 if (m < 0) {                         /* its screen is gone, or shows no icons */
-                    if (!dprefs.orphans) { placed[k] = 2; continue; }
-                    continue;                        /* shown elsewhere, its own spot kept for when it's back */
+                    placed[k] = dprefs.orphans ? 3 : 2;   /* shown elsewhere for now, or not at all; its own spot kept for when it's back */
+                    continue;
                 }
                 int c, r;
-                if (!dfree_near(m, (float)x, (float)y, &c, &r)) continue;
+                if (!dfree_near(m, (float)x, (float)y, &c, &r)) { placed[k] = 3; continue; }   /* no room: for now elsewhere, its spot kept */
                 dtake(m, c, r);                      /* off the grid: it stands where it was put, and keeps that cell */
                 it->cx = dprefs.grid ? dcell_x(m, c) : (float)x;
                 it->cy = dprefs.grid ? dcell_y(m, r) : (float)y;
@@ -340,12 +353,12 @@ static void desk_relayout(void)
     }
     int settled = tree.n[0].scanned && !scan_busy(scanner);   /* still reading the Desktop: nothing's kept yet */
     for (int k = 0; k < nditem; k++) {
-        if (placed[k]) continue;
+        if (placed[k] == 1 || placed[k] == 2) continue;
         int m, c, r;
         if (!dfirst_free(&m, &c, &r)) { m = 0; c = dcols(0) - 1; r = drows(0) - 1; }   /* full: they pile up in the last cell */
         dtake(m, c, r);
         ditem[k].cx = dcell_x(m, c); ditem[k].cy = dcell_y(m, r);
-        if (A->arrange == DA_FREE && settled) {
+        if (A->arrange == DA_FREE && settled && placed[k] == 0) {   /* a new one: this is its spot now */
             desk_pos_set(desk_key(ditem[k].id), desk_ino(ditem[k].id), (int)ditem[k].cx, (int)ditem[k].cy);
             fresh = 1;
         }
@@ -353,7 +366,7 @@ static void desk_relayout(void)
     int shown = 0;
     for (int k = 0; k < nditem; k++) if (placed[k] != 2) ditem[shown++] = ditem[k];
     nditem = shown;
-    if (A->arrange == DA_FREE && settled) desk_pos_keep_only(keys, nditem);
+    if (A->arrange == DA_FREE && settled) desk_pos_keep_only(keys, nkeys);
     free(keys);
     if (fresh || desk_pos_dirty()) desk_pos_save();
 
@@ -670,6 +683,10 @@ static void desk_launch_with(uint32_t l, char *const *paths, int n)   /* files d
 {
     char p[PATH_MAX];
     if (tree_path(&tree, l, p, sizeof p)) return;
+    if (!launcher_trusted(p)) {                      /* as opening it would: not without the question */
+        sayf("%s isn't marked safe to start: open it once (or right-click: Allow launching) first", desk_label(l));
+        return;
+    }
     GDesktopAppInfo *ai = g_desktop_app_info_new_from_filename(p);
     if (!ai) { say("That launcher can't be read"); return; }
     GList *files = NULL;
@@ -736,7 +753,7 @@ static void desk_carry_drop(int dx, int dy)
         for (int k = 0; k < n; k++) {
             DItem *it = desk_item(tmp[k]);
             if (!it) continue;
-            it->moved = 1;
+            desk_mark_moved(desk_key(it->id));
             desk_pos_set(desk_key(it->id), desk_ino(it->id), (int)(it->cx + dx), (int)(it->cy + dy));
         }
         desk_pos_save();
@@ -827,7 +844,7 @@ static void desk_typeahead(const char *ch)
 
 enum { A_DESK = 4900, A_D_FREE = A_DESK, A_D_NAME, A_D_SIZE, A_D_TYPE, A_D_DATE, A_D_REV, A_D_ONCE, A_D_BIG, A_D_SMALL,
        A_D_GRID, A_D_HIDDEN, A_D_BG, A_D_SETTINGS, A_D_ARRANGE, A_D_SPOPEN, A_D_SPTERM, A_D_SPEMPTY, A_D_SPEJECT,
-       A_D_SPCONNECT, A_D_SPPATH, A_D_SPPASTE, A_D_ATLAS, A_D_TRUST, A_D_PROPS, A_D_SHOWIN, A_D_LAST };
+       A_D_SPCONNECT, A_D_SPPATH, A_D_SPPASTE, A_D_ATLAS, A_D_TRUST, A_D_PROPS, A_D_SHOWIN, A_D_REPORT, A_D_LAST };
 
 static void desk_ground_menu(int x, int y)
 {
@@ -843,6 +860,10 @@ static void desk_ground_menu(int x, int y)
     add_item(A_D_ARRANGE, "Arrange the icons…");
     add_item(A_D_BG, "Change the background…");
     add_item(A_D_SETTINGS, "Desktop settings…");
+    {
+        int crashes = 0, fresh = log_unseen(&crashes);
+        add_item(A_D_REPORT, crashes ? "What went wrong (Atlas stopped)…" : fresh ? "What Atlas couldn't do (new)…" : "What Atlas couldn't do…");
+    }
     act_gather(NONE);
     if (nact) add_item(A_ACTIONS, "Actions…");
 }
@@ -865,8 +886,11 @@ static void desk_arrange_menu(void)
     menu_open = 1;
 }
 
+static char dmenu_spec[96];                         /* which special icon the menu is for, by its key: drives come and go */
+
 static void desk_special_menu(int k, int x, int y)
 {
+    snprintf(dmenu_spec, sizeof dmenu_spec, "%s", dspec[k].key);
     open_menu(NONE, x, y);
     nmenu = 0;
     menu_target = DESK_IDS + (uint32_t)k;
@@ -911,15 +935,25 @@ static void desk_scale(float by)
     if (s < 0.6f) s = 0.6f;
     if (s > 2.0f) s = 2.0f;
     if (fabsf(s - A->scale) < 0.001f) return;
-    /* the spots were for the old size: each keeps its place in the order, on the new grid */
+    /* each icon keeps its place: the same column and row on its screen (or, off the grid,
+     * the same place in proportion), with the new size's cells */
+    int lines = dprefs.lines > 0 ? dprefs.lines : 3;
+    float ncw = 104 * s * dprefs.hadj, nch = (DESK_IH * s + 10 + lines * 16) * dprefs.vadj;
+    if (A->arrange == DA_FREE)
+        for (int k = 0; k < nditem; k++) {
+            DItem *it = &ditem[k];
+            int sx, sy;                              /* from its own spot: where it's shown may be a stand-in */
+            if (!desk_pos_get(desk_key(it->id), 0, NULL, 0, &sx, &sy)) { sx = (int)it->cx; sy = (int)it->cy; }
+            int m = dmon_at((float)sx, (float)sy, 0);
+            if (m < 0) continue;                     /* on a screen that's away: kept as it is */
+            float ox = dmon[m].x + 6, oy = dmon[m].y + 6, nx, ny;
+            if (dprefs.grid) {
+                int c = (int)((sx - ox) / dcw), r = (int)((sy - oy) / dch);
+                nx = ox + c * ncw + ncw / 2; ny = oy + r * nch + nch / 2;
+            } else { nx = ox + (sx - ox) * ncw / dcw; ny = oy + (sy - oy) * nch / dch; }
+            desk_pos_set(desk_key(it->id), desk_ino(it->id), (int)nx, (int)ny);
+        }
     A->scale = s;
-    for (int k = 0; k < nditem; k++) desk_pos_forget(desk_key(ditem[k].id));
-    DItem *copy = malloc((size_t)(nditem + 1) * sizeof *copy);
-    memcpy(copy, ditem, (size_t)nditem * sizeof *copy);
-    int nc = nditem;
-    desk_relayout();                                 /* new cells, in the old order (down the columns) */
-    (void)copy; (void)nc;
-    free(copy);
     desk_pos_save();
     relayout_soon();
 }
@@ -939,10 +973,14 @@ static void set_nemo_bool(const char *key, int on)
 /* 1: it was the desktop's own */
 static int desk_menu_do(int a)
 {
+    if (a == A_OPEN && menu_target != NONE && menu_target < tree.count) { desk_open(menu_target); return 1; }   /* not a flight: a window */
     if (a < A_DESK || a >= A_D_LAST) return 0;
     DeskArrange *A = desk_arrange();
     uint32_t t = menu_target;
-    int sk = t != NONE && t >= DESK_IDS && t < DRV_IDS ? (int)(t - DESK_IDS) : -1;
+    int sk = -1;                                     /* the same icon as when the menu opened, or none */
+    if (t != NONE && t >= DESK_IDS && t < DRV_IDS)
+        for (int k = 0; k < ndspec; k++) if (!strcmp(dspec[k].key, dmenu_spec)) sk = k;
+    if (t != NONE && t >= DESK_IDS && t < DRV_IDS && sk < 0 && a != A_D_ARRANGE) { say("That's gone from the desktop"); return 1; }
     char p[PATH_MAX];
     menu_open = 0;
     switch (a) {
@@ -969,6 +1007,13 @@ static int desk_menu_do(int a)
     case A_D_HIDDEN: show_hidden = !show_hidden; A->hidden = show_hidden; desk_pos_save(); relayout_soon(); break;
     case A_D_BG: { char *argv[] = {"cinnamon-settings", "backgrounds", NULL}; spawn(argv); } break;
     case A_D_SETTINGS: { char *argv[] = {"cinnamon-settings", "desktop", NULL}; spawn(argv); } break;
+    case A_D_REPORT: {                               /* the record, readable, in the text editor */
+        char *p = g_build_filename(g_get_user_state_dir(), "atlas", "report.txt", NULL);
+        FILE *f = fopen(p, "w");
+        if (f) { fprintf(f, "Atlas: what went wrong, and what was asked for that it doesn't do\n"); log_report(f, 1); fclose(f); log_mark_told(); show_as_text(p); }
+        else sayf("Couldn't write the report: %s", g_strerror(errno));
+        g_free(p);
+    } break;
     case A_D_ATLAS: if (!tree_path(&tree, 0, p, sizeof p)) desk_atlas(p, NULL); break;
     case A_D_SHOWIN:
         if (t < tree.count && !tree_path(&tree, t, p, sizeof p)) desk_atlas(p, NULL);   /* a file: its folder, on it */
@@ -1020,8 +1065,13 @@ static int desk_menu_do(int a)
     case A_D_SPEJECT:
         if (sk >= 0) {
             if (ops_copying()) { say("Wait for the copying to finish, then eject"); break; }
+            const char *dev = strncmp(dspec[sk].key, "\x01vol:", 5) ? "" : dspec[sk].key + 5;
+            int d = -1;                              /* the drive with that part on it now */
+            for (int q = 0; q < ndrv && d < 0; q++)
+                for (int r = 0; r < drv[q].nparts; r++) if (*dev && !strcmp(drv[q].parts[r].dev, dev)) d = q;
+            if (d < 0) { say("That drive is gone already"); break; }
             sayf("Ejecting %s…", dspec[sk].label);
-            drives_eject(&drv[dspec[sk].drive]);
+            drives_eject(&drv[d]);
         }
         break;
     }
@@ -1102,7 +1152,7 @@ static int desk_event(SDL_Event *ev)
         } else if (band_on) {
             band_on = 0;
         } else if (!dragging && ev->button.button == SDL_BUTTON_LEFT) {
-            int twice = ev->button.clicks >= 2;
+            int twice = ev->button.clicks == 2;        /* a third click doesn't open it again */
             if (hover != NONE) {
                 if (twice && !press_ctrl && !press_shift) { sel_clear(); sel_add(hover); desk_open(hover); }
                 else if (press_ctrl || press_shift) { if (is_sel(hover)) sel_toggle(hover); else sel_add(hover); }
@@ -1139,19 +1189,19 @@ static int desk_event(SDL_Event *ev)
         uint32_t on = desk_drop_on();
         int move = xshare_shift();
         if (on == NONE) {                            /* onto the desktop: they stand where they were dropped */
-            for (int k = 0; k < ndrops; k++) {
+            char dp[PATH_MAX];
+            int placed_n = 0;
+            for (int k = 0; k < ndrops && !tree_path(&tree, 0, dp, sizeof dp); k++) {
                 const char *b = strrchr(drops[k], '/');
                 b = b ? b + 1 : drops[k];
-                desk_pos_set(b, 0, mouse_x, (int)(mouse_y + k * dch));
+                char *there = g_build_filename(dp, b, NULL);
+                struct stat st;
+                int taken = !lstat(there, &st);      /* the name's taken: the copy gets another, and that icon stays put */
+                g_free(there);
+                if (!taken) desk_pos_set(b, 0, mouse_x, (int)(mouse_y + placed_n++ * dch));
             }
             desk_pos_save();
-            struct stat a, d;                       /* the same drive: moved, as Nemo does; another: copied */
-            char dp[PATH_MAX];
-            if (!move && !tree_path(&tree, 0, dp, sizeof dp) && !stat(dp, &d)) {
-                int same = 1;
-                for (int k = 0; k < ndrops; k++) if (stat(drops[k], &a) || a.st_dev != d.st_dev) same = 0;
-                move = same && !(SDL_GetModState() & KMOD_CTRL);
-            }
+            /* copied, as in Atlas's windows (Shift moves): the program it came from may not want to lose it */
         }
         desk_drop_paths(on, drops, ndrops, on == NONE || on < tree.count ? move : (move ? 1 : -1));
         for (int k = 0; k < ndrops; k++) free(drops[k]);
@@ -1184,7 +1234,6 @@ static int desk_event(SDL_Event *ev)
         if (ctrl && (k == SDLK_EQUALS || k == SDLK_PLUS || k == SDLK_KP_PLUS)) { desk_scale(1.15f); return 1; }
         if (ctrl && (k == SDLK_MINUS || k == SDLK_KP_MINUS)) { desk_scale(1 / 1.15f); return 1; }
         if (ctrl && k == SDLK_0) { desk_scale(1.0f / desk_arrange()->scale); return 1; }
-        if (ctrl && k == SDLK_l) return 0;
         if (k == SDLK_DELETE && shift) { if (nsel) ask_purge_any(NONE); return 1; }
         if (k == SDLK_DELETE) { if (nsel) do_trash(NONE); return 1; }
         if (k == SDLK_F2) { if (nsel) do_rename(NONE); return 1; }
@@ -1201,6 +1250,7 @@ static int desk_event(SDL_Event *ev)
             else desk_item_menu(it->id, (int)it->cx, (int)it->ly);
             return 1;
         }
+        if (ctrl || (ev->key.keysym.mod & KMOD_ALT) || k >= 128 || k <= ' ') key_gap(&ev->key.keysym);   /* letters: picking by name */
         return 1;                                    /* nothing else: the desktop doesn't fly or quit */
     }
     }
@@ -1213,8 +1263,7 @@ static void desk_made(uint32_t id)
     if (!desk_mode || id == NONE || tree.n[id].parent != 0) return;
     desk_pos_set(tree_name(&tree, id), desk_ino(id), dmenu_x, dmenu_y);
     desk_pos_save();
-    DItem *it = desk_item(id);
-    if (it) it->moved = 1;
+    desk_mark_moved(tree_name(&tree, id));
     sel_clear(); sel_add(id); desk_pick_spec(-1);   /* the new one is the one you are working on */
 }
 

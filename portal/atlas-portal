@@ -9,6 +9,7 @@ Atlas only picks the place: the program saves the file itself.
 """
 import os
 import shutil
+import time
 import gi
 gi.require_version("Gio", "2.0")
 from gi.repository import Gio, GLib
@@ -19,6 +20,25 @@ GTK = "org.freedesktop.impl.portal.desktop.gtk"
 FC = "org.freedesktop.impl.portal.FileChooser"
 REQ = "org.freedesktop.impl.portal.Request"
 ATLAS = os.environ.get('ATLAS_BIN') or shutil.which('atlas') or os.path.expanduser('~/.local/bin/atlas')
+WHO = "portal"
+
+_noted = set()
+
+
+def record(kind, what, detail):
+    """into Atlas's record (atlas --report): GAP = asked for something Atlas doesn't do, ERROR = it failed"""
+    line = "\t".join(s.replace("\t", " ").replace("\n", " ") for s in (WHO, kind, what, detail))
+    if line in _noted:
+        return
+    _noted.add(line)
+    d = os.path.join(GLib.get_user_state_dir(), "atlas")
+    try:
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "report"), "a") as f:
+            f.write(f"{time.time():.3f}\t{line}\n")
+    except OSError:
+        pass
+
 
 XML = """<node>
  <interface name="org.freedesktop.impl.portal.FileChooser">
@@ -63,6 +83,9 @@ def text(opt, key):
 def forward(method, params, inv):
     """the usual GTK dialog does it"""
     handle = params.unpack()[0]
+    if method != "SaveFile":
+        what = {"OpenFile": "an Open dialog", "SaveFiles": "saving several files at once"}.get(method, method)
+        record("GAP", "Save dialog", f"{params.unpack()[1] or 'a program'} asked for {what}: the usual GTK dialog did it")
     if handle not in requests:
         track(handle, {"forwarded": True})
     else:
@@ -94,7 +117,8 @@ def save_file(params, inv):
         argv += ["--parent", parent]
     try:
         proc = Gio.Subprocess.new(argv, Gio.SubprocessFlags.STDOUT_PIPE)
-    except GLib.Error:
+    except GLib.Error as e:
+        record("ERROR", "Save dialog", f"couldn't start Atlas ({e.message}): the usual GTK dialog did it")
         return forward("SaveFile", params, inv)
     track(handle, {"proc": proc})
 
@@ -105,9 +129,10 @@ def save_file(params, inv):
             out = ""
         cancelled = handle not in requests
         if not cancelled and status_failed(p):
+            record("ERROR", "Save dialog", f"Atlas stopped while saving for {app_id or 'a program'}: the usual GTK dialog took over")
             return forward("SaveFile", params, inv)        # it failed: never leave the program without a dialog
         untrack(handle)
-        path = (out or "").strip()
+        path = (out or "").rstrip("\n")                  # a name may end in a space
         if cancelled or p.get_exit_status() != 0 or not path.startswith("/"):
             inv.return_value(GLib.Variant("(ua{sv})", (1, {})))
             return
