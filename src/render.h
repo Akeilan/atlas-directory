@@ -6,6 +6,7 @@
 
 void     render_init(void);
 void     render_look(void);                           /* the look changed: its shaders again */
+int  render_kind_shaped(int cat);            /* 1: files of this kind stand as one of the look's buildings */
 int      render_carrier(int which);                    /* the look's model carrying a CARRY_COPY, _MOVE, _DOWNLOAD, or 0 */
 void     render_carriers(Mat4 vp, const Box *b, int n, int m);
 int      render_trail(Mat4 vp, const float *P, int n, float base, float from, float to, float inked);   /* 0: the look has none */

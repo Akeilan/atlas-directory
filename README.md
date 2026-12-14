@@ -25,12 +25,13 @@ On Linux Mint, Ubuntu or Debian, paste this into a terminal (it asks for your
 password once, for the packages; Atlas itself goes in your own account only):
 
 ```bash
-sudo apt install -y git build-essential pkg-config libsdl2-dev libepoxy-dev libfreetype-dev libfontconfig-dev libgdk-pixbuf-2.0-dev libglib2.0-dev libcairo2-dev libx11-dev libxfixes-dev libxrender-dev libudev-dev libjson-glib-dev librsvg2-dev && git clone https://github.com/Akeilan/atlas-directory.git ~/atlas && cd ~/atlas && make && make install && make layouts/radial.so && mkdir -p ~/.local/lib/atlas/layouts && cp layouts/radial.so ~/.local/lib/atlas/layouts/
+sudo apt install -y git build-essential pkg-config libsdl2-dev libepoxy-dev libfreetype-dev libfontconfig-dev libgdk-pixbuf-2.0-dev libglib2.0-dev libcairo2-dev libx11-dev libxfixes-dev libxrender-dev libudev-dev libjson-glib-dev librsvg2-dev && git clone https://github.com/Akeilan/atlas-directory.git ~/atlas && cd ~/atlas && make && make install
 ```
 
-Then start **Atlas** from the menu, or type `atlas`. It comes with the Solar and
-Expedition looks and the City and Radial layouts (right-click the ground:
-**Look…**, **Layout…**). To update it later:
+Then start **Atlas** from the menu, or type `atlas`. It comes with the Solar,
+Expedition and Burrows looks and the City, Radial and Village layouts
+(right-click the ground: **Look…**, **Layout…**). Burrows, a cosy village of
+cottages, burrows and windmills, goes best with Village. To update it later:
 
 ```bash
 cd ~/atlas && git pull && make && make install
@@ -396,6 +397,18 @@ instead of glowing. Its symbols are made by `looks/expedition/tools/make_symbols
 which is also an example of drawing a whole set. `make install` replaces it, so
 change a copy under another name.
 
+**Burrows** comes with Atlas as well (`looks/burrows`): a cosy village in the
+meadows. Documents are burrows dug into grassy hills with round doors; pictures
+are whitewashed cottages under deep thatch; archives are barns, programs
+windmills (their sails turn while you look about), code glasshouses full of
+tomatoes, music a village hall, videos a striped show tent, everything else a
+garden shed. Each door is painted the file's colour, with its symbol on it.
+Folders are gardens behind dry-stone walls with flower borders; the roads are
+dirt lanes; a drive's gauge is a cabbage patch, filling with tomatoes when the
+drive is nearly full. Copies are carried by villagers with baskets, moves by
+two with a chest, downloads by a running post-boy. It goes best with the Village
+layout.
+
 To make one, see [docs/making-a-look.md](docs/making-a-look.md).
 
 ## Layouts
@@ -408,13 +421,18 @@ switch. Each layout remembers where folders stood in its own file, and the choic
 stays for next time (`~/.config/atlas/layout`). `ATLAS_LAYOUT=<name or path>
 atlas` tries one without choosing it.
 
-`src/atlas_layout.h` is the interface (version 1): what Atlas gives a layout and
+`src/atlas_layout.h` is the interface (version 2): what Atlas gives a layout and
 what the layout fills in. City is written against it like any other
 (`src/layout.c`), and `make layouts/city.so` builds it as a library on its own,
 the way to build one of yours; `make test` checks City both ways.
 [docs/making-a-layout.md](docs/making-a-layout.md) walks through a small one,
 Terraces (`examples/layouts/terraces.c`, `make layouts/terraces.so`). Unlike a look,
 a layout is a program: install only ones you trust.
+
+`make install` also installs **Radial** (the drives in a ring round the
+computer, each folder's subfolders in the ring beyond it) and **Village**
+(each folder a village green, its subfolders' greens round it, winding lanes
+between; made for Burrows).
 
 ## A network drive that stops answering
 

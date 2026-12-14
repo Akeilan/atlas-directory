@@ -5,12 +5,16 @@ roofs of the file blocks, and the shaders that draw the blocks, the ground and
 the roads. It doesn't decide where anything stands; that's a
 [layout](making-a-layout.md).
 
-Atlas comes with two looks:
+Atlas comes with three looks:
 
 - **Solar** (`looks/solar`): neon edges on a dark indigo night. It's built into
   Atlas, and every look starts from it.
 - **Expedition** (`looks/expedition`): a 1930s field notebook. It's the worked
   example in this guide, because it changes everything a look can change.
+- **Burrows** (`looks/burrows`): a cosy village in the meadows. Files are
+  cottages, burrows in grassy hills, barns, windmills and glasshouses, painted
+  in the shaders; copies are carried by villagers. It's the example of
+  detailed, smoothly shaded buildings (section 6).
 
 A look is only files. Its shaders run on the graphics card and can't reach your
 files or run programs, so a look from someone else is safe to try.
@@ -254,6 +258,42 @@ from boxes, sloping blocks, pyramids, roofs and columns:
 | code | a ziggurat |
 | archive | a mastaba (a tomb) |
 | program | a pylon gateway |
+
+### Smooth and detailed: Burrows
+
+Burrows' buildings are made by `looks/burrows/tools/make_buildings.py`. Three
+things it uses that Expedition doesn't:
+
+- **Smooth surfaces.** A model may give `vn` normals, with faces written
+  `v/t/n` or `v//n`. Where every corner of a face has one, the face is shaded
+  smoothly between them: the burrows' grassy domes, the cottage's thatch and the
+  windmill's tower are round, not faceted. Faces without them stay flat.
+- **Standing up.** `[look] building_height = 0.85` keeps each building at least
+  that many times its width tall, whatever height the layout gives the file
+  (City keeps blocks low, so its names stay readable). Without it the layout's
+  height is used.
+- **Materials.** A building has more than one material: thatch, plaster, stone,
+  turf, glass, a sail. Burrows says which in the texture coordinates of faces
+  that carry no symbol: u = −(100.05 + material + 0.9·a), v = b, where a and b
+  (0 to 1) say where on the part the point is, and v gets 10 added on smooth
+  faces, which are drawn without an outline. Its `box.frag` reads them back and
+  paints each material; its `box.vert` turns the windmill's sails, flutters the
+  pennant and swings the villagers' legs (`uniform float t`). Atlas draws only
+  while something changes, so they move while you're moving about.
+
+| Kind of file | Building |
+| --- | --- |
+| document | a burrow in a grassy hill, its round door the file's colour |
+| image | a whitewashed cottage under a deep thatch |
+| archive | a barn |
+| program | a windmill |
+| code | a glasshouse |
+| audio | a village hall with a bell turret |
+| video | a striped show tent |
+| other | a garden shed |
+
+Copies come in baskets, moves in a chest between two villagers, downloads by
+a running post-boy (`[carriers]`).
 
 ## 7. Roads on the ground
 

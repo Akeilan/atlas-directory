@@ -1,6 +1,7 @@
-/* mesh.c: reading a look's models. Expedition's all read, every face is
- * fanned with its outline at edge 0, normals point out, and broken files are
- * refused with a reason instead of being half read. */
+/* mesh.c: reading a look's models. Expedition's and Burrows' all read, every
+ * face is fanned with its outline at edge 0, normals are unit length (and on
+ * Expedition's point out), and broken files are refused with a reason instead
+ * of being half read. */
 #define _GNU_SOURCE
 #include "../src/mesh.h"
 #include "check.h"
@@ -15,9 +16,15 @@ int main(void)
     char err[200];
     int n;
     glob_t g;
-    /* the buildings (each with a symbol), then the carriers (none: legs instead) */
+    /* each look's buildings (each with a symbol), then its carriers (none: legs
+     * instead). Burrows' thatch and eaves have undersides, so only Expedition's
+     * may have nothing facing down. */
+    static const char *looks[] = {"expedition", "burrows"};
+    for (int lk = 0; lk < 2; lk++)
     for (int carriers = 0; carriers < 2; carriers++) {
-    CHECK_EQ(glob(carriers ? "looks/expedition/meshes/carriers/*.obj" : "looks/expedition/meshes/*.obj", 0, NULL, &g), 0);
+    char pat[100];
+    snprintf(pat, sizeof pat, carriers ? "looks/%s/meshes/carriers/*.obj" : "looks/%s/meshes/*.obj", looks[lk]);
+    CHECK_EQ(glob(pat, 0, NULL, &g), 0);
     CHECK(g.gl_pathc >= (carriers ? 2u : 7u));
     for (size_t k = 0; k < g.gl_pathc; k++) {
         float *v = mesh_load_obj(g.gl_pathv[k], &n, err, sizeof err);
@@ -40,7 +47,8 @@ int main(void)
         else { CHECK(!symbol); CHECK(legs && body); }
         CHECK(inside);
         CHECK(unit);
-        CHECK(out);
+        if (lk == 0) CHECK(out);
+        if (!inside || !unit || (!carriers && !symbol)) fprintf(stderr, "%s: inside %d unit %d symbol %d\n", g.gl_pathv[k], inside, unit, symbol);
         free(v);
     }
     globfree(&g);
@@ -53,6 +61,24 @@ int main(void)
     CHECK(v != NULL);
     CHECK_EQ(n, 12);
     if (v) { CHECK(fabsf(v[4] - 1) < 1e-6f); CHECK(fabsf(v[6] - 0.5f) < 1e-6f); free(v); }
+
+    /* smooth: each corner's own normal (vn, made unit length), the middle their average;
+     * "v//n" and "v/t/n" both read */
+    put(p, "v -0.5 0 0.5\nv 0.5 0 0.5\nv 0.5 1 0.5\nvt 0 1\nvn -1 0 1\nvn 2 0 2\nvn 0 1 0\nf 1//1 2//2 3//3\n"
+           "f 1/1/1 2/1/2 3/1/3\n");
+    v = mesh_load_obj(p, &n, err, sizeof err);
+    CHECK(v != NULL);
+    CHECK_EQ(n, 18);
+    if (v) {
+        CHECK(fabsf(v[1 * MESH_FLOATS + 3] + 0.70710678f) < 1e-5f);   /* the first triangle's first corner: vn 1 */
+        CHECK(fabsf(v[2 * MESH_FLOATS + 3] - 0.70710678f) < 1e-5f);   /* its second: vn 2, unit length */
+        float *m = v;                                                 /* the middle: the three averaged */
+        CHECK(fabsf(m[3] * m[3] + m[4] * m[4] + m[5] * m[5] - 1) < 1e-5f && m[4] > 0.1f);
+        CHECK(v[9 * MESH_FLOATS + 6] == 0);                           /* the second face keeps its symbol place */
+        free(v);
+    }
+    put(p, "v 0 0 0\nv 1 0 0\nv 0 1 0\nvn 0 0 1\nf 1//1 2//2 3//1\n");    /* a normal that isn't there */
+    CHECK(mesh_load_obj(p, &n, err, sizeof err) == NULL);
 
     /* broken: a corner that isn't there, words it doesn't know in a face, no faces */
     put(p, "v 0 0 0\nv 1 0 0\nf 1 2 3\n");

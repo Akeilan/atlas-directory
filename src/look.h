@@ -47,6 +47,7 @@ int         look_ink_lines(void);                 /* [look] lines = ink: glows a
  * (only files: folders stay platforms). g_free it. */
 char       *look_mesh(int kind);
 float       look_road_width(void);                /* [look] road_width: roads as ground strips this wide (road.frag) */
+float       look_building_height(void);           /* [look] building_height: a building at least this tall for its width; 0: as laid out */
 float       look_sink(void);                      /* [look] sink: folders sunk this far into the ground, in pits; 0: not */
 int         look_network_underground(void);       /* [look] network = underground (else: sky) */
 /* [carriers] copy / move / download: the model carrying it along the roads,

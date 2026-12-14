@@ -10,7 +10,8 @@ all: atlas
 
 # The Solar look is built in, from looks/solar; other looks are folders like it.
 LOOK    = looks/solar/look.ini $(sort $(wildcard looks/solar/shaders/*))
-LOOKS_SHIPPED = expedition
+LOOKS_SHIPPED = expedition burrows
+LAYOUTS_SHIPPED = radial village
 src/look_builtin.h: $(LOOK) tools/embed.sh
 	tools/embed.sh $(LOOK) > $@
 
@@ -32,8 +33,13 @@ layouts/radial.so: examples/layouts/radial.c src/layout.h src/atlas_layout.h src
 	@mkdir -p layouts
 	$(CC) $(CFLAGS) -fPIC -shared -fvisibility=hidden -o $@ examples/layouts/radial.c -lm
 
+# Village: each folder a village green, its subfolders' round it (goes with the Burrows look)
+layouts/village.so: examples/layouts/village.c src/layout.h src/atlas_layout.h src/tree.h src/look.h
+	@mkdir -p layouts
+	$(CC) $(CFLAGS) -fPIC -shared -fvisibility=hidden -o $@ examples/layouts/village.c -lm
+
 clean:
-	rm -f atlas src/look_builtin.h layouts/city.so layouts/terraces.so layouts/radial.so
+	rm -f atlas src/look_builtin.h layouts/city.so layouts/terraces.so layouts/radial.so layouts/village.so
 	rm -rf tests/bin
 .PHONY: clean
 
@@ -53,7 +59,7 @@ LAYOUT_TEST = tests/test_layout.c tests/check.h src/layout.c src/layout.h src/at
 tests/bin/test_layout: $(LAYOUT_TEST)
 	@mkdir -p tests/bin
 	$(CC) $(CFLAGS) -DCITY_BUILTIN -o $@ tests/test_layout.c src/layout.c src/layouts.c src/tree.c src/look.c $(LDLIBS) -ldl
-tests/bin/test_layout_lib: $(LAYOUT_TEST) layouts/city.so layouts/terraces.so layouts/radial.so
+tests/bin/test_layout_lib: $(LAYOUT_TEST) layouts/city.so layouts/terraces.so layouts/radial.so layouts/village.so
 	@mkdir -p tests/bin
 	$(CC) $(CFLAGS) -DCITY_BUILTIN -DLIB='"layouts/city.so"' -o $@ tests/test_layout.c src/layout.c src/layouts.c src/tree.c src/look.c $(LDLIBS) -ldl
 tests/bin/test_slow: tests/test_slow.c tests/check.h src/slow.c src/slow.h
@@ -62,12 +68,12 @@ tests/bin/test_slow: tests/test_slow.c tests/check.h src/slow.c src/slow.h
 tests/bin/test_trash: tests/test_trash.c tests/check.h src/trash.c src/trash.h
 	@mkdir -p tests/bin
 	$(CC) $(CFLAGS) -o $@ tests/test_trash.c src/trash.c
-tests/bin/test_mesh: tests/test_mesh.c tests/check.h src/mesh.c src/mesh.h $(wildcard looks/expedition/meshes/*.obj) $(wildcard looks/expedition/meshes/carriers/*.obj)
+tests/bin/test_mesh: tests/test_mesh.c tests/check.h src/mesh.c src/mesh.h $(wildcard looks/*/meshes/*.obj) $(wildcard looks/*/meshes/carriers/*.obj)
 	@mkdir -p tests/bin
 	$(CC) $(CFLAGS) -o $@ tests/test_mesh.c src/mesh.c -lm
 
 # put it in your own menu (no root needed)
-install: atlas
+install: atlas $(LAYOUTS_SHIPPED:%=layouts/%.so)
 	install -Dm755 atlas $(HOME)/.local/bin/atlas
 	mkdir -p $(HOME)/.local/share/applications
 	sed 's|^Exec=atlas|Exec=$(HOME)/.local/bin/atlas|' atlas.desktop > $(HOME)/.local/share/applications/atlas.desktop
@@ -81,6 +87,9 @@ install: atlas
 	# the looks that come with Atlas (replaced on each install: make your own under another name)
 	for l in $(LOOKS_SHIPPED); do rm -rf $(HOME)/.local/share/atlas/looks/$$l && mkdir -p $(HOME)/.local/share/atlas/looks/$$l && \
 	  cp -r looks/$$l/look.ini $$(ls -d looks/$$l/shaders looks/$$l/symbols looks/$$l/meshes 2>/dev/null) $(HOME)/.local/share/atlas/looks/$$l/; done
+	# the layouts that come with Atlas (City is built in)
+	mkdir -p $(HOME)/.local/lib/atlas/layouts
+	for l in $(LAYOUTS_SHIPPED); do install -m644 layouts/$$l.so $(HOME)/.local/lib/atlas/layouts/$$l.so; done
 	-update-desktop-database $(HOME)/.local/share/applications
 .PHONY: install
 
