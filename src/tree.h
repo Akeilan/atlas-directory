@@ -40,6 +40,7 @@ typedef struct {
     size_t   names_len, names_cap;
     uint64_t files, dirs, bytes;          /* totals so far */
     uint32_t roots[64], nroots;           /* top folders: node 0 first, then mounted drives */
+    uint32_t gone[64], ngone;             /* top folders whose drive went away: kept to take back when it returns */
 } Tree;
 
 void        tree_init(Tree *t);
@@ -63,6 +64,7 @@ int         tree_within(const Tree *t, uint32_t a, uint32_t b);
 void        tree_add_root(Tree *t, uint32_t i);                 /* a new top folder (a drive) */
 void        tree_drop_root(Tree *t, uint32_t i);                /* its drive went away: out of the picture */
 uint32_t    tree_root_at(const Tree *t, const char *path);      /* the top folder with exactly this path, or NONE */
+uint32_t    tree_revive_root(Tree *t, const char *path);        /* a gone top folder at this path, back in the picture (NONE: none) */
 void        tree_set_alias(uint32_t i, const char *path);       /* what's inside node i is really at path (NULL: no longer) */
 const char *tree_alias(uint32_t i);
 void        tree_set_kind(Tree *t, uint32_t i, int kind);       /* an archive turning into a folder and back */

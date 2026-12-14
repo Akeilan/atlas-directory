@@ -1089,10 +1089,37 @@ static const char *drive_name(const Drive *dv, char *out, size_t n)
     return out;
 }
 
+/* which mount each top folder was read from: one that comes back is the same
+ * folder again, read over, not a second copy */
+static struct { uint32_t root; long long mid; } root_mid[128];
+static int nroot_mid;
+
+static long long *mid_of(uint32_t r)
+{
+    for (int k = 0; k < nroot_mid; k++) if (root_mid[k].root == r) return &root_mid[k].mid;
+    if (nroot_mid == 128) return NULL;
+    root_mid[nroot_mid].root = r; root_mid[nroot_mid].mid = -1;
+    return &root_mid[nroot_mid++].mid;
+}
+
 static uint32_t root_for(const char *mount)     /* a mounted partition's top folder, read the first time */
 {
+    long long mid = slow_net(mount) ? -1 : drives_mount_id(mount);   /* a network share: never asked (it might not answer) */
     uint32_t r = tree_root_at(&tree, mount);
-    return r != NONE ? r : scan_add_root(scanner, &tree, mount);
+    if (r != NONE) {                              /* unmounted and back again between two looks: what it holds may differ */
+        long long *m = mid_of(r);
+        if (m && *m >= 0 && mid >= 0 && *m != mid) {
+            ops_refresh(r);
+            watch_set(&tree, NULL, 0);            /* its watches ended with the old mount: set afresh at the next layout */
+        }
+        if (m) *m = mid;
+        return r;
+    }
+    if ((r = tree_revive_root(&tree, mount)) != NONE) ops_refresh(r);   /* back: the copy kept, brought up to date */
+    else r = scan_add_root(scanner, &tree, mount);
+    long long *m = r != NONE ? mid_of(r) : NULL;
+    if (m) *m = mid;
+    return r;
 }
 
 static float fullness(const Part *q)

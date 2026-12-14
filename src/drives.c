@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -76,6 +77,18 @@ static int parse(char *line, Row *r)               /* KEY="value" KEY="value" ..
         c = end + 1;
     }
     return r->name[0] != 0;
+}
+
+/* the kernel's own number for the mount, never used twice (the one in
+ * mountinfo is handed out again as soon as it's free) */
+long long drives_mount_id(const char *path)
+{
+#ifdef STATX_MNT_ID_UNIQUE
+    struct statx sx;
+    if (statx(AT_FDCWD, path, AT_NO_AUTOMOUNT, STATX_MNT_ID_UNIQUE, &sx) == 0 && (sx.stx_mask & STATX_MNT_ID_UNIQUE))
+        return (long long)sx.stx_mnt_id;
+#endif
+    return -1;
 }
 
 static int mounted_ro(const char *mnt)             /* mounted read-only? (/proc/self/mountinfo) */
