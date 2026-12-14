@@ -28,7 +28,7 @@ PLASTER, WOOD, THATCH, STONE, TURF, DOOR, WINDOW, TRIM, SLATE, PAINT = range(10)
 CANVAS, LEAVES, GLASS, BRICK, IRON, SAIL, FLOWERS, FLAG, GOLD, DARK = range(10, 20)
 SKIN, SHIRT, TROUSERS, HAIR, STRAW, SHINGLE, LOG, SOIL, CREAM, VALANCE = range(20, 30)
 SAILWOOD, BARK, WICKER, BOOT, APPLE, CHEST, CAP = range(30, 37)
-HILL, WATER, WOOL = range(37, 40)
+HILL, WATER, WOOL, ASHLAR = range(37, 41)
 
 TAU = 2 * math.pi
 
@@ -956,6 +956,37 @@ def sheep():
     return m
 
 
+def bridge():
+    """a humpbacked stone bridge: its lane along z, up over an arch and down;
+    the lane under it runs along x, through the arch. Parapets either side."""
+    m = Model()
+    Hd, Ha, A, P, T = 0.62, 0.38, 0.25, 0.5, 0.2           # deck top, arch top, arch half-width, half-width, parapet
+    N = 24
+    zs = [-0.5 + k / N for k in range(N + 1)]
+    def deck(z):                                          # the lane's height along the bridge
+        return Hd * math.cos(math.pi * z) ** 0.7 if abs(z) < 0.5 else 0.0
+    def arch(z):                                          # the arch's underside
+        return Ha * math.sqrt(max(1 - (z / A) ** 2, 0.0)) if abs(z) < A else 0.0
+    W = 0.4                                               # the lane's half-width, inside the parapets
+    for a, b in zip(zs, zs[1:]):
+        # the lane over it: flagstones
+        m.face([(-W, deck(a), a), (W, deck(a), a), (W, deck(b), b), (-W, deck(b), b)], ASHLAR, out=(0, 1, 0))
+        # each side's wall, down to the ground or the arch, and the parapet on it
+        for x, o in ((P, 1), (-P, -1)):
+            m.face([(x, arch(a), a), (x, arch(b), b), (x, deck(b) + T, b), (x, deck(a) + T, a)], ASHLAR, out=(o, 0, 0))
+            xi = W * o
+            m.face([(xi, deck(a), a), (xi, deck(b), b), (xi, deck(b) + T, b), (xi, deck(a) + T, a)], ASHLAR, out=(-o, 0, 0))
+            m.face([(xi, deck(a) + T, a), (x, deck(a) + T, a), (x, deck(b) + T, b), (xi, deck(b) + T, b)], ASHLAR, out=(0, 1, 0))
+        # the arch's underside, the width of the bridge
+        if abs(a) < A and abs(b) < A or (abs(a) <= A and abs(b) <= A):
+            m.face([(-P, arch(a), a), (P, arch(a), a), (P, arch(b), b), (-P, arch(b), b)], ASHLAR, out=(0, -1, 0))
+    # the parapets' ends
+    for z, o in ((-0.5, -1), (0.5, 1)):
+        for x0, x1 in ((W, P), (-P, -W)):
+            m.face([(x0, 0, z), (x1, 0, z), (x1, T, z), (x0, T, z)], ASHLAR, out=(0, 0, o))
+    return m
+
+
 SCENERY = [
     ("oak", oak, "an oak"),
     ("appletree", appletree, "an apple tree"),
@@ -964,6 +995,7 @@ SCENERY = [
     ("rocks", rocks, "boulders"),
     ("pond", pond, "a pond"),
     ("sheep", sheep, "a sheep"),
+    ("bridge", bridge, "a stone bridge where two lanes cross"),
 ]
 
 BUILDINGS = [

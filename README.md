@@ -404,7 +404,7 @@ windmills (their sails turn while you look about), code glasshouses full of
 tomatoes, music a village hall, videos a striped show tent, everything else a
 garden shed. Each door is painted the file's colour, with its symbol on it.
 Folders are gardens behind dry-stone walls with flower borders; the roads are
-dirt lanes; a drive's gauge is a cabbage patch, filling with tomatoes when the
+dirt lanes, with a humpbacked stone bridge wherever one crosses another; a drive's gauge is a cabbage patch, filling with tomatoes when the
 drive is nearly full. Round the village the meadow rolls into hills, with
 groves of oaks and apple trees, bushes, boulders, ponds, and sheep grazing in
 the clearings. Copies are carried by villagers with baskets, moves by
@@ -433,8 +433,9 @@ a layout is a program: install only ones you trust.
 
 `make install` also installs **Radial** (the drives in a ring round the
 computer, each folder's subfolders in the ring beyond it) and **Village**
-(each folder a village green, its subfolders' greens round it, winding lanes
-between; made for Burrows).
+(each folder a village green, turned to face its parent, its subfolders'
+greens round it, winding lanes between, a round town square in the middle;
+made for Burrows).
 
 ## A network drive that stops answering
 

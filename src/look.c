@@ -367,6 +367,21 @@ char *look_carrier(int which)
     return p;
 }
 
+char *look_bridge(void)
+{
+    char *name = dir && mine ? g_key_file_get_string(mine, "look", "bridge", NULL) : NULL;
+    if (!name) return NULL;
+    char *file = g_strdup_printf("%s.obj", g_strstrip(name));
+    char *p = g_build_filename(dir, "meshes", "scenery", file, NULL);
+    g_free(file);
+    if (!g_file_test(p, G_FILE_TEST_IS_REGULAR)) {
+        fprintf(stderr, "atlas: look %s: [look] bridge = %s: there's no %s\n", id_, name, p);
+        g_free(p); p = NULL;
+    }
+    g_free(name);
+    return p;
+}
+
 int look_scenery(char **paths, float (*spec)[4], int max)
 {
     if (!dir || !mine || !g_key_file_has_group(mine, "scenery")) return 0;

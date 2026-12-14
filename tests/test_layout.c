@@ -231,7 +231,8 @@ int main(void)
         free(s.boxes); free(s.lines); free(s.beams); free(s.dbeams); free(s.dirs); free(s.groups);
     }
     /* Village, the Burrows look's layout: it loads, its boxes agree with their
-     * nodes, no two folders' greens overlap, and the way by lane from the start
+     * nodes, no two folders' greens overlap, the computer's square is round
+     * (one box bent all the way round), and the way by lane from the start
      * folder to the deepest folder runs along its lanes */
     CHECK_EQ(layout_use("layouts/village.so"), 0);
     CHECK_STR(layout_id(), "village");
@@ -250,10 +251,11 @@ int main(void)
         }
         CHECK(drawn > 0);
         CHECK_EQ(agree, drawn);
+        /* (each green is turned to face its parent: none overlaps, however turned) */
         for (uint32_t i = 0; i < s.ndirs; i++)
             for (uint32_t j = i + 1; j < s.ndirs; j++) {
                 const Node *a = &t.n[s.dirs[i]], *b = &t.n[s.dirs[j]];
-                CHECK(fabsf(a->x - b->x) * 2 >= a->w + b->w || fabsf(a->z - b->z) * 2 >= a->d + b->d);
+                CHECK(hypotf(a->x - b->x, a->z - b->z) >= (hypotf(a->w, a->d) + hypotf(b->w, b->d)) / 2);
             }
         uint32_t deep = 0;
         int dd = 0;
@@ -287,6 +289,11 @@ int main(void)
         CHECK_EQ(on_road + inside, m - 2);
         CHECK(on_road > 0);
         CHECK_EQ(layout_way(&t, &s, NULL, 0, deep, 0, way, 4000), 0);   /* only outwards */
+        int round_sq = 0;
+        for (uint32_t b = 0; b < s.nboxes; b++)
+            if (s.boxes[b].id == HUB_ID && s.boxes[b].a == 128 && fabsf(s.boxes[b].w * s.boxes[b].bend - 6.2831853f) < 1e-3f) round_sq = 1;
+        CHECK(round_sq);
+
         free(s.boxes); free(s.lines); free(s.beams); free(s.dbeams); free(s.dirs); free(s.groups);
     }
     return check_done("layout lib");

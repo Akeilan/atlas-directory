@@ -317,7 +317,13 @@ put as folders open and close, and never on a folder, a file, a road or each
 other; the biggest go down first. They can't be clicked, and the desktop
 doesn't have them.
 
-In the shaders they're boxes with `col.a` = 246; their `col.rgb` is random, a
+**Bridges.** `[look] bridge = bridge` names a model in `meshes/scenery/`
+that Atlas stands wherever one road crosses another (not where a road starts
+or ends on another): its length (z) along one road, the other passing under
+it along x. Burrows' is a humpbacked bridge of dressed stone, its lane over an
+arch, parapets either side.
+
+In the shaders they (and bridges) are boxes with `col.a` = 246; their `col.rgb` is random, a
 seed for making each one a little different. Burrows' `box.frag` paints its
 hills with the same meadow as `grid.frag`, so they rise out of the ground with
 no seam, and its `box.vert` stirs the trees' leaves.

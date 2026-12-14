@@ -279,7 +279,8 @@ Surf material(float m, vec2 ab, vec3 L, vec3 n, vec3 kind, float seed){
   } else if (m < 36.5) { s.alb = vec3(0.26, 0.34, 0.55); s.hard = false;
   } else if (m < 37.5) {                                            // a hill: the meadow itself, shaded by its slope
     vec3 up = lit(vec3(1.0), vec3(0.0, 1.0, 0.0), 1.0), here = lit(vec3(1.0), n, 1.0);
-    s.alb = meadow_g(wpos.xz)*clamp(here/up, 0.6, 1.25);
+    vec3 sh = mix(vec3(1.0), clamp(here/up, 0.75, 1.2), 0.55);
+    s.alb = meadow_g(wpos.xz)*sh*(1.0 + 0.10*smoothstep(0.3, 1.0, lpos.y/0.13));   // a little brighter on the crest
     s.emit = 1.0; s.hard = false;
   } else if (m < 38.5) {                                            // still water: the sky in it, ripples, shallows
     vec3 v = normalize(eye - wpos);
@@ -290,9 +291,19 @@ Surf material(float m, vec2 ab, vec3 L, vec3 n, vec3 kind, float seed){
     vec3 c = mix(deep, L_BACKGROUND*1.08, fr*0.8);
     c += vec3(0.9, 0.95, 0.9)*smoothstep(0.78, 0.9, rip)*0.12;
     s.alb = c; s.emit = 1.0; s.shine = 1.0; s.hard = false;
-  } else {                                                          // wool: curly, cream
+  } else if (m < 39.5) {                                            // wool: curly, cream
     float curl = vn3(L*70.0 + seed)*0.6 + vn3(L*150.0)*0.4;
     s.alb = vec3(0.93, 0.90, 0.82)*(0.82 + 0.25*curl); s.hard = false;
+  } else {                                                          // dressed stone in courses: a bridge
+    vec2 q = vec2(fp.x/0.34, L.y/0.15);
+    q.x += 0.5*mod(floor(q.y), 2.0);
+    vec2 f = fract(q), k = floor(q);
+    vec3 c = mix(vec3(0.70, 0.66, 0.58), vec3(0.80, 0.76, 0.66), h2(k))*(0.92 + 0.1*vn2(fp*20.0));
+    float mortar = max(aa(min(f.x, 1.0 - f.x), 0.05), aa(min(f.y, 1.0 - f.y), 0.09));
+    c = mix(c, vec3(0.86, 0.82, 0.72), mortar*0.7);
+    c *= mix(0.85, 1.0, smoothstep(0.0, 0.25, min(f.y, 1.0 - f.y)));
+    c = mix(c, vec3(0.36, 0.48, 0.22), smoothstep(0.15, 0.0, L.y)*0.5*vn2(fp*6.0));   // moss low down
+    s.alb = c;
   }
   return s;
 }
@@ -393,7 +404,31 @@ void main(){
   vec3 alb;
   float emit = 0.0;
   bool hard = true;
-  if (platform) {                                                    // a folder's garden
+  if (platform && id == 0xfffffffdu && sz.x > 2.5*sz.z) {           // the computer's round town square, cobbled
+    if (vn.y > 0.5) {
+      float R = sz.z, r = R*(1.0 - lpos.z), ang = lpos.x*6.2831853;
+      float rim = R - 0.42;
+      vec3 c;
+      if (r > rim) {                                                 // kerb stones round its edge
+        float k = ang*R/0.7, f = fract(k), g = (r - rim)/0.42;
+        c = mix(vec3(0.62, 0.58, 0.52), vec3(0.74, 0.70, 0.62), h1(floor(k)));
+        c *= mix(0.55, 1.0, smoothstep(0.0, 0.08, f)*smoothstep(1.0, 0.92, f)*smoothstep(0.0, 0.1, g)*smoothstep(1.0, 0.9, g));
+      } else {                                                       // cobbles in rings, a rosette in the middle
+        float ring = floor(r/0.3), fr = fract(r/0.3);
+        float n = max(floor(6.2831853*max(ring, 0.5)*0.3/0.34), 4.0);
+        float k = ang/6.2831853*n + h1(ring)*7.0, f = fract(k);
+        float id2 = floor(k) + ring*31.0;
+        vec3 a1 = vec3(0.66, 0.62, 0.56), a2 = vec3(0.56, 0.52, 0.47);
+        if (mod(ring, 4.0) == 2.0) { a1 = vec3(0.72, 0.58, 0.44); a2 = vec3(0.62, 0.48, 0.36); }   // a warm band now and then
+        c = mix(a1, a2, h1(id2))*(0.9 + 0.12*vn2(wpos.xz*9.0));
+        float m = smoothstep(0.0, 0.12, fr)*smoothstep(1.0, 0.88, fr)*smoothstep(0.0, 0.1, f)*smoothstep(1.0, 0.9, f);
+        c *= mix(0.5, 1.0, m);
+        c = mix(c, vec3(0.32, 0.45, 0.20), (1.0 - m)*0.35*step(0.6, vn2(wpos.xz*2.3)));   // moss between some
+      }
+      alb = c;
+    } else alb = stone(uv, 7.0);
+    hard = false;
+  } else if (platform) {                                             // a folder's garden
     alb = vn.y > 0.5 ? garden_top(uv, ext, id == hover) : wall(uv, ext);
     hard = vn.y < 0.5;
   } else if (abs(a255 - 251.0) < 0.5) {                              // a drive's meadow

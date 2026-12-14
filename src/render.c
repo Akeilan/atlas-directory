@@ -108,6 +108,8 @@ static int scen_mesh[SCENERY], nscen;
 static float scen_spec[SCENERY][4];            /* per 1000 square units; smallest, largest width; where */
 static uint32_t scen_at[SCENERY], scen_n[SCENERY];
 static GLuint scen_vbo;
+static int bridge_mesh;                        /* [look] bridge: its model, 0: none */
+static uint32_t bridge_at, bridge_n;           /* the bridges, after the scenery in scen_vbo */
 static float last_eye[3], last_fs = 1e9f, last_fr = 1;   /* as the scene was last drawn: for what's drawn over it */
 static GLint ru2_vp, ru2_eye, ru2_fog, ru2_col, ru2_t, ru2_clip, lu_clip;
 static GLsizei nroadv;
@@ -376,6 +378,27 @@ static void load_meshes(void)
         paths[nmeshes] = sp[k];
         memcpy(scen_spec[nscen], spec[k], sizeof spec[k]);
         scen_mesh[nscen++] = nmeshes++;
+    }
+    bridge_mesh = 0;                            /* the bridge where roads cross */
+    char *bp = look_bridge();
+    if (bp) {
+        char err[200];
+        int n = 0;
+        float *v = nmeshes < MESHES ? mesh_load_obj(bp, &n, err, sizeof err) : NULL;
+        if (!v) {
+            fprintf(stderr, "atlas: look %s: %s: %s; no bridges\n", look_id(), bp, nmeshes < MESHES ? err : "too many models");
+            g_free(bp);
+        } else {
+            Mesh *m = &meshes[nmeshes];
+            glGenBuffers(1, &m->vbo);
+            glBindBuffer(GL_ARRAY_BUFFER, m->vbo);
+            glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)n * MESH_FLOATS * (GLsizeiptr)sizeof(float), v, GL_STATIC_DRAW);
+            free(v);
+            m->n = n;
+            mesh_arrays(m);
+            paths[nmeshes] = bp;
+            bridge_mesh = nmeshes++;
+        }
     }
     for (int j = 0; j < MESHES; j++) g_free(paths[j]);
 }
@@ -807,13 +830,115 @@ static float grove(float x, float z)
     return (a + (b - a) * u) + ((c + (d - c) * u) - (a + (b - a) * u)) * v;
 }
 
+/* ---- where roads cross ---- */
+
+/* a point, as a key: to find where roads meet end to end */
+static uint64_t pkey(const Vec3 *p)
+{
+    int32_t x = (int32_t)lroundf(p->x * 500.0f), z = (int32_t)lroundf(p->z * 500.0f);
+    return ((uint64_t)(uint32_t)x << 32) | (uint32_t)z;
+}
+static int by_key(const void *a, const void *b)
+{
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return x < y ? -1 : x > y;
+}
+/* how many road pieces end at p (keys sorted) */
+static int ends_at(const uint64_t *keys, uint32_t n, uint64_t k)
+{
+    uint32_t lo = 0, hi = n;
+    while (lo < hi) { uint32_t m = (lo + hi) / 2; if (keys[m] < k) lo = m + 1; else hi = m; }
+    int c = 0;
+    while (lo < n && keys[lo] == k) { c++; lo++; }
+    return c;
+}
+
+/* Where one road crosses another (each going on past the other: not where a
+ * road starts or ends on another, not where pieces of one road meet), a
+ * bridge: its length along the first, over the second. On the ground only.
+ * Writes at most max into out; how many. */
+static uint32_t crossings(const Scene *s, Box *out, uint32_t max)
+{
+    uint32_t nseg = s->nlines / 2;
+    if (nseg < 2 || !max) return 0;
+    uint64_t *keys = malloc((size_t)nseg * 2 * sizeof *keys);
+    if (!keys) return 0;
+    for (uint32_t i = 0; i < nseg * 2; i++) keys[i] = pkey(&s->lines[i]);
+    qsort(keys, (size_t)nseg * 2, sizeof *keys, by_key);
+    /* the pieces in a grid of cells, each in every cell its box touches */
+    float x0 = 1e30f, z0 = 1e30f, x1 = -1e30f, z1 = -1e30f;
+    for (uint32_t i = 0; i < nseg * 2; i++) {
+        x0 = fminf(x0, s->lines[i].x); x1 = fmaxf(x1, s->lines[i].x);
+        z0 = fminf(z0, s->lines[i].z); z1 = fmaxf(z1, s->lines[i].z);
+    }
+    float cell = 4.0f;
+    while (((x1 - x0) / cell + 1) * ((z1 - z0) / cell + 1) > 1e6f) cell *= 2;
+    int gw = (int)((x1 - x0) / cell) + 1, gh = (int)((z1 - z0) / cell) + 1;
+    uint32_t *count = calloc((size_t)gw * gh + 1, sizeof *count), *list = NULL, total = 0;
+    for (int pass = 0; pass < 2 && count; pass++) {
+        for (uint32_t i = 0; i < nseg; i++) {
+            const Vec3 *a = &s->lines[2 * i], *b = &s->lines[2 * i + 1];
+            if (a->y > 30 || b->y > 30) continue;
+            int i0 = (int)((fminf(a->x, b->x) - x0) / cell), i1 = (int)((fmaxf(a->x, b->x) - x0) / cell);
+            int j0 = (int)((fminf(a->z, b->z) - z0) / cell), j1 = (int)((fmaxf(a->z, b->z) - z0) / cell);
+            for (int j = j0; j <= j1; j++)
+                for (int k = i0; k <= i1; k++) {
+                    if (pass == 0) count[j * gw + k + 1]++;
+                    else list[count[j * gw + k]++] = i;
+                }
+        }
+        if (pass == 0) {
+            for (int c = 1; c <= gw * gh; c++) count[c] += count[c - 1];
+            total = count[gw * gh];
+            list = malloc((total ? total : 1) * sizeof *list);
+            if (!list) break;
+        } else for (int c = gw * gh; c > 0; c--) count[c] = count[c - 1];
+    }
+    uint32_t n = 0;
+    if (count && list) count[0] = 0;
+    for (int c = 0; count && list && c < gw * gh && n < max; c++)
+        for (uint32_t p = count[c]; p < count[c + 1] && n < max; p++)
+            for (uint32_t q = p + 1; q < count[c + 1] && n < max; q++) {
+                uint32_t A = list[p], B = list[q];
+                const Vec3 *a = &s->lines[2 * A], *b = &s->lines[2 * A + 1], *c2 = &s->lines[2 * B], *d = &s->lines[2 * B + 1];
+                uint64_t ka = pkey(a), kb = pkey(b), kc = pkey(c2), kd = pkey(d);
+                if (ka == kc || ka == kd || kb == kc || kb == kd) continue;   /* one road's pieces, end to end */
+                float rx = b->x - a->x, rz = b->z - a->z, sx = d->x - c2->x, sz = d->z - c2->z;
+                float den = rx * sz - rz * sx;
+                if (fabsf(den) < 1e-6f) continue;
+                float qx = c2->x - a->x, qz = c2->z - a->z;
+                float t = (qx * sz - qz * sx) / den, u = (qx * rz - qz * rx) / den;
+                if (t < 0 || t > 1 || u < 0 || u > 1) continue;
+                float px = a->x + rx * t, pz = a->z + rz * t;
+                if ((int)((px - x0) / cell) + (int)((pz - z0) / cell) * gw != c) continue;   /* found in its own cell only */
+                /* where a road starts or ends: no bridge (a junction) */
+                const Vec3 *e[4] = {a, b, c2, d};
+                uint64_t ke[4] = {ka, kb, kc, kd};
+                int junction = 0;
+                for (int k = 0; k < 4 && !junction; k++)
+                    if (hypotf(e[k]->x - px, e[k]->z - pz) < road_w * 0.75f && ends_at(keys, nseg * 2, ke[k]) == 1) junction = 1;
+                if (junction) continue;
+                int dup = 0;
+                for (uint32_t k = 0; k < n && !dup; k++) dup = hypotf(out[k].x - px, out[k].z - pz) < road_w * 2.5f;
+                if (dup) continue;
+                float la = sqrtf(rx * rx + rz * rz), lb = sqrtf(sx * sx + sz * sz);
+                float sn = fabsf(den) / (la * lb);                          /* how square they cross */
+                float y = a->y < 0.5f ? 0 : a->y - 0.12f;
+                float len = road_w * fmaxf(3.2f, 2.0f / fmaxf(sn, 0.45f));
+                out[n++] = (Box){px, y, pz, road_w * 1.35f, road_w, len, 200, 200, 200, 246, SCENERY_ID, atan2f(rx, rz), 0};
+            }
+    free(count); free(list); free(keys);
+    return n;
+}
+
 /* Scatter the look's scenery over the ground round what's laid out: on a grid
  * fixed to the world (so it stays put as folders open and close), jittered,
  * in groves, never on anything, a road, or another one. The biggest first. */
 static void scatter(const Scene *s)
 {
     for (int k = 0; k < SCENERY; k++) scen_at[k] = scen_n[k] = 0;
-    if (!nscen || desktop || !s->nboxes || !(s->maxx > s->minx)) return;
+    bridge_at = bridge_n = 0;
+    if ((!nscen && !bridge_mesh) || desktop || !s->nboxes || !(s->maxx > s->minx)) return;
     float hi_w = 0;
     for (int k = 0; k < nscen; k++) hi_w = fmaxf(hi_w, scen_spec[k][2]);
     float pad = 30 + hi_w;
@@ -852,7 +977,29 @@ static void scatter(const Scene *s)
     for (int k = 0; k < nscen; k++) ord[k] = k;
     for (int i = 1; i < nscen; i++)
         for (int j = i; j > 0 && scen_spec[ord[j]][2] > scen_spec[ord[j - 1]][2]; j--) { int t = ord[j]; ord[j] = ord[j - 1]; ord[j - 1] = t; }
+    /* how far each cell is from what's laid out (a chamfer pass each way): the
+     * scenery thins out away from the village, so it has no edge of its own */
+    float *far_ = malloc((size_t)tw * (size_t)th * sizeof *far_);
+    if (far_) {
+        for (int c = 0; c < tw * th; c++) far_[c] = taken[c] ? 0 : 1e9f;
+        const float d1 = tc, d2 = tc * 1.4142f;
+        for (int j = 0; j < th; j++)
+            for (int i = 0; i < tw; i++) {
+                float *f = &far_[j * tw + i];
+                if (i > 0) *f = fminf(*f, f[-1] + d1);
+                if (j > 0) { *f = fminf(*f, f[-tw] + d1); if (i > 0) *f = fminf(*f, f[-tw - 1] + d2); if (i < tw - 1) *f = fminf(*f, f[-tw + 1] + d2); }
+            }
+        for (int j = th - 1; j >= 0; j--)
+            for (int i = tw - 1; i >= 0; i--) {
+                float *f = &far_[j * tw + i];
+                if (i < tw - 1) *f = fminf(*f, f[1] + d1);
+                if (j < th - 1) { *f = fminf(*f, f[tw] + d1); if (i < tw - 1) *f = fminf(*f, f[tw + 1] + d2); if (i > 0) *f = fminf(*f, f[tw - 1] + d2); }
+            }
+    }
     uint32_t n = 0;
+    Box *br = bridge_mesh ? malloc(4096 * sizeof *br) : NULL;
+    uint32_t nbr = br ? crossings(s, br, 4096) : 0;
+    for (uint32_t k = 0; k < nbr; k++) take_disc(br[k].x, br[k].z, br[k].d / 2 + M);
     for (int o = 0; o < nscen; o++) {
         int k = ord[o];
         float dens = scen_spec[k][0], lo = scen_spec[k][1], hi = scen_spec[k][2];
@@ -871,6 +1018,12 @@ static void scatter(const Scene *s)
                 }
                 float w = lo + (hi - lo) * unit(hash3(j, i, h));
                 int big = w > 5;
+                if (far_) {                                /* fewer and fewer away from the village */
+                    int ci = (int)((x - tx0) / tc), cj = (int)((z - tz0) / tc);
+                    float dd = ci >= 0 && cj >= 0 && ci < tw && cj < th ? far_[cj * tw + ci] : 1e9f;
+                    float edge_ = pad - hi * 0.5f, keep = 1.0f - (dd - edge_ * 0.25f) / (edge_ * 0.75f);
+                    if (unit(hash3(i, j, h ^ 0x77u)) > keep) continue;
+                }
                 if (!free_disc(x, z, big ? w * 0.5f : w * 0.42f)) continue;
                 take_disc(x, z, big ? w * 0.36f : w * 0.3f);
                 uint32_t t = hash3(i, j, h ^ 0xabcdu);
@@ -880,16 +1033,21 @@ static void scatter(const Scene *s)
             }
         scen_n[k] = n - scen_at[k];
     }
+    bridge_at = n;                                         /* and the bridges after them */
+    for (uint32_t k = 0; k < nbr && n < SCENERY_MAX; k++) out[n++] = br[k];
+    bridge_n = n - bridge_at;
+    free(br);
     if (!scen_vbo) glGenBuffers(1, &scen_vbo);
     glBindBuffer(GL_ARRAY_BUFFER, scen_vbo);
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(n ? n : 1) * (GLsizeiptr)sizeof(Box), n ? out : NULL, GL_STATIC_DRAW);
     free(out);
+    free(far_);
     free(taken); taken = NULL;
 }
 
 static void draw_scenery(Mat4 vp, const float eye[3], float fs, float fr)
 {
-    if (!nscen || desktop || !scen_vbo) return;
+    if ((!nscen && !bridge_n) || desktop || !scen_vbo) return;
     glUseProgram(box_prog);
     glUniformMatrix4fv(bu_vp, 1, GL_FALSE, vp.m);
     glUniform3fv(bu_eye, 1, eye);
@@ -905,6 +1063,14 @@ static void draw_scenery(Mat4 vp, const float eye[3], float fs, float fr)
         glDisableVertexAttribArray(6);
         glVertexAttribI1i(6, -1);
         glDrawArraysInstanced(GL_TRIANGLES, 0, meshes[scen_mesh[k]].n, (GLsizei)scen_n[k]);
+    }
+    if (bridge_n && bridge_mesh < nmeshes) {
+        glUniform1i(bu_mesh, bridge_mesh);
+        glBindVertexArray(meshes[bridge_mesh].vao);
+        instance_attribs_from(scen_vbo, bridge_at);
+        glDisableVertexAttribArray(6);
+        glVertexAttribI1i(6, -1);
+        glDrawArraysInstanced(GL_TRIANGLES, 0, meshes[bridge_mesh].n, (GLsizei)bridge_n);
     }
 }
 

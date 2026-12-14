@@ -61,6 +61,10 @@ char       *look_carrier(int which);
  * open (2: in the clearings). Fills paths (g_free each) and spec, at most max;
  * how many. */
 int         look_scenery(char **paths, float (*spec)[4], int max);
+/* [look] bridge = <name>: where two roads cross, one goes over the other on
+ * this model (meshes/scenery/<name>.obj: its length along z, the road under it
+ * along x), or NULL: they just cross. g_free it. */
+char       *look_bridge(void);
 const char *look_font(void);                   /* a font file, or a fontconfig name */
 const char *look_symbol_font(int *bold);       /* a font family, for cairo */
 char       *look_symbol(const char *shape);    /* the look's own svg for a shape, or NULL; free it */

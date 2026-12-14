@@ -8,8 +8,11 @@
  * lane runs in a circle round its green, and short ones out from it to each.
  * The way in, from the folder's own parent, is kept clear.
  *
+ * Each green is turned to face the lane coming in from its parent, square to
+ * the circle it stands on, its buildings' doors facing that way.
+ *
  * The places (each drive's partitions, each place on the network) stand round
- * the computer in the middle the same way, the start folder's at the back,
+ * the computer, a round town square in the middle, the same way, the start folder's at the back,
  * facing you across the computer. A drive's place has a patch of meadow
  * under its green, with its gauge on the side facing the computer; the
  * network's places stand up on hills (HILL_Y high), a lane up onto each.
@@ -107,6 +110,7 @@ static float *dist, *rel;            /* by node: how far from its parent, at wha
 static float *onring;                /* by node: the ring lane round its parent it stands beside (0: a lane of its own) */
 static float *outer;                 /* by node: its own outermost ring lane (0: none) */
 static float *wide;                  /* by node: half the angle its wedge takes */
+static float *yaw_of;                /* by node: its green's turn (radians from +z towards +x): its +z side faces its parent */
 static uint32_t cap_n;
 
 /* how far from the middle a lane at angle a leaves a w x d green */
@@ -116,6 +120,12 @@ static float edge(float w, float d, float a)
     float tx = dx > 1e-5f ? w / 2 / dx : 1e30f, tz = dz > 1e-5f ? d / 2 / dz : 1e30f;
     return fminf(tx, tz);
 }
+
+/* (lx, lz) on a green turned by yaw, from its middle: where it is in the world */
+static float rot_x(float lx, float lz, float yaw) { return lx * cosf(yaw) + lz * sinf(yaw); }
+static float rot_z(float lx, float lz, float yaw) { return -lx * sinf(yaw) + lz * cosf(yaw); }
+/* the turn that faces a green's +z side at angle back (towards its parent) */
+static float facing(float back) { return wrap((float)M_PI - back); }
 
 /* the green's own circle: its corners */
 static float own(const Node *n) { return sqrtf(n->w * n->w + n->d * n->d) / 2; }
@@ -330,7 +340,7 @@ static int lane(const Tree *t, uint32_t p, uint32_t c, float px, float pz, float
 {
     const Node *P = &t->n[p], *C = &t->n[c];
     float cx = px + D * dirx(a), cz = pz + D * dirz(a);
-    float e1 = edge(C->w, C->d, a + (float)M_PI), ex = cx - e1 * dirx(a), ez = cz - e1 * dirz(a);
+    float e1 = C->d / 2, ex = cx - e1 * dirx(a), ez = cz - e1 * dirz(a);   /* (it faces this way: its front edge) */
     float o1 = outer[c] > e1 ? outer[c] : e1, tx = cx - o1 * dirx(a), tz = cz - o1 * dirz(a);
     float side = (c & 1) ? 1.0f : -1.0f, sx, sz, amp;
     int n = 1, skip = 0;
@@ -346,7 +356,7 @@ static int lane(const Tree *t, uint32_t p, uint32_t c, float px, float pz, float
         amp = 0;
         skip = 1;                                        /* (the ring's last point is where it starts) */
     } else {
-        float e0 = edge(P->w, P->d, a);
+        float e0 = edge(P->w, P->d, a + yaw_of[p]);
         sx = px + e0 * dirx(a); sz = pz + e0 * dirz(a);
         amp = amp_of(D - o1, half, reach[c]);
     }
@@ -382,9 +392,10 @@ static void place(Tree *t, Scene *s, uint32_t i, float x, float z, float back, i
     n->ox = n->oz = 0;
     n->span = 2 * reach[i];
     back_of[i] = back;
+    float yw = yaw_of[i] = facing(back);
     uint8_t rgb[3];
     H->kind_colour(n, rgb);
-    box(s, x, y, z, n->w, PLATFORM_H, n->d, rgb, 128, i);
+    box(s, x, y, z, n->w, PLATFORM_H, n->d, rgb, 128, i)->yaw = yw;
     grow((void **)&s->dirs, &s->cap_dirs, s->ndirs + 1, sizeof *s->dirs);
     s->dirs[s->ndirs++] = i;
 
@@ -396,10 +407,12 @@ static void place(Tree *t, Scene *s, uint32_t i, float x, float z, float back, i
         fn->w = fn->d = foot(fn);
         fn->h = height(fn);
         fn->arm = 0;
-        fn->x = x - n->w / 2 + MARGIN + cell * ((float)(k % cols) + 0.5f);
-        fn->z = z - n->d / 2 + MARGIN + cell * ((float)(k / cols) + 0.5f);
+        float lx = -n->w / 2 + MARGIN + cell * ((float)(k % cols) + 0.5f);
+        float lz = -n->d / 2 + MARGIN + cell * ((float)(k / cols) + 0.5f);
+        fn->x = x + rot_x(lx, lz, yw);
+        fn->z = z + rot_z(lx, lz, yw);
         H->kind_colour(fn, rgb);
-        box(s, fn->x, y + PLATFORM_H, fn->z, fn->w, fn->h, fn->d, rgb, 255, f[k]);
+        box(s, fn->x, y + PLATFORM_H, fn->z, fn->w, fn->h, fn->d, rgb, 255, f[k])->yaw = yw;
     }
     if (!open_under(t, i, depth)) return;
 
@@ -428,8 +441,7 @@ static void place(Tree *t, Scene *s, uint32_t i, float x, float z, float back, i
 /* ---- the places round the computer -------------------------------------------------- */
 
 #define MAX_PLACES 64
-#define HUB_W 6.0f
-#define HUB_D 4.0f
+#define HUB_R 4.2f                   /* the town square round the computer */
 typedef struct {
     int      isl, part;
     uint32_t root;                   /* its folder, or NONE: a base to click to mount it */
@@ -449,49 +461,54 @@ static void dress_place(Scene *s, Island *is, int k, const Place *q)
 {
     const uint8_t *ink = H->colour(is->offline ? LK_DRIVE_OFFLINE : LK_DRIVE), *alert = H->colour(LK_ALERT);
     int p = q->part;
-    float y = q->hill ? HILL_Y : 0, back = q->a + (float)M_PI;
-    float e = edge(q->w, q->d, back);
-    float x0 = q->x - q->w / 2 - ISLE, x1 = q->x + q->w / 2 + ISLE, z0 = q->z - q->d / 2 - ISLE, z1 = q->z + q->d / 2 + ISLE;
+    float y = q->hill ? HILL_Y : 0, back = q->a + (float)M_PI, yw = facing(back);
+    /* in the green's own frame: x across, +z towards the computer */
+    float lx0 = -q->w / 2 - ISLE, lx1 = q->w / 2 + ISLE, lz0 = -q->d / 2 - ISLE, lz1 = q->d / 2 + ISLE;
     if (is->full[p] >= 0) {                              /* the gauge, across the way in, in front of the green */
-        float f = fminf(is->full[p], 1), gl = fminf(q->w, q->d) * 0.8f + 1.0f, gr = e + 1.3f;
-        float gx = q->x + gr * dirx(back), gz = q->z + gr * dirz(back), yaw = -back;
+        float f = fminf(is->full[p], 1), gl = fminf(q->w, q->d) * 0.8f + 1.0f, gr = q->d / 2 + 1.3f;
+        float gx = q->x + gr * dirx(back), gz = q->z + gr * dirz(back), gy = -back;
         Box *g = box(s, gx, y, gz, gl, 0.1f, 0.6f, ink, 250, DRV_ID(k, p, DW_GAUGE));
-        g->yaw = yaw;
+        g->yaw = gy;
         if (f > 0.004f) {
             float off = -gl / 2 + gl * f / 2;               /* from its left end, seen from the computer */
             float ox = cosf(back) * off, oz = sinf(back) * off;
             Box *b = box(s, gx + ox, y, gz + oz, gl * f, 0.18f, 0.6f, f > 0.9f ? alert : ink, 255, DRV_ID(k, p, DW_GAUGE));
-            b->yaw = yaw;
+            b->yaw = gy;
         }
-        for (int sgn = -1; sgn <= 1; sgn += 2) {        /* the meadow out round it */
-            float cx = gx + sgn * cosf(back) * (gl / 2 + 0.8f), cz = gz + sgn * sinf(back) * (gl / 2 + 0.8f);
-            float fx = gx + dirx(back) * 1.2f, fz = gz + dirz(back) * 1.2f;
-            x0 = fminf(x0, fminf(cx, fx)); x1 = fmaxf(x1, fmaxf(cx, fx));
-            z0 = fminf(z0, fminf(cz, fz)); z1 = fmaxf(z1, fmaxf(cz, fz));
-        }
+        lx0 = fminf(lx0, -gl / 2 - 0.8f); lx1 = fmaxf(lx1, gl / 2 + 0.8f);   /* the meadow out round it */
+        lz1 = fmaxf(lz1, gr + 1.2f);
     }
-    float cy = y + (q->root != NONE ? PLATFORM_H : 0.02f), bx = q->x + q->w / 2 - 0.7f, bz = q->z + q->d / 2 - 0.7f;
+    float cy = y + (q->root != NONE ? PLATFORM_H : 0.02f), bl = q->w / 2 - 0.7f, bz = -q->d / 2 + 0.7f;
     if (is->eject == p) {
-        box(s, bx, cy, bz, 0.95f, 0.22f, 0.95f, ink, 255, DRV_ID(k, p, DW_EJECT));
-        bx -= 1.2f;
+        box(s, q->x + rot_x(bl, bz, yw), cy, q->z + rot_z(bl, bz, yw), 0.95f, 0.22f, 0.95f, ink, 255, DRV_ID(k, p, DW_EJECT))->yaw = yw;
+        bl -= 1.2f;
     }
-    if (is->mark[p]) box(s, bx, cy, bz, 0.95f, 0.22f, 0.95f, ink, 255, DRV_ID(k, p, is->mark[p]));
+    if (is->mark[p]) box(s, q->x + rot_x(bl, bz, yw), cy, q->z + rot_z(bl, bz, yw), 0.95f, 0.22f, 0.95f, ink, 255, DRV_ID(k, p, is->mark[p]))->yaw = yw;
+    float x0 = 1e30f, x1 = -1e30f, z0 = 1e30f, z1 = -1e30f;
     if (q->hill) {                                       /* a hill: two squares, one turned, an octagon */
         float hw = q->hill_r * 2;
         box(s, q->x, GROUND_Y, q->z, hw, HILL_Y - GROUND_Y + 0.02f, hw, ink, 251, DRV_ID(k, SLAB_PART, DW_SLAB));
         Box *b = box(s, q->x, GROUND_Y, q->z, hw, HILL_Y - GROUND_Y + 0.019f, hw, ink, 251, DRV_ID(k, SLAB_PART, DW_SLAB));
         b->yaw = (float)M_PI / 4;
         float r = q->hill_r * 1.0824f;
-        x0 = fminf(x0, q->x - r); x1 = fmaxf(x1, q->x + r); z0 = fminf(z0, q->z - r); z1 = fmaxf(z1, q->z + r);
-    } else
-        box(s, (x0 + x1) / 2, GROUND_Y, (z0 + z1) / 2, x1 - x0, y - GROUND_Y + 0.02f, z1 - z0, ink, 251, DRV_ID(k, SLAB_PART, DW_SLAB));
+        x0 = q->x - r; x1 = q->x + r; z0 = q->z - r; z1 = q->z + r;
+    } else {                                             /* the common, turned with its green */
+        float mx = (lx0 + lx1) / 2, mz = (lz0 + lz1) / 2;
+        box(s, q->x + rot_x(mx, mz, yw), GROUND_Y, q->z + rot_z(mx, mz, yw), lx1 - lx0, y - GROUND_Y + 0.02f, lz1 - lz0, ink, 251,
+            DRV_ID(k, SLAB_PART, DW_SLAB))->yaw = yw;
+        for (int c = 0; c < 4; c++) {
+            float lx = c & 1 ? lx1 : lx0, lz = c & 2 ? lz1 : lz0;
+            float wx = q->x + rot_x(lx, lz, yw), wz = q->z + rot_z(lx, lz, yw);
+            x0 = fminf(x0, wx); x1 = fmaxf(x1, wx); z0 = fminf(z0, wz); z1 = fmaxf(z1, wz);
+        }
+    }
     is->x0 = fminf(is->x0, x0); is->x1 = fmaxf(is->x1, x1);
     is->z0 = fminf(is->z0, z0); is->z1 = fmaxf(is->z1, z1);
 }
 
 /* where the lane from the computer meets a place: the foot of its hill, or its meadow's edge */
-static float place_near(const Place *q) { return q->D - (q->hill ? q->hill_r * 1.0824f + RAMP_L : edge(q->w, q->d, q->a + (float)M_PI) + 3.0f); }
-static float place_top(const Place *q) { return q->D - (q->hill ? q->hill_r * 1.0824f : edge(q->w, q->d, q->a + (float)M_PI) + 3.0f); }
+static float place_near(const Place *q) { return q->D - (q->hill ? q->hill_r * 1.0824f + RAMP_L : q->d / 2 + 3.0f); }
+static float place_top(const Place *q) { return q->D - (q->hill ? q->hill_r * 1.0824f : q->d / 2 + 3.0f); }
 
 static void village_build(Tree *t, Scene *s, int show_hidden, Island *isl, int nisl)
 {
@@ -508,6 +525,7 @@ static void village_build(Tree *t, Scene *s, int show_hidden, Island *isl, int n
         outer = realloc(outer, cap_n * sizeof *outer);
         wide = realloc(wide, cap_n * sizeof *wide);
         back_of = realloc(back_of, cap_n * sizeof *back_of);
+        yaw_of = realloc(yaw_of, cap_n * sizeof *yaw_of);
     }
 
     /* every place, with what's open under it: how big a circle each needs */
@@ -531,7 +549,7 @@ static void village_build(Tree *t, Scene *s, int show_hidden, Island *isl, int n
         }
     }
     /* round the computer, the start folder's place at the back */
-    float hub_own = sqrtf(HUB_W * HUB_W + HUB_D * HUB_D) / 2;
+    float hub_own = HUB_R;
     hub_r = npl > RING_FROM ? hub_own + YARD + LANE / 2 : 0;
     tmp_grow((uint32_t)npl);
     float own_r[MAX_PLACES];
@@ -554,7 +572,8 @@ static void village_build(Tree *t, Scene *s, int show_hidden, Island *isl, int n
         Place *q = &pl[i];
         Island *is = nisl ? &isl[q->isl] : NULL;
         if (q->root != NONE) place(t, s, q->root, q->x, q->z, q->a + (float)M_PI, 1, show_hidden);
-        else box(s, q->x, q->hill ? HILL_Y : 0, q->z, q->w, PLATFORM_H, q->d, H->colour(LK_DRIVE_OFFLINE), 252, DRV_ID(q->isl, q->part, DW_BASE));
+        else box(s, q->x, q->hill ? HILL_Y : 0, q->z, q->w, PLATFORM_H, q->d, H->colour(LK_DRIVE_OFFLINE), 252,
+                 DRV_ID(q->isl, q->part, DW_BASE))->yaw = facing(q->a + (float)M_PI);
         if (is) {
             is->part_x[q->part] = is->base_x[q->part] = q->x;
             is->base_z[q->part] = q->z;
@@ -571,23 +590,25 @@ static void village_build(Tree *t, Scene *s, int show_hidden, Island *isl, int n
         is->sky_bx = (is->x0 + is->x1) / 2;
     }
 
-    /* the computer in the middle: the village notice board on its green; a lane
-     * out to each place, up a slope onto each hill */
+    /* the computer in the middle: a round town square (one box bent all the way
+     * round its middle), the village notice board in it; a lane out to each
+     * place, up a slope onto each hill */
     s->hubx = 0; s->hubz = 0;
     s->net_y = HILL_Y;
-    box(s, 0, 0, 0, HUB_W, 0.3f, HUB_D, H->colour(LK_HUB_DESK), 128, HUB_ID);
-    box(s, 0, 0.3f, -0.8f, 3.4f, 2.4f, 0.4f, H->colour(LK_DRIVE), 255, HUB_ID);
+    Box *sq = box(s, 0, 0, -HUB_R / 2, TAU * HUB_R / 2, 0.3f, HUB_R, H->colour(LK_HUB_DESK), 128, HUB_ID);
+    sq->bend = 2 / HUB_R;
+    box(s, 0, 0.3f, 0, 3.4f, 2.4f, 0.4f, H->colour(LK_DRIVE), 255, HUB_ID);
     float lo = 0, hi = 0;
     for (int i = 0; i < npl && nisl; i++) {
         const Place *q = &pl[i];
-        float a = q->a, t0 = hub_r > 0 ? hub_r : edge(HUB_W, HUB_D, a), t1 = place_near(q), t2 = place_top(q);
+        float a = q->a, t0 = hub_r > 0 ? hub_r : HUB_R, t1 = place_near(q), t2 = place_top(q);
         if (t1 > t0) {
             int m = wind(t0 * dirx(a), t0 * dirz(a), t1 * dirx(a), t1 * dirz(a), amp_of(t1 - t0, q->half, q->R) * 0.5f, (i & 1) ? 1 : -1, lane_xz, MAXPT);
             for (int k = 0; k + 1 < m; k++) slope(s, lane_xz[k * 2], 0, lane_xz[k * 2 + 1], lane_xz[k * 2 + 2], 0, lane_xz[k * 2 + 3]);
         }
         if (t2 > t1) slope(s, t1 * dirx(a), 0, t1 * dirz(a), t2 * dirx(a), q->hill ? HILL_Y : 0, t2 * dirz(a));
         if (q->hill && q->root != NONE) {                  /* over the hill's top to the green */
-            float e = q->D - edge(q->w, q->d, a + (float)M_PI);
+            float e = q->D - q->d / 2;
             if (e > t2) slope(s, t2 * dirx(a), HILL_Y, t2 * dirz(a), e * dirx(a), HILL_Y, e * dirz(a));
         }
         if (i == 0) lo = hi = wrap(a); else { lo = fminf(lo, wrap(a)); hi = fmaxf(hi, wrap(a)); }
@@ -598,16 +619,20 @@ static void village_build(Tree *t, Scene *s, int show_hidden, Island *isl, int n
             float b0 = lo + (hi - lo) * k / steps, b1 = lo + (hi - lo) * (k + 1) / steps;
             slope(s, hub_r * dirx(b0), 0, hub_r * dirz(b0), hub_r * dirx(b1), 0, hub_r * dirz(b1));
         }
-        slope(s, 0, 0, -HUB_D / 2, 0, 0, -hub_r);
+        slope(s, 0, 0, -HUB_R, 0, 0, -hub_r);
     }
 
     s->minx = s->minz = 1e30f; s->maxx = s->maxz = -1e30f;
     for (uint32_t b = 0; b < s->nboxes; b++) {
         const Box *q = &s->boxes[b];
-        float r = q->yaw != 0 ? sqrtf(q->w * q->w + q->d * q->d) / 2 : 0;
+        float cx = q->x, cz = q->z, r = q->yaw != 0 ? sqrtf(q->w * q->w + q->d * q->d) / 2 : 0;
+        if (q->bend != 0) {                              /* bent round a circle: all of that circle */
+            cx += sinf(q->yaw) / q->bend; cz += cosf(q->yaw) / q->bend;
+            r = 1 / q->bend + q->d / 2;
+        }
         float hx = r > 0 ? r : q->w / 2, hz = r > 0 ? r : q->d / 2;
-        s->minx = fminf(s->minx, q->x - hx); s->maxx = fmaxf(s->maxx, q->x + hx);
-        s->minz = fminf(s->minz, q->z - hz); s->maxz = fmaxf(s->maxz, q->z + hz);
+        s->minx = fminf(s->minx, cx - hx); s->maxx = fmaxf(s->maxx, cx + hx);
+        s->minz = fminf(s->minz, cz - hz); s->maxz = fmaxf(s->maxz, cz + hz);
     }
     s->arm[0].lo = s->minx; s->arm[0].hi = s->maxx; s->arm[0].front = s->maxz + 2;
 }
@@ -641,7 +666,7 @@ static int village_way(const Tree *t, const Scene *s, const Island *isl, int nis
     if (from == NONE) {                                  /* the computer, out along the place's lane */
         if (pl[q].root != to || !nisl) return 0;
         const Place *p = &pl[q];
-        float a = p->a, t0 = hub_r > 0 ? hub_r : edge(HUB_W, HUB_D, a), t1 = place_near(p), t2 = place_top(p), y = ground(&t->n[to]);
+        float a = p->a, t0 = hub_r > 0 ? hub_r : HUB_R, t1 = place_near(p), t2 = place_top(p), y = ground(&t->n[to]);
         n = put(xyz, n, max, s->hubx, 0, s->hubz);
         int m = t1 > t0 ? wind(t0 * dirx(a), t0 * dirz(a), t1 * dirx(a), t1 * dirz(a), amp_of(t1 - t0, p->half, p->R) * 0.5f, (q & 1) ? 1 : -1, lane_xz, MAXPT) : 0;
         for (int k = 0; k < m; k++) n = put(xyz, n, max, lane_xz[k * 2], 0, lane_xz[k * 2 + 1]);
