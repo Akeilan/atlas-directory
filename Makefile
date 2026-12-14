@@ -27,9 +27,13 @@ layouts/city.so: src/layout.c src/layout.h src/atlas_layout.h src/tree.h src/loo
 layouts/terraces.so: examples/layouts/terraces.c src/layout.h src/atlas_layout.h src/tree.h src/look.h
 	@mkdir -p layouts
 	$(CC) $(CFLAGS) -fPIC -shared -fvisibility=hidden -o $@ examples/layouts/terraces.c -lm
+# a test layout: a radial tree
+layouts/radial.so: examples/layouts/radial.c src/layout.h src/atlas_layout.h src/tree.h src/look.h
+	@mkdir -p layouts
+	$(CC) $(CFLAGS) -fPIC -shared -fvisibility=hidden -o $@ examples/layouts/radial.c -lm
 
 clean:
-	rm -f atlas src/look_builtin.h layouts/city.so layouts/terraces.so
+	rm -f atlas src/look_builtin.h layouts/city.so layouts/terraces.so layouts/radial.so
 	rm -rf tests/bin
 .PHONY: clean
 
@@ -49,7 +53,7 @@ LAYOUT_TEST = tests/test_layout.c tests/check.h src/layout.c src/layout.h src/at
 tests/bin/test_layout: $(LAYOUT_TEST)
 	@mkdir -p tests/bin
 	$(CC) $(CFLAGS) -DCITY_BUILTIN -o $@ tests/test_layout.c src/layout.c src/layouts.c src/tree.c src/look.c $(LDLIBS) -ldl
-tests/bin/test_layout_lib: $(LAYOUT_TEST) layouts/city.so layouts/terraces.so
+tests/bin/test_layout_lib: $(LAYOUT_TEST) layouts/city.so layouts/terraces.so layouts/radial.so
 	@mkdir -p tests/bin
 	$(CC) $(CFLAGS) -DCITY_BUILTIN -DLIB='"layouts/city.so"' -o $@ tests/test_layout.c src/layout.c src/layouts.c src/tree.c src/look.c $(LDLIBS) -ldl
 tests/bin/test_slow: tests/test_slow.c tests/check.h src/slow.c src/slow.h
