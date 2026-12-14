@@ -361,6 +361,7 @@ static void connect_to(char *typed)
     {
         char a[600], *s = g_strstrip(typed);
         if (!*s) return;
+        net_show(1);                                    /* connecting: the network's places back on the map, to see it arrive */
         if (s[0] == '\\' && s[1] == '\\') {             /* \\server\share */
             snprintf(a, sizeof a, "smb://%s", s + 2);
             for (char *c = a; *c; c++) if (*c == '\\') *c = '/';

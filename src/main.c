@@ -419,6 +419,7 @@ static int dirty = 1, dragging = 0, button = 0, down_x = 0, down_y = 0;   /* the
 /* atlas --network: once the map's up, go up to the network's places, or ask where to connect */
 static void go_network(void)
 {
+    net_show(1);
     for (int k = 0; k < nisl; k++)
         if (isl[k].sky) { fly_to((isl[k].x0 + isl[k].x1) / 2, (isl[k].z0 + isl[k].z1) / 2, 60); cam_to.ty = net_y(); return; }
     start_edit(E_CONNECT, NONE, "", 0);

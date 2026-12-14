@@ -298,6 +298,7 @@ void draw_hud(void)
         button_draw(sx - button_w("", tl) - 16, 3, "", tl, B_TRASH, trash_on || drop);
         float rx = sx - button_w("", tl) - 16 - button_w("", "Recent") - 8;
         button_draw(rx, 3, "", "Recent", B_RECENT, recent_on);
+        button_draw(rx - button_w("", "Network") - 8, 3, "", "Network", B_NET, net_shown());   /* lit: the network's places on the map */
     }
 
     if (editing) draw_edit((win_w - (panel_on ? PANEL_W : 0) - 560) / 2.0f, 0);
@@ -417,6 +418,7 @@ void button_press(int act)
     case B_TRASH:   trash_on = !trash_on; if (trash_on) { panel_on = 1; inspect(NONE); panel_scroll = 0; } need_pick = 1; break;
     case B_EMPTY:   ask_empty(); break;
     case B_RECENT:  if (recent_on) clear_search(); else show_recent(); need_pick = 1; break;
+    case B_NET:     net_show(!net_shown()); say(net_shown() ? "The network's places: on the map" : "The network's places: off the map"); need_pick = 1; break;
     }
 }
 

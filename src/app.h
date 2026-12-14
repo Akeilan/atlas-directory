@@ -63,7 +63,7 @@ typedef struct { float tx, tz, yaw, pitch, dist, ty; } Cam;   /* ty: how high th
 enum { Q_NONE, Q_PURGE, Q_EMPTY, Q_LAUNCH, Q_RUN };   /* LAUNCH: a launcher not marked safe; RUN: a script: run it?
  */
 typedef struct { float x, y, w, h; int act; } Btn;
-enum { B_STOP, B_REPLACE, B_SKIP, B_BOTH, B_ALL, B_YES, B_NO, B_TRASH, B_EMPTY, B_RECENT, B_TERM, B_SHOW };
+enum { B_STOP, B_REPLACE, B_SKIP, B_BOTH, B_ALL, B_YES, B_NO, B_TRASH, B_EMPTY, B_RECENT, B_TERM, B_SHOW, B_NET };
 /* search: results gathered into one neighbourhood in front of the tree */
 #define MAX_RESULTS 2000
 #define MAX_SCOPE 64
@@ -281,6 +281,8 @@ void prune_results(void);
 void go_to_location(uint32_t i);
 const char *drive_name(const Drive *dv, char *out, size_t n);
 void refresh_islands(void);
+int  net_shown(void);                    /* the network's places on the map (the Network button), remembered */
+void net_show(int on);                   /* on or off: the map redrawn with them or without */
 int trash_count(uint64_t *bytes);
 void drive_click(uint32_t id, int twice);
 void drive_words(uint32_t id, char *name, size_t nl, char *line, size_t ll);
