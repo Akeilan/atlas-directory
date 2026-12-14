@@ -27,6 +27,7 @@ typedef struct {
 
 typedef struct {                        /* one job, finished */
     int    kind, undo, cancelled, failed, skipped, done;
+    unsigned id;                        /* as xfer_start gave it */
     char   err[512];
     int    n;  char **made, **orig;     /* what it made at the destination, and where each came from */
     int    nrep; char **rep_name, **rep_path;   /* replaced: their names in the Trash, and where they were */
@@ -37,8 +38,8 @@ void xfer_init(unsigned wake);
 /* dst[k]: the folder each goes into (one for all if ndst == 1); name[k]: a new
  * name, or NULL to keep it. undo: putting things back (nothing asked; not undoable).
  * restore: Trash names to take back to rpath once it's done. */
-void xfer_start(int kind, char *const *src, int n, char *const *dst, int ndst, char *const *name, int undo,
-                char *const *rname, char *const *rpath, int nr);
+unsigned xfer_start(int kind, char *const *src, int n, char *const *dst, int ndst, char *const *name, int undo,
+                    char *const *rname, char *const *rpath, int nr);   /* the job's number (never 0), or 0: nothing to do */
 void xfer_state(XferState *out);
 void xfer_answer(int ans, int for_all);
 void xfer_cancel(void);
