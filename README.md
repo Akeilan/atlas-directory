@@ -247,8 +247,8 @@ clears the lot. Deleting for good always asks first. Drag things onto the button
 to put them in the Trash. Esc, or the button again, brings the list back.
 
 **The Landfill:** on the map, the Trash is a square lot of its own off to the
-right, with no road to it, labelled Landfill: everything in it lies there in a
-heap (folders as crates), whatever the layout. The Trash button (and
+right, with no road to it, labelled Landfill: everything in it stands there in
+rows, as on a folder (folders as crates), whatever the layout. The Trash button (and
 `atlas --trash`, the dock's trash can) flies you over to it. Right-click the lot
 to Empty the Trash.
 
