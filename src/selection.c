@@ -279,12 +279,10 @@ void prune_results(void)
 void go_to_location(uint32_t i)
 {
     if (i == NONE || i >= tree.count || !tree_alive(&tree, i)) return;
+    if (!on_map(i)) { list_hidden = 1; inspect(i); return; }   /* hidden: shown in the list, the map stays */
     uint32_t chain[512]; int nc = 0;       /* top down, so each road ends behind the one before */
     for (uint32_t p = tree.n[i].parent; p != NONE && nc < 512; p = tree.n[p].parent) chain[nc++] = p;
     while (nc) open_dir(chain[--nc]);
-    if (show_hidden == 0)
-        for (uint32_t p = i; p != NONE; p = tree.n[p].parent)
-            if (tree.n[p].hidden) { show_hidden = 1; break; }
     marked = i;
     relayout_soon();
     pending_fly = i;

@@ -360,6 +360,13 @@ void open_menu(uint32_t target, int x, int y)
 {
     nmenu = 0; menu_target = target; menu_sel = -1; menu_head[0] = 0;
     menu_x = menu_x0 = x + 2; menu_y = menu_y0 = y + 2;
+    if (menu_in_list && list_outside()) {    /* a folder off the map: the list's own */
+        snprintf(menu_head, sizeof menu_head, "Not on the map");
+        add_item(A_HIDDEN, list_hidden ? "Hide hidden files" : "Show hidden files");
+        menu_in_list = 0;
+        menu_open = 1; ow_mode = 0; menu_xfer = 0; perm_mode = 0;
+        return;
+    }
     if (target == NONE) {                    /* the ground: the folder you're at */
         int tr = trash_root(here());
         if (tr) add_item(A_EMPTY, "Empty the Trash…");
@@ -405,7 +412,7 @@ void open_menu(uint32_t target, int x, int y)
         }
         if (dir && !shut && !trash_root(target)) add_item(A_NEWDIR, "New folder inside");
         if (dir && !shut && !in_trash(target) && !trash_root(target)) add_item(A_NEWFILE, "New file inside…");
-        if (n == 1 && dir && !in_trash(target) && !trash_root(target))
+        if (n == 1 && dir && !in_trash(target) && !trash_root(target) && (on_map(target) || pinned(target)))
             add_item(pinned(target) ? A_UNPIN : A_PIN, pinned(target) ? "Remove the pin" : "Pin location");
         if (!shut && !in_trash(target) && !trash_root(target) && !top(target)) add_item(A_LINK, n > 1 ? "Make links" : "Make link");
         if (n == 1) add_item(A_PATH, "Copy its path");
@@ -418,6 +425,8 @@ void open_menu(uint32_t target, int x, int y)
         if (nact) add_item(A_ACTIONS, "Actions…");
         if (!ro && !in_trash(target) && !trash_root(target) && !save_mode && scripts_any(NULL)) add_item(A_SCRIPTS, "Scripts…");
     }
+    if (menu_in_list && !trash_on) add_item(A_HIDDEN, list_hidden ? "Hide hidden files" : "Show hidden files");
+    menu_in_list = 0;
     menu_open = 1; ow_mode = 0; menu_xfer = 0; perm_mode = 0;
 }
 
@@ -574,6 +583,7 @@ void menu_do(int k)
     if (a >= A_DEST && a < A_DEST + ndest) { dest_go(dest_path[a - A_DEST], dest_move); return; }
     if (a >= A_SCRIPT && a < A_SCRIPT + nscr) { run_script(scr_path[a - A_SCRIPT]); return; }
     switch (a) {
+    case A_HIDDEN: list_hidden = !list_hidden; break;
     case A_DESTPATH: start_dest_edit(dest_move); break;
     case A_EMAIL:  send_email(); break;
     case A_SCRFOLDER: {

@@ -99,7 +99,7 @@ void reveal_place(void)
         uint32_t i = find_item(reveal[k]);
         if (i == NONE) continue;
         if (first == NONE) { sel_clear(); first = i; }
-        if (tree.n[i].hidden && !show_hidden) show_hidden = 1;   /* e.g. a dot file */
+        if (!on_map(i)) list_hidden = 1;          /* e.g. a dot file: it's in the list */
         sel_add(i);
     }
     for (int k = 0; k < nreveal; k++) free(reveal[k]);
@@ -109,7 +109,7 @@ void reveal_place(void)
     if (reveal_open && is_archive(first)) arch_open(first, 0);
     reveal_open = 0;
     first_fit = 0;
-    pending_fly = first;                         /* once laid out */
+    if (on_map(first)) pending_fly = first;      /* once laid out (a hidden one: the list alone) */
     relayout_soon();
 }
 
