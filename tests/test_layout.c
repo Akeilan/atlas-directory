@@ -183,6 +183,45 @@ int main(void)
             const Node *k = &t.n[s.dirs[i]];
             CHECK(hypotf(k->x - r->x, k->z - r->z) > (r->w + r->d) / 2);
         }
+        /* its way by road, for copies: from the start folder to the deepest folder
+         * shown, every point between on one of its roads */
+        uint32_t deep = 0;
+        int dd = 0;
+        for (uint32_t i = 1; i < s.ndirs; i++) {
+            int d = 0;
+            for (uint32_t a = s.dirs[i]; a != 0 && a != NONE; a = t.n[a].parent) d++;
+            if (d > dd) { dd = d; deep = s.dirs[i]; }
+        }
+        static float way[3 * 400];
+        int m = layout_way(&t, &s, NULL, 0, 0, deep, way, 400);
+        CHECK(deep != 0 && m > 2);
+        CHECK(m > 0 && fabsf(way[0] - t.n[0].x) < 1e-3f && fabsf(way[2] - t.n[0].z) < 1e-3f);
+        CHECK(m > 0 && fabsf(way[3 * m - 3] - t.n[deep].x) < 1e-3f && fabsf(way[3 * m - 1] - t.n[deep].z) < 1e-3f);
+        int on_road = 0;
+        for (int j = 1; j < m - 1; j++) {
+            float best = 1e30f;
+            for (uint32_t l = 0; l + 1 < s.nlines; l += 2) {
+                float ax = s.lines[l].x, az = s.lines[l].z, bx = s.lines[l + 1].x, bz = s.lines[l + 1].z;
+                float vx = bx - ax, vz = bz - az, L2 = vx * vx + vz * vz;
+                float u = L2 > 0 ? ((way[3 * j] - ax) * vx + (way[3 * j + 2] - az) * vz) / L2 : 0;
+                u = u < 0 ? 0 : u > 1 ? 1 : u;
+                best = fminf(best, hypotf(way[3 * j] - ax - u * vx, way[3 * j + 2] - az - u * vz));
+            }
+            if (best < 0.05f) on_road++;
+        }
+        CHECK_EQ(on_road, m - 2);
+        CHECK_EQ(layout_way(&t, &s, NULL, 0, deep, 0, way, 400), 0);   /* only outwards */
+        /* square to the circle: every folder an arc of it, every file facing its middle */
+        uint32_t arcs = 0, plats = 0, facing = 0, files = 0;
+        for (uint32_t b = 0; b < s.nboxes; b++) {
+            const Box *q = &s.boxes[b];
+            if (q->id >= t.count) continue;
+            if (q->a == 128) { plats++; float r = hypotf(q->x, q->z); if (q->bend > 0 && fabsf(q->bend * r - 1) < 1e-3f) arcs++; }
+            if (q->a == 255) { files++; if (fabsf(remainderf(q->yaw + atan2f(q->x, -q->z), 6.2831853f)) < 1e-3f && q->bend == 0) facing++; }
+        }
+        CHECK(plats > 0 && files > 0);
+        CHECK_EQ(arcs, plats);
+        CHECK_EQ(facing, files);
         /* the computer in the middle, every folder clear of it */
         CHECK(s.hubx == 0 && s.hubz == 0);
         for (uint32_t i = 0; i < s.ndirs; i++) {

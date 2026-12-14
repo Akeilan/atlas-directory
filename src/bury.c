@@ -15,13 +15,14 @@ static const float RING_TOP[3] = {-4.0f, -2.0f, DIG_RIM};      /* inmost first *
 static const float RING_BOT[3] = {DIG_FLOOR, -4.0f, -2.0f};
 
 static int under;
+static float laid_y = SKY_Y;                     /* the network's height, as the layout put it */
 static Box digs[MAX_DIGS * 3 + 1];
 static uint32_t ndigs;
 static float path[MAX_DIGS][6][3];
 static int npath[MAX_DIGS];
 
 int   bury_on(void) { return under; }
-float net_y(void)   { return under ? DIG_NET : SKY_Y; }
+float net_y(void)   { return under ? DIG_NET : laid_y; }
 const Box *bury_digs(uint32_t *n) { *n = ndigs; return digs; }
 
 int bury_path(int k, float P[][3])
@@ -59,7 +60,7 @@ static void rope(Scene *s, Vec3 a, Vec3 b, int offline)
 
 static Box dig(float x0, float z0, float x1, float z1, float y0, float y1, uint8_t what, uint8_t at)
 {
-    return (Box){(x0 + x1) / 2, y0, (z0 + z1) / 2, x1 - x0, y1 - y0, z1 - z0, what, at, 0, 248, NONE};
+    return (Box){(x0 + x1) / 2, y0, (z0 + z1) / 2, x1 - x0, y1 - y0, z1 - z0, what, at, 0, 248, NONE, 0, 0};
 }
 
 void bury(Scene *s, Island *isl, int nisl)
@@ -68,7 +69,8 @@ void bury(Scene *s, Island *isl, int nisl)
     memset(npath, 0, sizeof npath);
     int any = 0;
     for (int k = 0; k < nisl; k++) if (isl[k].sky) any = 1;
-    under = !desk_mode && look_network_underground();
+    laid_y = s->net_y;
+    under = !desk_mode && look_network_underground() && s->net_y >= SKY_Y;   /* only from up in the sky */
     if (!under || !any) return;
 
     const float dy = DIG_NET - SKY_Y, high = SKY_Y / 2;   /* what's over that went up with the network */

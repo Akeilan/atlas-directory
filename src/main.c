@@ -385,7 +385,7 @@ static void fit_all(void)
     if (wx / 2 / half * 1.15f > dist) dist = wx / 2 / half * 1.15f;
     focus = 0;
     float cx = (scene.minx + scene.maxx) / 2, cz = (scene.minz + scene.maxz) / 2, top = 0;
-    for (int k = 0; k < nisl; k++) if (isl[k].sky && !bury_on()) top = SKY_Y + 2;   /* the network up in the sky: in view too */
+    for (int k = 0; k < nisl; k++) if (isl[k].sky && !bury_on()) top = fmaxf(top, net_y() + 2);   /* the network up in the sky: in view too */
     if (top > 0) {                              /* back off till every corner of it all is on screen */
         Cam c = cam;
         c.tx = cx; c.tz = cz; c.ty = top / 2;

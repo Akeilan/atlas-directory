@@ -21,7 +21,8 @@
  *   network, and to places that are offline), dirs (the folders on screen, for
  *   their labels), groups (files of one kind on a platform arranged by type),
  *   minx..maxz (the extent of it all), arm[] (the frames the arms stand in, see
- *   arm_world), hubx, hubz (the computer). The arrays are grown with realloc and
+ *   arm_world), hubx, hubz (the computer), net_y (how high the network's places
+ *   stand: SKY_Y unless the layout says). The arrays are grown with realloc and
  *   kept between calls; set the counts.
  *
  *   The islands (Island in layout.h): the drives' and network places' bases.
@@ -39,7 +40,7 @@
 #include "layout.h"
 #include "look.h"
 
-#define ATLAS_LAYOUT_VERSION 1
+#define ATLAS_LAYOUT_VERSION 2
 
 typedef struct {
     int    version;                   /* ATLAS_LAYOUT_VERSION */
@@ -65,6 +66,11 @@ typedef struct {
     void      (*search)(Tree *t, Scene *s, const uint32_t *ids, uint32_t n, Spot *spots, Spot *base);
     /* a folder's files in the order they stand; valid until the next call */
     uint32_t *(*files)(const Tree *t, uint32_t dir, int show_hidden, uint32_t *n);
+    /* optional (NULL: City's way): the way by road, for copies and moves, from
+     * folder `from` to folder `to` inside it, or from the computer (from = NONE)
+     * to a place's top folder. x, y, z into xyz, `from` first, `to` last, y the
+     * ground's height there (Atlas stands things on it); how many points, or 0 */
+    int       (*way)(const Tree *t, const Scene *s, const Island *isl, int nisl, uint32_t from, uint32_t to, float *xyz, int max);
 } AtlasLayout;
 
 /* what a layout's library exports */

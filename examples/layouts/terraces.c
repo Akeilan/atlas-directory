@@ -51,7 +51,7 @@ static void grow(void **p, uint32_t *cap, uint32_t need, size_t sz)
 static void box(Scene *s, float x, float y, float z, float w, float h, float d, const uint8_t rgb[3], uint8_t a, uint32_t id)
 {
     grow((void **)&s->boxes, &s->cap_boxes, s->nboxes + 1, sizeof(Box));
-    s->boxes[s->nboxes++] = (Box){x, y, z, w, h, d, rgb[0], rgb[1], rgb[2], a, id};
+    s->boxes[s->nboxes++] = (Box){x, y, z, w, h, d, rgb[0], rgb[1], rgb[2], a, id, 0, 0};
 }
 
 static void road(Scene *s, float y, float x0, float z0, float x1, float z1)
@@ -298,7 +298,7 @@ static void terraces_search(Tree *t, Scene *s, const uint32_t *ids, uint32_t n, 
 static const AtlasLayout TERRACES = {
     ATLAS_LAYOUT_VERSION, "terraces", "Terraces",
     "Each folder's subfolders in a terrace behind it (an example layout)",
-    terraces_build, terraces_search, terraces_files,
+    terraces_build, terraces_search, terraces_files, NULL,   /* way: NULL, Atlas finds City's */
 };
 
 __attribute__((visibility("default"))) const AtlasLayout *atlas_layout_v1(const AtlasHost *host);
