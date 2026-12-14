@@ -5,7 +5,8 @@
 #include "math3d.h"
 
 void     render_init(void);
-void     render_look(void);                           /* the look changed: its shaders again */
+void     render_look(void);
+void     render_digs(const Box *d, uint32_t n);         /* the network's digs (bury.c), kept till the next */                           /* the look changed: its shaders again */
 void     render_desktop(int on);                       /* drawn over the wallpaper: see-through, no ground */
 void     render_upload(const Scene *s);
 /* which kind of file a box is (its cat), for the look's [shapes]; -1: drawn as

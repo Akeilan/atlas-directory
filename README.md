@@ -340,7 +340,7 @@ with pencil hatching on their shaded sides; routes dashed in red pencil; symbols
 drawn by hand (a gramophone for music, a box camera for pictures, a steamer
 trunk for a drive, a compass rose for home); type in a schoolbook serif. Files
 stand as ancient buildings (pictures as pyramids, documents as temples, code as
-ziggurats, archives as tombs...), the roads are trails of footprints, and folders are excavation sites sunk into the ground. It sets
+ziggurats, archives as tombs...), the roads are trails of footprints, folders are excavation sites sunk into the ground, and network places stand on rocks deep in digs of their own, reached by a shaft and a tunnel. It sets
 `lines = ink`, so the copy arc and the saving rays darken the page like ink
 instead of glowing. Its symbols are made by `looks/expedition/tools/make_symbols.py`,
 which is also an example of drawing a whole set. `make install` replaces it, so

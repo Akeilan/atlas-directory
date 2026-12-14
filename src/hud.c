@@ -54,7 +54,7 @@ static void drive_labels(Mat4 vp, int far)
         const Island *is = &isl[k];
         const Drive *dv = isl_drive[k] >= 0 ? &drv[isl_drive[k]] : NULL;
         float sx, sy, depth;
-        float lx, lz, ly = is->sky ? SKY_Y : 0;
+        float lx, lz, ly = is->sky ? net_y() : 0;
         if (is->sky) { lx = (is->x0 + is->x1) / 2; lz = is->z1; }   /* the sky's are laid out where they float */
         else arm_world(&scene, is->arm, (is->x0 + is->x1) / 2, is->z1, &lx, &lz);
         if (dv && project(vp, lx, ly, lz, view_w(), win_h, &sx, &sy, &depth) && (far ? depth >= 140 : depth < 140) && depth < 400) {
