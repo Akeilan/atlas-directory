@@ -423,7 +423,7 @@ switch. Each layout remembers where folders stood in its own file, and the choic
 stays for next time (`~/.config/atlas/layout`). `ATLAS_LAYOUT=<name or path>
 atlas` tries one without choosing it.
 
-`src/atlas_layout.h` is the interface (version 2): what Atlas gives a layout and
+`src/atlas_layout.h` is the interface (version 3): what Atlas gives a layout and
 what the layout fills in. City is written against it like any other
 (`src/layout.c`), and `make layouts/city.so` builds it as a library on its own,
 the way to build one of yours; `make test` checks City both ways.

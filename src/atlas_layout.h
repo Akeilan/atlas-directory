@@ -17,7 +17,9 @@
  *
  *   In the Scene (layout.h): boxes (what's drawn, in the order given; Box.a says
  *   what a box is: 255 a file, 128 a folder's platform, and see layout.h for the
- *   drives' own), lines (roads: pairs of points), beams and dbeams (to the
+ *   drives' own), lines (roads: pairs of points), road_of (optional: by
+ *   road piece, the link in the tree it's part of; with it Atlas knows which
+ *   roads meet and which only cross, and a look can bridge those), beams and dbeams (to the
  *   network, and to places that are offline), dirs (the folders on screen, for
  *   their labels), groups (files of one kind on a platform arranged by type),
  *   minx..maxz (the extent of it all), arm[] (the frames the arms stand in, see
@@ -40,7 +42,7 @@
 #include "layout.h"
 #include "look.h"
 
-#define ATLAS_LAYOUT_VERSION 2
+#define ATLAS_LAYOUT_VERSION 3
 
 typedef struct {
     int    version;                   /* ATLAS_LAYOUT_VERSION */

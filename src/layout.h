@@ -62,9 +62,16 @@ typedef struct {
  * the hub. world = o + x * r - z * f */
 typedef struct { float ox, oz, fx, fz, rx, rz, yaw, lo, hi, front, D; int used; } Arm;
 
+/* which link in the tree a road piece is part of: the two folders it joins
+ * (a, b: a parent and its child; a ring lane round a folder, to its children:
+ * that folder twice; NONE: the computer). Two roads meet only if they have a
+ * folder in common; where any others cross, one goes over the other. */
+typedef struct { uint32_t a, b; } RoadOf;
+
 typedef struct {
     Box      *boxes;  uint32_t nboxes, cap_boxes;
     Vec3     *lines;  uint32_t nlines, cap_lines;     /* pairs of points */
+    RoadOf   *road_of; uint32_t nroad_of, cap_road_of;   /* by piece (line pair): its link; Atlas sets the count to 0 before each build */
     Vec3     *beams;  uint32_t nbeams, cap_beams;     /* up to the network: pairs too, dashed, neon blue */
     Vec3     *dbeams; uint32_t ndbeams, cap_dbeams;   /* the same, to places that are offline: faded */
     uint32_t *dirs;   uint32_t ndirs, cap_dirs;       /* folders on screen, for labels */

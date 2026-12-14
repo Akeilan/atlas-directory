@@ -26,6 +26,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include "../../src/atlas_layout.h"
 
 static const AtlasHost *H;
@@ -90,22 +91,67 @@ static Box *ring_box(Scene *s, float cx, float cz, float r, float a, float lx, f
     return b;
 }
 
+/* the link in the tree the roads laid now are part of (see RoadOf) */
+static uint32_t road_a = NONE, road_b = NONE;
+static void road_for(uint32_t a, uint32_t b) { road_a = a; road_b = b; }
+
 static void slope(Scene *s, float x0, float y0, float z0, float x1, float y1, float z1)
 {
     grow((void **)&s->lines, &s->cap_lines, s->nlines + 2, sizeof(Vec3));
     s->lines[s->nlines++] = (Vec3){x0, y0 + LINE_Y, z0};
     s->lines[s->nlines++] = (Vec3){x1, y1 + LINE_Y, z1};
+    if (s->nroad_of == s->nlines / 2 - 1) {             /* (every piece so far has its link) */
+        grow((void **)&s->road_of, &s->cap_road_of, s->nroad_of + 1, sizeof(RoadOf));
+        s->road_of[s->nroad_of++] = (RoadOf){road_a, road_b};
+    }
 }
 
 static void road(Scene *s, float y, float x0, float z0, float x1, float z1) { slope(s, x0, y, z0, x1, y, z1); }
 
-/* ---- a folder's files, in the order they stand ------------------------------------ */
+/* ---- a folder's files, in the order they stand: by name, newest first, or
+ * in groups by type (each group from a row of its own, biggest first) ---- */
+
+#define GROUP_GAP 0.6f               /* between one type's rows and the next's */
 
 static uint32_t *fl;
 static uint32_t cap_fl;
+static const Tree *ST;               /* for the sorts below */
+typedef struct { uint32_t at, n, id; } Run;    /* a type's files, in the list: from, how many, one of them */
+static Run *runs;
+static uint32_t nruns, cap_runs;
 
+static int by_place(uint32_t a, uint32_t b) { return a < b ? -1 : a > b; }
+static int cmp_newest(const void *pa, const void *pb)
+{
+    uint32_t a = *(const uint32_t *)pa, b = *(const uint32_t *)pb;
+    int64_t x = ST->n[a].mtime, y = ST->n[b].mtime;
+    return x < y ? 1 : x > y ? -1 : by_place(a, b);
+}
+static int cmp_type(const void *pa, const void *pb)
+{
+    uint32_t a = *(const uint32_t *)pa, b = *(const uint32_t *)pb;
+    const Node *x = &ST->n[a], *y = &ST->n[b];
+    if (x->kind != y->kind) return x->kind < y->kind ? -1 : 1;
+    const char *tx = H->type(ST, a), *ty = H->type(ST, b);
+    int d = strcasecmp(tx, ty);
+    if (d) return d;
+    if (!*tx && x->cat != y->cat) return x->cat < y->cat ? -1 : 1;
+    d = strcasecmp(H->name(ST, a), H->name(ST, b));
+    return d ? d : by_place(a, b);
+}
+static int cmp_run(const void *pa, const void *pb)       /* kinds together, biggest group first */
+{
+    const Run *a = pa, *b = pb;
+    const Node *x = &ST->n[a->id], *y = &ST->n[b->id];
+    if (x->cat != y->cat) return x->cat < y->cat ? -1 : 1;
+    if (a->n != b->n) return a->n > b->n ? -1 : 1;
+    return a->at < b->at ? -1 : 1;
+}
+
+/* (and runs: one for all of them, or by type, one per type) */
 static uint32_t *radial_files(const Tree *t, uint32_t dir, int show_hidden, uint32_t *n)
 {
+    static uint32_t *tmp, captmp;
     uint32_t k = 0;
     for (uint32_t c = t->n[dir].first; c != NONE; c = t->n[c].next) {
         if (t->n[c].kind == K_DIR || !shown(&t->n[c], show_hidden)) continue;
@@ -113,7 +159,66 @@ static uint32_t *radial_files(const Tree *t, uint32_t dir, int show_hidden, uint
         fl[k++] = c;
     }
     *n = k;
+    ST = t;
+    grow((void **)&runs, &cap_runs, 1, sizeof *runs);
+    runs[0] = (Run){0, k, k ? fl[0] : NONE};
+    nruns = k ? 1 : 0;
+    if (!k) return fl;
+    if (t->n[dir].order == O_NEWEST) qsort(fl, k, sizeof *fl, cmp_newest);
+    if (t->n[dir].order != O_TYPE) return fl;
+    qsort(fl, k, sizeof *fl, cmp_type);
+    nruns = 0;
+    for (uint32_t j = 0; j < k; j++) {
+        if (nruns && H->same_type(t, fl[j], runs[nruns - 1].id)) { runs[nruns - 1].n++; continue; }
+        grow((void **)&runs, &cap_runs, nruns + 1, sizeof *runs);
+        runs[nruns++] = (Run){j, 1, fl[j]};
+    }
+    qsort(runs, nruns, sizeof *runs, cmp_run);
+    grow((void **)&tmp, &captmp, k, sizeof *tmp);
+    uint32_t o = 0;
+    for (uint32_t r = 0; r < nruns; r++) {
+        memcpy(tmp + o, fl + runs[r].at, runs[r].n * sizeof *fl);
+        runs[r].at = o;
+        o += runs[r].n;
+    }
+    memcpy(fl, tmp, k * sizeof *fl);
     return fl;
+}
+
+/* in a grid cols wide, after radial_files: how deep the files go (rows of
+ * cells, and the gaps between groups) */
+static float files_depth(int cols, float cell)
+{
+    float d = 0;
+    for (uint32_t r = 0; r < nruns; r++) d += (float)((runs[r].n + (uint32_t)cols - 1) / (uint32_t)cols) * cell + (r ? GROUP_GAP : 0);
+    return d;
+}
+/* where the k-th file's cell is: its column, and how far in from the first row's edge to its middle */
+static void file_slot(uint32_t k, int cols, float cell, int *col, float *in)
+{
+    float z = 0;
+    for (uint32_t r = 0; r < nruns; r++) {
+        if (k < runs[r].at + runs[r].n) {
+            uint32_t j = k - runs[r].at;
+            *col = (int)(j % (uint32_t)cols);
+            *in = z + cell * ((float)(j / (uint32_t)cols) + 0.5f);
+            return;
+        }
+        z += (float)((runs[r].n + (uint32_t)cols - 1) / (uint32_t)cols) * cell + GROUP_GAP;
+    }
+    *col = 0; *in = cell / 2;
+}
+/* how far in a group starts, and how wide it is */
+static float group_in(uint32_t r, int cols, float cell)
+{
+    float z = 0;
+    for (uint32_t q = 0; q < r; q++) z += (float)((runs[q].n + (uint32_t)cols - 1) / (uint32_t)cols) * cell + GROUP_GAP;
+    return z;
+}
+static void add_group(Scene *s, float x, float z, float w, uint32_t r)
+{
+    grow((void **)&s->groups, &s->cap_groups, s->ngroups + 1, sizeof *s->groups);
+    s->groups[s->ngroups++] = (Group){x, z, w, runs[r].id, runs[r].n};
 }
 
 /* ---- per folder: its wedge of the circle ------------------------------------------ */
@@ -134,9 +239,9 @@ static void measure(Tree *t, uint32_t i, int depth, int show_hidden)
     float cell = 0;
     for (uint32_t k = 0; k < nf; k++) if (foot(&t->n[f[k]]) > cell) cell = foot(&t->n[f[k]]);
     cell += CELL_GAP;
-    int cols = nf ? (int)ceilf(sqrtf((float)nf)) : 0, rows = cols ? ((int)nf + cols - 1) / cols : 0;
+    int cols = nf ? (int)ceilf(sqrtf((float)nf)) : 0;
     n->w = fmaxf(2.0f, cols * cell + 2 * MARGIN);
-    n->d = fmaxf(2.0f, rows * cell + 2 * MARGIN);
+    n->d = fmaxf(2.0f, (cols ? files_depth(cols, cell) : 0) + 2 * MARGIN);
     n->h = PLATFORM_H;
     n->area = n->w * n->d;
     if (depth > deepest) deepest = depth;
@@ -215,12 +320,20 @@ static float place(Tree *t, Scene *s, uint32_t i, float cx, float cz, int depth,
         fn->w = fn->d = foot(fn);
         fn->h = height(fn);
         /* rows along the arc, the first nearest the middle; each block square to it */
-        float lx = -n->w / 2 + MARGIN + cell * ((float)(k % cols) + 0.5f), lz = n->d / 2 - MARGIN - cell * ((float)(k / cols) + 0.5f);
+        int col; float in;
+        file_slot(k, cols, cell, &col, &in);
+        float lx = -n->w / 2 + MARGIN + cell * ((float)col + 0.5f), lz = n->d / 2 - MARGIN - in;
         fn->arm = 0;
         H->kind_colour(fn, rgb);
         Box *b = ring_box(s, cx, cz, r, phi[i], lx, lz, y + PLATFORM_H, fn->w, fn->h, fn->d, rgb, 255, f[k], 0);
         fn->x = b->x; fn->z = b->z;
     }
+    if (n->order == O_TYPE)                             /* each type's heading, at the front of its rows */
+        for (uint32_t r = 0; r < nruns; r++) {
+            float gw = (float)(runs[r].n < (uint32_t)cols ? runs[r].n : (uint32_t)cols) * cell, gx, gz;
+            on_ring(cx, cz, ring[depth], phi[i], -n->w / 2 + MARGIN + gw / 2, n->d / 2 - MARGIN - group_in(r, cols, cell) + 0.05f, &gx, &gz, NULL);
+            add_group(s, gx, gz, gw, r);
+        }
 
     float reach = r + diag(n) / 2;
     float lo = 1e30f, hi = -1e30f;
@@ -241,11 +354,13 @@ static float place(Tree *t, Scene *s, uint32_t i, float cx, float cz, int depth,
         if (!is_dir(t, c, show_hidden) || n->collapsed) continue;
         Node *k = &t->n[c];
         float a = phi[c], s0 = depth ? arc_r(depth) : n->d / 2, s1 = rk - k->d / 2;   /* to its arc's inner edge */
+        road_for(i, c);
         road(s, y, cx + s0 * sinf(a), cz - s0 * cosf(a), cx + s1 * sinf(a), cz - s1 * cosf(a));
     }
     if (!depth) return reach;                          /* from the middle: straight out to each */
     /* out to its own ring, halfway to the next, and round it */
     float rm = arc_r(depth), a = phi[i], e = n->d / 2;                  /* from its arc's outer edge */
+    road_for(i, i);
     road(s, y, n->x + e * sinf(a), n->z - e * cosf(a), cx + rm * sinf(a), cz - rm * cosf(a));
     lo = fminf(lo, a); hi = fmaxf(hi, a);
     int steps = (int)ceilf((hi - lo) / ARC_STEP);
@@ -323,7 +438,7 @@ static void dress_place(Scene *s, Island *is, int k, const Place *q)
 
 static void radial_build(Tree *t, Scene *s, int show_hidden, Island *isl, int nisl)
 {
-    s->nboxes = s->nlines = s->nbeams = s->ndbeams = s->ndirs = s->ngroups = 0;
+    s->nboxes = s->nlines = s->nbeams = s->ndbeams = s->ndirs = s->ngroups = s->nroad_of = 0;
     memset(s->arm, 0, sizeof s->arm);
     s->arm[0] = (Arm){.ox = 0, .oz = 0, .fx = 0, .fz = -1, .rx = 1, .rz = 0, .yaw = 0, .used = 1};
     if (!t->count) return;
@@ -439,6 +554,7 @@ static void radial_build(Tree *t, Scene *s, int show_hidden, Island *isl, int ni
         float t0 = 1 / fmaxf(fabsf(dx) / (HUB_W / 2), fabsf(dz) / (HUB_D / 2));   /* out of the desk */
         float t1 = isle_in(q);                                                   /* to its island's edge */
         float tr = is->sky ? fmaxf(t0, t1 - RAMP_L) : t1;                        /* the foot of the ramp */
+        road_for(NONE, NONE);
         if (tr > t0) road(s, 0, dx * t0, dz * t0, dx * tr, dz * tr);
         if (t1 > tr) slope(s, dx * tr, 0, dz * tr, dx * t1, PLATEAU_Y, dz * t1);
     }

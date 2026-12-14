@@ -183,6 +183,7 @@ void layout_build(Tree *t, Scene *s, int show_hidden, Island *isl, int nisl)
 {
     for (int k = 0; k < nisl; k++) memset(isl[k].base_z, 0, sizeof isl[k].base_z);   /* a layout that doesn't say: on z = 0 */
     s->net_y = SKY_Y;                                                                    /* ...and the network up in the sky */
+    s->nroad_of = 0;
     L()->build(t, s, show_hidden, isl, nisl);
 }
 void layout_search(Tree *t, Scene *s, const uint32_t *ids, uint32_t n, Spot *spots, Spot *base) { L()->search(t, s, ids, n, spots, base); }
