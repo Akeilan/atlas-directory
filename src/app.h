@@ -74,7 +74,7 @@ enum { E_NONE, E_SEARCH, E_RENAME, E_SAVE, E_CONNECT, E_GOTO, E_BATCH, E_COPYTO,
 enum { A_OPEN, A_GOTO, A_WINDOW, A_CUT, A_COPY, A_PASTE, A_RENAME, A_TRASH, A_NEWDIR, A_PATH, A_SELALL, A_RESTORE, A_PURGE, A_EMPTY,
        A_OPENWITH, A_OWUSUAL, A_NOTHING, A_PAUSE, A_CANCEL, A_PIN, A_UNPIN, A_CONNECT,
        A_XHERE, A_XTO, A_COMPRESS, A_ZIP, A_TXZ, A_7Z, A_NEWFILE, A_EMPTYFILE, A_GOPATH, A_TERM, A_WHO, A_LINK,
-       A_COPYTO, A_MOVETO, A_SENDTO, A_SCRIPTS, A_EMAIL, A_DESTPATH, A_PERM = 40, A_PERMIN = 50, A_TMPL = 60, A_APP = 100, A_DESK0 = 4900, A_LAYOUTS = 4997, A_LOOKS = 4998, A_ACTIONS = 4999, A_ACT = 5000,
+       A_COPYTO, A_MOVETO, A_SENDTO, A_SCRIPTS, A_EMAIL, A_DESTPATH, A_PERM = 40, A_PERMIN = 50, A_TMPL = 60, A_APP = 100, A_DESK0 = 4900, A_HIDDEN = 4996, A_LAYOUTS = 4997, A_LOOKS = 4998, A_ACTIONS = 4999, A_ACT = 5000,
        A_DEST = 6000, A_SCRFOLDER = 6999, A_SCRIPT = 7000, A_LOOK = 8000, A_LAYOUT = 8100 };   /* A_DESK0..: the desktop's */
 typedef struct { int act; char label[96]; } Item;
 #define MENU_MAX 32
@@ -114,7 +114,17 @@ extern float box_x0;
 extern float box_y0;
 extern float box_x1;
 extern float box_y1;
-extern int show_hidden;
+extern int show_hidden;   /* hidden files on the map: only ever on the desktop, if it's asked */
+extern int list_hidden;   /* hidden files in the list on the right (and only there) */
+extern int menu_in_list;  /* the menu was opened over the list */
+int on_map(uint32_t i);
+int  list_outside(void);                /* the list is on a folder off the map (the system's) */
+void outside_leave(void);
+void outside_enter(const char *path);   /* the list on this folder: the map's, or off it */
+void outside_click(int y, int twice, int ctrl, int shift);
+void list_keep(uint32_t dir);           /* the list stays on this folder, whatever's clicked in it */
+void list_anchor_at(uint32_t i);        /* Shift+click in the list runs from here */
+void list_range(uint32_t to);   /* it has a place on the map: not hidden, nor in a hidden folder */
 extern int win_w;
 extern int win_h;
 extern int mouse_x;

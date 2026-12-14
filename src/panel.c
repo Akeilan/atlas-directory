@@ -37,8 +37,130 @@ int card_h(void)
     return inspected == NONE ? 0 : CARD_H + (pic_state != PV_NONE ? pic_space() + 14 : 0);
 }
 
+/* ---- outside: the list on a folder that isn't on the map ---------------------------
+ * Up past your home folder (or a drive's top) the list goes on into the rest
+ * of the system, /home, /, /usr..., read straight from the disk and shown in
+ * the list alone: the map stays as it is. Coming back down into your home
+ * folder or a drive, the list is on the map's folders again. */
+typedef struct { char *name; uint8_t dir, hidden, sel; int64_t size; } OutEnt;
+static int out_on, out_err, out_hid = -1, out_sel = -1;   /* out_sel: where Shift+click runs from */
+static char out_path[PATH_MAX], out_read_at[PATH_MAX];
+static OutEnt *oe;
+static int noe, capoe;
+#define OUT_ROW 0xfffffffcu                  /* a row of the outside list (which: by its place) */
+
+int list_outside(void) { return out_on; }
+void outside_leave(void) { out_on = 0; }
+
+static int oe_cmp(const void *pa, const void *pb)
+{
+    const OutEnt *a = pa, *b = pb;
+    if (a->dir != b->dir) return a->dir ? -1 : 1;     /* folders first, as in the list */
+    return strcasecmp(a->name, b->name);
+}
+
+static void out_read(void)
+{
+    if (out_hid == list_hidden && !strcmp(out_read_at, out_path)) return;
+    for (int k = 0; k < noe; k++) free(oe[k].name);
+    noe = 0; out_err = 0;
+    out_hid = list_hidden;
+    snprintf(out_read_at, sizeof out_read_at, "%s", out_path);
+    DIR *d = opendir(out_path);
+    if (!d) { out_err = 1; return; }
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        int hid = e->d_name[0] == '.';
+        if (hid && !list_hidden) continue;
+        struct stat st;
+        int ok = fstatat(dirfd(d), e->d_name, &st, 0) == 0;   /* (through links: /bin is a folder) */
+        if (noe == capoe) { capoe = capoe ? capoe * 2 : 256; oe = realloc(oe, (size_t)capoe * sizeof *oe); }
+        oe[noe++] = (OutEnt){strdup(e->d_name), ok ? S_ISDIR(st.st_mode) : e->d_type == DT_DIR, (uint8_t)hid, 0, ok ? st.st_size : 0};
+    }
+    closedir(d);
+    qsort(oe, (size_t)noe, sizeof *oe, oe_cmp);
+}
+
+/* the list on a folder by its path: one of the map's (your home, a drive) as
+ * usual, anything else read from the disk */
+void outside_enter(const char *path)
+{
+    uint32_t r = tree_root_at(&tree, path);
+    if (r != NONE) { out_on = 0; inspect(r); return; }
+    inspect(NONE);
+    snprintf(out_path, sizeof out_path, "%s", path);
+    out_on = 1; out_sel = -1; out_read_at[0] = 0; panel_scroll = 0;
+}
+
+static void out_up(void)
+{
+    char up[PATH_MAX];
+    snprintf(up, sizeof up, "%s", out_path);
+    char *sl = strrchr(up, '/');
+    if (!sl) return;
+    if (sl == up) sl[1] = 0; else *sl = 0;
+    outside_enter(up);
+}
+
+static void out_full(int k, char *p, size_t n)
+{
+    snprintf(p, n, "%s%s%s", out_path, strcmp(out_path, "/") ? "/" : "", oe[k].name);
+}
+
+/* a click in the outside list, as in the list on the map's folders: once picks
+ * it (Ctrl: this one too; Shift: all from the last one picked to here); twice,
+ * a folder goes into it and a file opens in its app; the row at the top, up */
+void outside_click(int y, int twice, int ctrl, int shift)
+{
+    int k = (y - list_top()) / ROW_H + panel_scroll;
+    if (y < list_top() || k < 0 || (uint32_t)k >= nrows) return;
+    if (rows[k] == UP_ROW) { out_up(); return; }
+    k -= strcmp(out_path, "/") != 0;            /* (the up row first) */
+    if (k < 0 || k >= noe) return;
+    char p[PATH_MAX];
+    out_full(k, p, sizeof p);
+    if (twice && !ctrl && !shift) {
+        if (oe[k].dir) { outside_enter(p); return; }
+        char *argv[] = {"xdg-open", p, NULL};
+        spawn(argv);
+        recent_add(p);
+        return;
+    }
+    if (ctrl) oe[k].sel = !oe[k].sel;
+    else {
+        for (int j = 0; j < noe; j++) oe[j].sel = 0;
+        int a = shift && out_sel >= 0 && out_sel < noe ? out_sel : k;
+        for (int j = a < k ? a : k; j <= (a < k ? k : a); j++) oe[j].sel = 1;
+    }
+    if (!shift) out_sel = k;
+}
+
+/* Shift+click in the list: everything from the last row clicked to this one */
+static uint32_t list_anchor = NONE;
+void list_anchor_at(uint32_t i) { list_anchor = i; }
+void list_range(uint32_t to)
+{
+    uint32_t a = list_anchor;
+    int ia = -1, ib = -1;
+    for (uint32_t k = 0; k < nrows; k++) { if (rows[k] == a) ia = (int)k; if (rows[k] == to) ib = (int)k; }
+    if (ib < 0) return;
+    if (ia < 0) ia = ib;
+    sel_clear();
+    for (int k = ia < ib ? ia : ib; k <= (ia < ib ? ib : ia); k++)
+        if (rows[k] != UP_ROW && rows[k] != OUT_ROW) sel_add(rows[k]);
+    last_plain = NONE;
+}
+
+/* the list stays on its folder while you click about in it: only a
+ * double-click goes into a folder */
+static uint32_t list_hold = NONE;
+void list_keep(uint32_t dir) { list_hold = dir; }
+
 void inspect(uint32_t i)               /* NONE clears it */
 {
+    if (i != NONE) out_on = 0;                /* (the list follows it) */
+    list_hold = NONE;
     if (marked == inspected) marked = NONE;
     inspected = i;
     if (i != NONE) marked = i;                /* it glows in the landscape */
@@ -207,6 +329,7 @@ static int list_rows_fit(void) { return (win_h - 66 - list_top()) / ROW_H; }
 uint32_t list_dir(void)
 {
     if (focus == NONE) return NONE;
+    if (list_hold != NONE && tree_alive(&tree, list_hold)) return list_hold;
     if (inspected == NONE || !tree_alive(&tree, inspected)) return focus;
     if (tree.n[inspected].kind == K_DIR) return inspected;
     return tree.n[inspected].parent != NONE ? tree.n[inspected].parent : focus;
@@ -215,6 +338,19 @@ uint32_t list_dir(void)
 void build_rows(void)
 {
     nrows = 0;
+    if (trash_on) out_on = 0;
+    if (out_on) {                              /* a folder off the map, from the disk */
+        out_read();
+        uint32_t want = (uint32_t)noe + 1;
+        if (want > caprows) { caprows = want + 64; rows = realloc(rows, caprows * sizeof *rows); }
+        if (strcmp(out_path, "/")) rows[nrows++] = UP_ROW;
+        for (int k = 0; k < noe; k++) rows[nrows++] = OUT_ROW;
+        panel_dir = NONE - 2;
+        int maxs = (int)nrows - list_rows_fit();
+        if (panel_scroll > maxs) panel_scroll = maxs;
+        if (panel_scroll < 0) panel_scroll = 0;
+        return;
+    }
     if (trash_on) {                            /* everything in every Trash */
         uint32_t want = 1;
         for (int p = 0; p < trashes.nparts; p++)
@@ -240,13 +376,16 @@ void build_rows(void)
     if (focus == NONE) {
         for (uint32_t k = 0; k < nresults; k++) rows[nrows++] = results[k];
     } else if (tree_alive(&tree, focus)) {
-        if (tree.n[focus].parent != NONE) rows[nrows++] = UP_ROW;
+        if (tree.n[focus].parent != NONE || (!tree.n[focus].net && strcmp(tree_name(&tree, focus), "/")))
+            rows[nrows++] = UP_ROW;               /* (at the top of the map: on up, off it, into the system) */
         for (uint32_t c = tree.n[focus].first; c != NONE; c = tree.n[c].next)   /* folders first here */
-            if (tree.n[c].kind == K_DIR && (show_hidden || !tree.n[c].hidden)) rows[nrows++] = c;
+            if (tree.n[c].kind == K_DIR && (list_hidden || !tree.n[c].hidden)) rows[nrows++] = c;
         /* files in the platform's order; sorted again only after something changed */
         static uint32_t *files, nfiles, capfiles, files_of = NONE, files_gen;
-        if (files_of != focus || files_gen != layout_gen) {
-            uint32_t *f = layout_files(&tree, focus, show_hidden, &nfiles);
+        static int files_hid;
+        if (files_of != focus || files_gen != layout_gen || files_hid != list_hidden) {
+            files_hid = list_hidden;
+            uint32_t *f = layout_files(&tree, focus, list_hidden, &nfiles);
             if (nfiles > capfiles) { capfiles = nfiles + 64; files = realloc(files, capfiles * sizeof *files); }
             if (nfiles) memcpy(files, f, nfiles * sizeof *files);
             files_of = focus; files_gen = layout_gen;
@@ -296,7 +435,7 @@ uint32_t row_at(int x, int y)
 {
     if (!over_panel(x, y) || y < list_top()) return NONE;
     int k = (y - list_top()) / ROW_H + panel_scroll;
-    return k >= 0 && (uint32_t)k < nrows ? rows[k] : NONE;
+    return k >= 0 && (uint32_t)k < nrows && rows[k] != OUT_ROW ? rows[k] : NONE;
 }
 
 /* "a very long name.txt" -> "a very lo….txt", to fit in w pixels */
@@ -329,7 +468,15 @@ void draw_panel(void)
     text_rect(x0 + 1, top, PANEL_W - 1, 52, HEAD);
     char title[PATH_MAX], sub[128], a[32], b[32], fitted[PATH_MAX];
     uint32_t focus = list_dir();               /* here: the list's folder */
-    if (trash_on) {
+    if (out_on) {
+        int nd = 0;
+        for (int k = 0; k < noe; k++) nd += oe[k].dir;
+        const char *base = strrchr(out_path, '/');
+        snprintf(title, sizeof title, "%s", base && base[1] ? base + 1 : "/");
+        group(nd, a, sizeof a); group(noe - nd, b, sizeof b);
+        if (out_err) snprintf(sub, sizeof sub, "%s · can't be read", out_path);
+        else snprintf(sub, sizeof sub, "%s folder%s · %s file%s · not on the map", a, nd == 1 ? "" : "s", b, noe - nd == 1 ? "" : "s");
+    } else if (trash_on) {
         uint64_t tb;
         int tn = trash_count(&tb);
         human(tb, a, sizeof a);
@@ -359,7 +506,7 @@ void draw_panel(void)
     }
     if (!trash_on) {
         fit_name(title, 15, PANEL_W - 28, fitted, sizeof fitted);
-        text_draw(x0 + 14, top + 22, 15, fitted, focus == NONE ? PINK : WHITE);
+        text_draw(x0 + 14, top + 22, 15, fitted, focus == NONE && !out_on ? PINK : WHITE);
         text_draw(x0 + 14, top + 42, 12, sub, DIM);
     }
 
@@ -370,6 +517,23 @@ void draw_panel(void)
         if (id == UP_ROW) {
             if (panel_hover == UP_ROW) text_rect(x0 + 2, y, PANEL_W - 4, ROW_H, HOV);
             text_draw(x0 + 14, y + 17, 13, "..   up to the folder above", DIM);
+            continue;
+        }
+        if (id == OUT_ROW) {                     /* off the map: a name, and what it is */
+            int k = r + panel_scroll - (strcmp(out_path, "/") != 0);
+            if (k < 0 || k >= noe) continue;
+            int over = mouse_in && !menu_open && over_panel(mouse_x, mouse_y) && mouse_y >= y && mouse_y < y + ROW_H;
+            if (oe[k].sel) text_rect(x0 + 2, y, PANEL_W - 4, ROW_H, SELB);
+            else if (over) text_rect(x0 + 2, y, PANEL_W - 4, ROW_H, HOV);
+            const uint8_t CHIP[4] = {LC(oe[k].dir ? LK_FOLDER : LK_OTHER), 255};
+            if (oe[k].dir) text_rect(x0 + 12, y + 7, 12, 10, CHIP);
+            else text_rect(x0 + 14, y + 6, 8, 12, CHIP);
+            char right[48] = "";
+            if (!oe[k].dir) human((uint64_t)oe[k].size, right, sizeof right);
+            float rw = text_width(12, right);
+            fit_name(oe[k].name, 13, PANEL_W - 52 - rw - 14, fitted, sizeof fitted);
+            text_draw(x0 + 32, y + 17, 13, fitted, oe[k].hidden ? DIM : oe[k].dir ? WHITE : (const uint8_t[4]){LC(LK_FILE_TEXT), 255});
+            if (right[0]) text_draw(x0 + PANEL_W - 14 - rw, y + 17, 12, right, DIM);
             continue;
         }
         Node *n = &tree.n[id];
@@ -394,7 +558,8 @@ void draw_panel(void)
         } else human(n->size, right, sizeof right);
         float rw = text_width(12, right);
         fit_name(tree_name(&tree, id), 13, PANEL_W - 52 - rw - 14, fitted, sizeof fitted);
-        float ne = text_draw(x0 + 32, y + 17, 13, fitted, n->kind == K_DIR ? WHITE : n->ghost ? (const uint8_t[4]){LC(LK_NEW_TEXT), 255}
+        float ne = text_draw(x0 + 32, y + 17, 13, fitted, n->hidden ? DIM : n->kind == K_DIR ? WHITE   /* hidden: dimmed */
+                                                                  : n->ghost ? (const uint8_t[4]){LC(LK_NEW_TEXT), 255}
                                                                   : (const uint8_t[4]){LC(LK_FILE_TEXT), 255});
         if (recent_on && focus == NONE && n->parent != NONE && !trash_on) {   /* which one: its folder after it */
             char in[300], fin[300];

@@ -45,6 +45,11 @@ uint32_t *confirm_ids;
 int nconfirm;
 float box_x0, box_y0, box_x1 = -1, box_y1;
 int show_hidden = 0, win_w = 1280, win_h = 800;
+/* Hidden files and folders never show on the map: right-click the list on the
+ * right for Show hidden files, and there they are, in the list alone. Going
+ * into one there (or up out of it) moves only the list. */
+int list_hidden = 0, menu_in_list = 0;
+int on_map(uint32_t i) { return tree_visible(&tree, i, show_hidden); }
 int mouse_x, mouse_y, need_pick = 0, mouse_in = 0;
 
 uint8_t WHITE[4], DIM[4], CYAN[4], PINK[4], PANEL[4], LABEL_BG[4];
@@ -341,6 +346,8 @@ void fly_to_node(uint32_t i)
 {
     if (i == NONE || i >= tree.count || !tree_alive(&tree, i)) return;
     trash_on = 0;                              /* going somewhere: the list follows */
+    outside_leave();
+    list_keep(NONE);
     Node *n = &tree.n[i];
     if (n->kind == K_DIR && n->collapsed) {
         open_dir(i);
@@ -722,6 +729,15 @@ int main(int argc, char **argv)
                 int ctrl = press_ctrl;
                 int in_list = over_panel(ev.button.x, ev.button.y);
                 uint32_t row = in_list ? row_at(ev.button.x, ev.button.y) : NONE;
+                if (in_list && list_outside() && carrying == NONE) {   /* off the map: the list alone */
+                    if (!dragging && ev.button.button == SDL_BUTTON_LEFT) outside_click(ev.button.y, ev.button.clicks == 2, ctrl, press_shift);
+                    else if (!dragging && ev.button.button == SDL_BUTTON_RIGHT) { menu_in_list = 1; open_menu(NONE, ev.button.x, ev.button.y); }
+                    pressed_on = NONE;
+                    dirty = 1; need_pick = 1;
+                    button = 0; dragging = 0;
+                    break;
+                }
+                if (!in_list && ev.button.button == SDL_BUTTON_LEFT && !dragging) outside_leave();
                 if (carrying != NONE && button_at(ev.button.x, ev.button.y) == B_TRASH) {   /* onto the Trash button */
                     do_trash(carrying);
                     carrying = NONE;
@@ -757,20 +773,37 @@ int main(int argc, char **argv)
                         else save_pick(hover, twice);
                     } else if (row == UP_ROW) {
                         uint32_t ld = list_dir();
-                        if (ld != NONE && tree.n[ld].parent != NONE) { inspect(NONE); fly_to_node(tree.n[ld].parent); }
+                        if (ld != NONE && tree.n[ld].parent != NONE) {
+                            if (!on_map(ld)) inspect(tree.n[ld].parent);   /* up out of a hidden one: the list alone */
+                            else { inspect(NONE); fly_to_node(tree.n[ld].parent); }
+                        } else if (ld != NONE && !save_mode) {   /* up from your home (or a drive): the system, in the list alone */
+                            char p[PATH_MAX];
+                            if (!tree_path(&tree, ld, p, sizeof p)) {
+                                char *sl = strrchr(p, '/');
+                                if (sl == p) p[1] = 0; else if (sl) *sl = 0;
+                                if (sl) outside_enter(p);
+                            }
+                        }
                     } else if (twice && hover != NONE && !ctrl) {
                         /* double-click: a file opens in its app; a folder opens (or closes) */
                         last_plain = NONE;
                         Node *hn = &tree.n[hover];
                         if (hn->kind != K_DIR) open_node(hover);
                         else if (in_trash(hover)) say("Put it back to look inside it");
+                        else if (in_list && !on_map(hover)) inspect(hover);   /* hidden: into it in the list, the map stays */
                         else if (in_list) { sel_clear(); fly_to_node(hover); }
                         else if (hn->collapsed) fly_to_node(hover);
                         else if (!top(hover)) { close_dir(hover); relayout_soon(); focus = hover; }
                         else fly_to_node(hover);           /* a drive's base: go there */
                     } else if (ctrl && press_shift && hover != NONE && tree.n[hover].kind != K_DIR) select_type(hover);
+                    else if (in_list && press_shift && hover != NONE) list_range(hover);   /* the rows from the last clicked to here */
                     else if (ctrl && hover != NONE) {
                         if (is_sel(hover)) sel_toggle(hover); else select_also(hover);
+                        if (in_list) list_anchor_at(hover);
+                    } else if (hover != NONE && in_list) {   /* in the list: its details; the list stays (twice goes into it) */
+                        uint32_t ld = list_dir();
+                        sel_clear();
+                        last_plain = hover; inspect(hover); list_keep(ld); list_anchor_at(hover);
                     } else if (hover != NONE) { last_plain = hover; inspect(hover); }   /* its details, on the right */
                     else if (!in_list && hover == NONE) { sel_clear(); last_plain = NONE; inspect(NONE); }   /* empty ground */
                 }
@@ -783,6 +816,7 @@ int main(int argc, char **argv)
                         add_item(A_CANCEL, "Cancel");
                     } else {
                         if (ctrl && hover != NONE) select_also(hover);   /* Ctrl+right-click: this one too */
+                        menu_in_list = in_list;
                         open_menu(hover, ev.button.x, ev.button.y);
                     }
                 }
@@ -997,7 +1031,7 @@ int main(int argc, char **argv)
                 else if (k == SDLK_BACKSPACE && focus != NONE && tree.n[focus].parent != NONE) fly_to_node(tree.n[focus].parent);
                 else if (k == SDLK_HOME) fly_to_node(0);
                 else if (k == SDLK_f) fit_all();
-                else if (k == SDLK_h) { show_hidden = !show_hidden; relayout_soon(); }
+                else if (k == SDLK_h) list_hidden = !list_hidden;   /* in the list, never on the map */
                 else if (k == SDLK_c) {
                     uint32_t t = hover != NONE && tree.n[hover].kind == K_DIR ? hover : focus;
                     if (t != NONE) { if (tree.n[t].collapsed) open_dir(t); else if (!top(t)) close_dir(t); relayout_soon(); }

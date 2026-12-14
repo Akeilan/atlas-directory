@@ -103,14 +103,24 @@ through GVfs (`gio`), as in Cinnamon's own file manager.
 | Backspace | up one folder |
 | C | close / open a folder |
 | E | open every folder inside this one |
-| H | show hidden files (dimmed) |
+| H | show or hide hidden files in the list on the right (also on its right-click menu). They never show on the map |
 | F | see everything |
 | Home | back to the top folder |
 | Q | quit |
 
 **The list** on the right shows what's in the folder you clicked, or the folder holding the file you clicked, with the file highlighted (with nothing clicked: the folder you're at; while searching: the results):
-names, sizes, item counts. Click a row for its details, double-click to open it,
-drag a row onto a folder to move it.
+names, sizes, item counts. Click a row for its details (the list stays where it
+is), double-click to go into a folder or open a file, drag a row onto a folder to
+move it. Ctrl+click picks more than one, Shift+click every row from the last one
+clicked to that one.
+
+The list goes where the map doesn't. Right-click it for **Show hidden files**:
+hidden files and folders (dimmed) appear in the list, and only there; going into
+a hidden folder moves the list, never the map. And **..  up to the folder
+above** is there at your home folder (and a drive's top) too: up from there the
+list goes on into the rest of the system (`/home`, `/`, `/usr`…), read from the
+disk and marked "not on the map", with the map left as it is. Coming back down
+into your home folder or a drive, the list is on the map's folders again.
 
 **Roofs:** pictures, video and music with album art wear a preview, made by the
 system's own thumbnailers (sharing Nemo's cache in `~/.cache/thumbnails`) in the
