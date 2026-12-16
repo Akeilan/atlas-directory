@@ -1017,8 +1017,11 @@ int desk_menu_do(int a)
     case A_D_BIG: desk_scale(1.15f); break;
     case A_D_SMALL: desk_scale(1 / 1.15f); break;
     case A_D_HIDDEN: show_hidden = !show_hidden; A->hidden = show_hidden; desk_pos_save(); relayout_soon(); break;
-    case A_D_BG: { char *argv[] = {"cinnamon-settings", "backgrounds", NULL}; spawn(argv); } break;
-    case A_D_SETTINGS: { char *argv[] = {"cinnamon-settings", "desktop", NULL}; spawn(argv); } break;
+    case A_D_BG: case A_D_SETTINGS: {                /* Orrery's Settings › Desktop in an Orrery session, else Cinnamon's */
+        const char *cur = g_getenv("XDG_CURRENT_DESKTOP");
+        if (cur && strstr(cur, "Orrery")) { char *argv[] = {"orrery-settings", "desktop", NULL}; spawn(argv); }
+        else { char *argv[] = {"cinnamon-settings", a == A_D_BG ? "backgrounds" : "desktop", NULL}; spawn(argv); }
+    } break;
     case A_D_REPORT: {                               /* the record, readable, in the text editor */
         char *p = g_build_filename(g_get_user_state_dir(), "atlas", "report.txt", NULL);
         FILE *f = fopen(p, "w");
