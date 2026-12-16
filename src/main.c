@@ -542,6 +542,9 @@ int main(int argc, char **argv)
 
     int smooth = 1;
     if (desk_mode) smooth = desk_prepare();     /* before SDL starts: the window's kind and a see-through look */
+    /* SDL keeps the screensaver away while it has a window (it resets X's idle timer every 30 s);
+       a file manager and the desktop's icons mustn't */
+    SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1");
     if (SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
