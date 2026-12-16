@@ -223,6 +223,22 @@ float text_draw(float x, float y, int px, const char *s, const uint8_t rgba[4])
     return x;
 }
 
+/* what's queued so far, and the box round what was queued since then (0: nothing) */
+size_t text_queued(void) { return nverts; }
+
+int text_bounds(size_t from, float b[4])
+{
+    if (from >= nverts) return 0;
+    b[0] = b[2] = verts[from].x; b[1] = b[3] = verts[from].y;
+    for (size_t k = from + 1; k < nverts; k++) {
+        if (verts[k].x < b[0]) b[0] = verts[k].x;
+        if (verts[k].x > b[2]) b[2] = verts[k].x;
+        if (verts[k].y < b[1]) b[1] = verts[k].y;
+        if (verts[k].y > b[3]) b[3] = verts[k].y;
+    }
+    return 1;
+}
+
 void text_flush(int w, int h)
 {
     if (!nverts) return;

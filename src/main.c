@@ -1230,28 +1230,12 @@ int main(int argc, char **argv)
         if (desk_mode) desk_labels(); else draw_labels(vp);
         draw_transfer_pct(vp);
         if (!desk_mode) draw_downloads_pct(vp);
-        if (!desk_mode) draw_panel();
-        else if (dcard != NONE && tree_alive(&tree, dcard)) {   /* Properties, on the desktop: the card by itself */
-            text_rect(dcard_x - 1, dcard_y - 1, PANEL_W + 2, (float)card_h() + 2, (const uint8_t[4]){LC(LK_ACCENT), 160});
-            draw_card(dcard_x, dcard_y);
+        if (!desk_mode) draw_panel();         /* on the desktop the card, the name box, the question and the menu */
+        if (pic_state == PV_READY && !desk_mode) {   /* are in windows of their own, over the others (popmenu.c) */
+            text_flush(win_w, win_h);           /* over the card, under any menu */
+            render_picture((float)(panel_x() + 4 + (PANEL_W - 4 - pic_w) / 2), (float)(34 + 12 + (pic_space() - pic_h) / 2), win_w, win_h);
         }
-        if (pic_state == PV_READY) {            /* over the card, under any menu */
-            text_flush(win_w, win_h);
-            if (desk_mode) render_picture(dcard_x + 4 + (PANEL_W - 4 - pic_w) / 2.0f, dcard_y + 12 + (pic_space() - pic_h) / 2.0f, win_w, win_h);
-            else render_picture((float)(panel_x() + 4 + (PANEL_W - 4 - pic_w) / 2), (float)(34 + 12 + (pic_space() - pic_h) / 2), win_w, win_h);
-        }
-        if (!desk_mode) draw_hud();
-        else if (editing) {                     /* renaming: the box at the icon; anything else: on the main screen */
-            DItem *it = editing == E_RENAME ? desk_item(edit_target) : NULL;
-            float bx = it ? it->cx - 280 : ui_x + (ui_w - 560) / 2, oy = it ? it->ly - 51 : ui_y;
-            int m = it ? dmon_at(it->cx, it->cy, 0) : 0;
-            if (m < 0) m = 0;
-            if (bx < dmon[m].x + 8) bx = (float)dmon[m].x + 8;
-            if (bx + 568 > dmon[m].x + dmon[m].w) bx = (float)(dmon[m].x + dmon[m].w) - 568;
-            draw_edit(bx, oy);
-        }
-        draw_box();
-        if (!desk_mode) draw_menu();
+        if (!desk_mode) { draw_hud(); draw_box(); draw_menu(); }
         if (desk_mode) { desk_carry_ghost(); desk_carry_words(); } else draw_carry();
         draw_notice();
         text_flush(win_w, win_h);
