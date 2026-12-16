@@ -121,6 +121,19 @@ const char *layout_name(void) { return L()->name; }
 
 static char *remembered_path(void) { return g_build_filename(g_get_user_config_dir(), "atlas", "layout", NULL); }
 
+/* what the computer's theme chose, when the user hasn't: $XDG_CONFIG_DIRS/atlas/%s (/etc/xdg) */
+static char *system_default(const char *what)
+{
+    for (const char * const *d = g_get_system_config_dirs(); *d; d++) {
+        char *p = g_build_filename(*d, "atlas", what, NULL), *text = NULL;
+        int ok = g_file_get_contents(p, &text, NULL, NULL);
+        g_free(p);
+        if (ok) { g_strstrip(text); if (text[0]) return text; }
+        g_free(text);
+    }
+    return NULL;
+}
+
 void layout_init(void)
 {
     const char *env = getenv("ATLAS_LAYOUT");
@@ -129,6 +142,7 @@ void layout_init(void)
         char *p = remembered_path();
         if (g_file_get_contents(p, &saved, NULL, NULL)) g_strstrip(saved);
         g_free(p);
+        if (!saved || !saved[0]) { g_free(saved); saved = system_default("layout"); }
     }
     const char *want = env && env[0] ? env : saved && saved[0] ? saved : "city";
     if (layout_use(want)) fprintf(stderr, "atlas: so the layout is City\n");

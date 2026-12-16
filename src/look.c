@@ -203,6 +203,19 @@ int look_use(const char *id)
 
 static char *remembered_path(void) { return g_build_filename(g_get_user_config_dir(), "atlas", "look", NULL); }
 
+/* what the computer's theme chose, when the user hasn't: $XDG_CONFIG_DIRS/atlas/%s (/etc/xdg) */
+static char *system_default(const char *what)
+{
+    for (const char * const *d = g_get_system_config_dirs(); *d; d++) {
+        char *p = g_build_filename(*d, "atlas", what, NULL), *text = NULL;
+        int ok = g_file_get_contents(p, &text, NULL, NULL);
+        g_free(p);
+        if (ok) { g_strstrip(text); if (text[0]) return text; }
+        g_free(text);
+    }
+    return NULL;
+}
+
 /* Every Atlas follows the one where a look was chosen (the desktop too):
  * the file it's remembered in is looked at, at most once a second. */
 static gint64 seen_mtime = -1, seen_at;
@@ -243,6 +256,7 @@ void look_init(void)
         char *p = remembered_path();
         if (g_file_get_contents(p, &saved, NULL, NULL)) g_strstrip(saved);
         g_free(p);
+        if (!saved || !saved[0]) { g_free(saved); saved = system_default("look"); }
     }
     {
         char *p = remembered_path();
