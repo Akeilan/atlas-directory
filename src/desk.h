@@ -2,7 +2,8 @@
  * wallpaper, the way Atlas draws any folder, in place of nemo-desktop. This part
  * is what doesn't need the landscape: the see-through window, the screens and
  * their free room, where every icon stands, and the desktop settings Nemo kept
- * (org.nemo.desktop), which Cinnamon's own Desktop settings still change. */
+ * (org.nemo.desktop), which Cinnamon's own Desktop settings still change; in an
+ * Orrery session Orrery's own copy of them (org.orrery.desktop.icons). */
 #ifndef FS_DESK_H
 #define FS_DESK_H
 #include <SDL2/SDL.h>
@@ -31,6 +32,7 @@ int   desk_prepare(void);                         /* before the window: its kind
 void  desk_window(SDL_Window *w);                 /* after: on every workspace, under everything */
 int   desk_single(void);                          /* 0: no other desktop is running (this one holds the lock) */
 int   desk_stop(void);                            /* atlas --desktop-quit: 1 stopped it, 0 none running, -1 couldn't */
+const char *desk_schema(void);                   /* where the desktop's settings are kept */
 void  desk_watch(unsigned wake);                  /* settings and the Trash: a wake when they change */
 void  desk_prefs(DeskPrefs *out);
 int   desk_mons(DeskMon *out, int max, int *screen_w, int *screen_h);   /* the screens, primary first */

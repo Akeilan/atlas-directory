@@ -973,9 +973,9 @@ static void desk_scale(float by)
 static void set_nemo_bool(const char *key, int on)
 {
     GSettingsSchemaSource *src = g_settings_schema_source_get_default();
-    GSettingsSchema *sc = src ? g_settings_schema_source_lookup(src, "org.nemo.desktop", TRUE) : NULL;
+    GSettingsSchema *sc = src ? g_settings_schema_source_lookup(src, desk_schema(), TRUE) : NULL;
     if (!sc) return;
-    GSettings *g = g_settings_new("org.nemo.desktop");
+    GSettings *g = g_settings_new(desk_schema());
     g_settings_set_boolean(g, key, on);
     g_settings_sync();
     g_object_unref(g);
