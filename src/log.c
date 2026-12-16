@@ -15,6 +15,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include <X11/Xlib.h>
 
 #define KEEP_MAX  (512 * 1024)        /* past this the oldest half goes */
 
@@ -109,6 +110,18 @@ static void trim(void)                 /* keep it small: the newest half */
     g_free(all);
 }
 
+/* The X server went away: the session is ending (logout, restart, shutdown).
+ * Xlib's own handler calls exit(), and the graphics driver's and SDL's clean-ups
+ * then crash on the dead connection, which reads as a crash at the next start.
+ * Nothing is lost by leaving now (where folders stand is saved as they move). */
+static int x_gone(Display *d)
+{
+    (void)d;
+    static const char m[] = "atlas: the display has gone (the session is ending)\n";
+    if (write(2, m, sizeof m - 1) < 0) { /* nowhere to say it */ }
+    _exit(0);
+}
+
 void log_init(const char *who)
 {
     if (fd >= 0) return;
@@ -134,6 +147,7 @@ void log_init(const char *who)
     sigemptyset(&sa.sa_mask);
     int sigs[] = {SIGSEGV, SIGABRT, SIGBUS, SIGFPE, SIGILL};
     for (size_t k = 0; k < sizeof sigs / sizeof *sigs; k++) sigaction(sigs[k], &sa, NULL);
+    XSetIOErrorHandler(x_gone);          /* for every X connection, SDL's and our own */
 }
 
 static void clean(char *s)             /* one line, no tabs */
