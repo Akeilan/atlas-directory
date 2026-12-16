@@ -512,6 +512,16 @@ static char *icon_in_theme(const char *theme, const char *name, int depth)
     return best;
 }
 
+/* the desktop's own settings: Orrery's in an Orrery session, else Cinnamon's */
+static const char *desktop_schema(const char *rest)
+{
+    static char buf[2][128]; static int t;
+    const char *d = getenv("XDG_CURRENT_DESKTOP");
+    t ^= 1;
+    snprintf(buf[t], sizeof buf[t], "%s.%s", d && strstr(d, "Orrery") ? "org.orrery" : "org.cinnamon", rest);
+    return buf[t];
+}
+
 static const char *desk_icon(uint32_t id)
 {
     if (!desk_mode || id >= tree.count || !desk_is_launcher(id)) return NULL;
@@ -529,7 +539,7 @@ static const char *desk_icon(uint32_t id)
     if (icon && g_path_is_absolute(icon)) file = safe_exists(icon) ? g_strdup(icon) : NULL;
     else if (icon && *icon) {
         char *theme = NULL;
-        static const char *schemas[] = {"org.cinnamon.desktop.interface", "org.gnome.desktop.interface"};
+        const char *schemas[] = {desktop_schema("desktop.interface"), "org.gnome.desktop.interface"};
         GSettingsSchemaSource *src = g_settings_schema_source_get_default();
         for (int q = 0; q < 2 && !theme && src; q++) {
             GSettingsSchema *sc = g_settings_schema_source_lookup(src, schemas[q], TRUE);

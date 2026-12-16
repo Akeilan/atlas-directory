@@ -137,9 +137,19 @@ void launch_desktop_file(const char *path)
     g_object_unref(ai);
 }
 
+/* the desktop's own settings: Orrery's in an Orrery session, else Cinnamon's */
+static const char *desktop_schema(const char *rest)
+{
+    static char buf[2][128]; static int t;
+    const char *d = getenv("XDG_CURRENT_DESKTOP");
+    t ^= 1;
+    snprintf(buf[t], sizeof buf[t], "%s.%s", d && strstr(d, "Orrery") ? "org.orrery" : "org.cinnamon", rest);
+    return buf[t];
+}
+
 static char *term_exec(char **arg)                 /* the desktop's terminal, and how it's told what to run */
 {
-    static const char *schemas[] = {"org.cinnamon.desktop.default-applications.terminal", "org.gnome.desktop.default-applications.terminal"};
+    const char *schemas[] = {desktop_schema("desktop.default-applications.terminal"), "org.gnome.desktop.default-applications.terminal"};
     GSettingsSchemaSource *src = g_settings_schema_source_get_default();
     *arg = NULL;
     for (int k = 0; k < 2 && src; k++) {
@@ -288,7 +298,7 @@ void open_in_terminal(uint32_t i)
     if (i == NONE || tree_path(&tree, i, path, sizeof path)) return;
     if (tree.n[i].kind != K_DIR) { char *sl = strrchr(path, '/'); if (sl && sl != path) *sl = 0; }   /* a file: its folder */
     char *term = NULL;
-    static const char *schemas[] = {"org.cinnamon.desktop.default-applications.terminal",
+    const char *schemas[] = {desktop_schema("desktop.default-applications.terminal"),
                                     "org.gnome.desktop.default-applications.terminal"};
     GSettingsSchemaSource *src = g_settings_schema_source_get_default();
     for (int k = 0; k < 2 && !term && src; k++) {
