@@ -472,11 +472,34 @@ void ow_begin(uint32_t t)
     SDL_StartTextInput();                     /* typing finds another program */
 }
 
+/* the menu's heading: what it's for */
+static void menu_heading(char *name, size_t len)
+{
+    int n = 0;
+    int spec = menu_target != NONE && menu_target >= DESK_IDS && menu_target < DRV_IDS;
+    if (menu_target != NONE && !spec) targets_for(menu_target, &n);
+    if (spec) snprintf(name, len, "%s", desk_spec_title(menu_target));
+    else if (menu_xfer) { XferState xs; xfer_state(&xs); snprintf(name, len, "%s %d%%", xs.kind == X_MOVE ? "Moving" : "Copying", arc_pct); }
+    else if (ow_mode && ow_query[0]) snprintf(name, len, "Find a program: %s_", ow_query);
+    else if (ow_mode) snprintf(name, len, "Open %s with  (type to find another)", ow_n > 1 ? "them" : short_name(menu_target));
+    else if (perm_mode) snprintf(name, len, "Who may use %s  ·  %s", short_name(perm_id), perm_text);
+    else if (menu_head[0]) snprintf(name, len, "%s", menu_head);
+    else if (menu_target == NONE) snprintf(name, len, "%s", short_name(here()));
+    else if (n > 1) snprintf(name, len, "%d selected", n);
+    else snprintf(name, len, "%s", desk_mode ? desk_label(menu_target) : short_name(menu_target));
+}
+
 static float menu_width(void)
 {
     float w = 120;
     if (ow_mode) w = 300;
     for (int k = 0; k < nmenu; k++) { float t = text_width(14, menu_items[k].label); if (t > w) w = t; }
+    if (desk_mode) {                          /* in a window of its own (popmenu.c): the heading must fit in it too */
+        char name[80];
+        menu_heading(name, sizeof name);
+        float t = text_width(12, name) - 6;
+        if (t > w) w = t;
+    }
     return w + 32;
 }
 
@@ -485,6 +508,13 @@ int menu_item_at(int x, int y)
     if (!menu_open || x < menu_x || x > menu_x + menu_width()) return -1;
     int k = (y - menu_y - 30) / MENU_ROW;
     return y >= menu_y + 30 && k < nmenu ? k : -1;
+}
+
+/* the menu's size, its edge included (the desktop's menu window, popmenu.c) */
+void menu_size(int *w, int *h)
+{
+    *w = (int)ceilf(menu_width()) + 2;
+    *h = 30 + MENU_ROW * nmenu + 6 + 2;
 }
 
 void menu_do(int k)
@@ -750,18 +780,7 @@ void draw_menu(void)
     text_rect(menu_x - 1, menu_y - 1, w + 2, h + 2, EDGE);
     text_rect(menu_x, menu_y, w, h, BG);
     char name[80];
-    int n = 0;
-    int spec = menu_target != NONE && menu_target >= DESK_IDS && menu_target < DRV_IDS;
-    if (menu_target != NONE && !spec) targets_for(menu_target, &n);
-    if (spec) snprintf(name, sizeof name, "%s", desk_spec_title(menu_target));
-    else if (menu_xfer) { XferState xs; xfer_state(&xs); snprintf(name, sizeof name, "%s %d%%", xs.kind == X_MOVE ? "Moving" : "Copying", arc_pct); }
-    else if (ow_mode && ow_query[0]) snprintf(name, sizeof name, "Find a program: %s_", ow_query);
-    else if (ow_mode) snprintf(name, sizeof name, "Open %s with  (type to find another)", ow_n > 1 ? "them" : short_name(menu_target));
-    else if (perm_mode) snprintf(name, sizeof name, "Who may use %s  ·  %s", short_name(perm_id), perm_text);
-    else if (menu_head[0]) snprintf(name, sizeof name, "%s", menu_head);
-    else if (menu_target == NONE) snprintf(name, sizeof name, "%s", short_name(here()));
-    else if (n > 1) snprintf(name, sizeof name, "%d selected", n);
-    else snprintf(name, sizeof name, "%s", desk_mode ? desk_label(menu_target) : short_name(menu_target));
+    menu_heading(name, sizeof name);
     text_draw(menu_x + 14, menu_y + 20, 12, name, DIM);
     for (int k = 0; k < nmenu; k++) {
         float y = menu_y + 30 + k * MENU_ROW;
