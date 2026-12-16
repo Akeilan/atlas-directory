@@ -678,6 +678,7 @@ int main(int argc, char **argv)
         { char lk[256]; if (look_elsewhere(lk, sizeof lk)) { look_apply(lk, 0); dirty = 1; } }   /* chosen in another Atlas */
         if (editing) dirty = 1;
         for (; have; have = SDL_PollEvent(&ev)) {
+            if (desk_mode && popmenu_event(&ev)) { dirty = 1; continue; }   /* its menu's own window */
             if (desk_mode && desk_event(&ev)) continue;
             switch (ev.type) {
             case SDL_QUIT: running = 0; break;   /* in save mode: cancelled */
@@ -1250,11 +1251,12 @@ int main(int argc, char **argv)
             draw_edit(bx, oy);
         }
         draw_box();
-        draw_menu();
+        if (!desk_mode) draw_menu();
         if (desk_mode) { desk_carry_ghost(); desk_carry_words(); } else draw_carry();
         draw_notice();
         text_flush(win_w, win_h);
         SDL_GL_SwapWindow(win);
+        if (desk_mode) popmenu_draw(gl);          /* over the other windows, not under them with the desktop */
         dirty = 0;
     }
     if (layout_spots_moved) spots_save(&tree);
