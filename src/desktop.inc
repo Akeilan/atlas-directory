@@ -1102,6 +1102,32 @@ static int desk_card_hit(int x, int y)
 
 static void desk_card_close(void) { if (dcard != NONE) { dcard = NONE; inspect(NONE); } }
 
+/* drawn each in a window of its own, over other programs' windows (popmenu.c) */
+void desk_draw_card(void)                            /* Properties, on the desktop: the card by itself */
+{
+    if (dcard == NONE || !tree_alive(&tree, dcard)) return;
+    text_rect(dcard_x - 1, dcard_y - 1, PANEL_W + 2, (float)card_h() + 2, (const uint8_t[4]){LC(LK_ACCENT), 160});
+    draw_card(dcard_x, dcard_y);
+}
+
+void desk_draw_picture(void)                         /* (over the card, once that's drawn) */
+{
+    if (dcard != NONE && pic_state == PV_READY)
+        render_picture(dcard_x + 4 + (PANEL_W - 4 - pic_w) / 2.0f, dcard_y + 12 + (pic_space() - pic_h) / 2.0f, win_w, win_h);
+}
+
+void desk_draw_edit(void)                            /* renaming: the box at the icon; anything else: on the main screen */
+{
+    if (!editing) return;
+    DItem *it = editing == E_RENAME ? desk_item(edit_target) : NULL;
+    float bx = it ? it->cx - 280 : ui_x + (ui_w - 560) / 2, oy = it ? it->ly - 51 : ui_y;
+    int m = it ? dmon_at(it->cx, it->cy, 0) : 0;
+    if (m < 0) m = 0;
+    if (bx < dmon[m].x + 8) bx = (float)dmon[m].x + 8;
+    if (bx + 568 > dmon[m].x + dmon[m].w) bx = (float)(dmon[m].x + dmon[m].w) - 568;
+    draw_edit(bx, oy);
+}
+
 /* 1: handled here, not by the map's own handling */
 static int desk_event(SDL_Event *ev)
 {
@@ -1109,6 +1135,11 @@ static int desk_event(SDL_Event *ev)
     case SDL_QUIT: return 1;                         /* Alt+F4 on the desktop: it stays */
     case SDL_WINDOWEVENT:
         if (ev->window.event == SDL_WINDOWEVENT_CLOSE) return 1;
+        if (ev->window.event == SDL_WINDOWEVENT_FOCUS_LOST) {   /* another program came forward: the card and the name */
+            desk_card_close();                                     /* box would float over it, so they go */
+            if (editing == E_RENAME) end_edit(1);                  /* (as clicking away does: the new name kept) */
+            else if (editing == E_CONNECT || editing == E_GOTO || editing == E_BATCH || editing == E_COPYTO || editing == E_MOVETO) end_edit(0);
+        }
         return 0;
     case SDL_DISPLAYEVENT:
         relayout_soon();
