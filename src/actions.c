@@ -523,11 +523,21 @@ void actions_label(int k, char *const *paths, int n, const char *parent, char *o
     g_free(e);
 }
 
+/* the desktop's own settings: Orrery's in an Orrery session, else Cinnamon's */
+static const char *desktop_schema(const char *rest)
+{
+    static char buf[2][128]; static int t;
+    const char *d = getenv("XDG_CURRENT_DESKTOP");
+    t ^= 1;
+    snprintf(buf[t], sizeof buf[t], "%s.%s", d && strstr(d, "Orrery") ? "org.orrery" : "org.cinnamon", rest);
+    return buf[t];
+}
+
 static char **terminal_argv(char **inner)          /* the desktop's terminal running this */
 {
     char *exec = NULL, *arg = NULL;
     GSettingsSchemaSource *src = g_settings_schema_source_get_default();
-    static const char *schemas[] = {"org.cinnamon.desktop.default-applications.terminal", "org.gnome.desktop.default-applications.terminal"};
+    const char *schemas[] = {desktop_schema("desktop.default-applications.terminal"), "org.gnome.desktop.default-applications.terminal"};
     for (int k = 0; k < 2 && !exec && src; k++) {
         GSettingsSchema *sc = g_settings_schema_source_lookup(src, schemas[k], TRUE);
         if (!sc) continue;
