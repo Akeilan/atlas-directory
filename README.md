@@ -387,6 +387,8 @@ How Atlas looks (colours, fonts, the symbols on the roofs, and the shaders that
 draw the blocks, the ground and the roads) comes from a look. Right-click the
 ground and choose **Look…** to switch; it changes at once, in every Atlas that is
 open (the desktop too), and stays for next time (`~/.config/atlas/look`).
+Until a user chooses one, the computer's theme can (`/etc/xdg/atlas/look`, one
+name; any folder in `$XDG_CONFIG_DIRS`).
 
 Solar, the neon look, is built in. A look of your own is a folder in
 `~/.local/share/atlas/looks/<name>/` (or `/usr/share/atlas/looks/<name>/` for
@@ -434,7 +436,8 @@ City, the one described above, is built in. Another layout is a shared library
 in `~/.local/lib/atlas/layouts/<name>.so` (or `/usr/local/lib/atlas/layouts`,
 `/usr/lib/atlas/layouts`); right-click the ground and choose **Layout…** to
 switch. Each layout remembers where folders stood in its own file, and the choice
-stays for next time (`~/.config/atlas/layout`). `ATLAS_LAYOUT=<name or path>
+stays for next time (`~/.config/atlas/layout`; until a user chooses, the
+computer's theme can, in `/etc/xdg/atlas/layout`). `ATLAS_LAYOUT=<name or path>
 atlas` tries one without choosing it.
 
 `src/atlas_layout.h` is the interface (version 3): what Atlas gives a layout and
