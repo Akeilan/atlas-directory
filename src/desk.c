@@ -399,15 +399,27 @@ static void on_trash(GFileMonitor *m, GFile *f, GFile *o, GFileMonitorEvent ev, 
 
 static volatile int first_read;
 
+const char *desk_schema(void)
+{
+    static const char *id;
+    if (id) return id;
+    const char *d = getenv("XDG_CURRENT_DESKTOP");
+    GSettingsSchemaSource *src = g_settings_schema_source_get_default();
+    GSettingsSchema *sc = d && strstr(d, "Orrery") && src ? g_settings_schema_source_lookup(src, "org.orrery.desktop.icons", TRUE) : NULL;
+    id = sc ? "org.orrery.desktop.icons" : "org.nemo.desktop";
+    if (sc) g_settings_schema_unref(sc);
+    return id;
+}
+
 static void *watch_run(void *arg)
 {
     (void)arg;
     GMainContext *ctx = g_main_context_new();
     g_main_context_push_thread_default(ctx);
     GSettingsSchemaSource *src = g_settings_schema_source_get_default();
-    GSettingsSchema *sc = src ? g_settings_schema_source_lookup(src, "org.nemo.desktop", TRUE) : NULL;
+    GSettingsSchema *sc = src ? g_settings_schema_source_lookup(src, desk_schema(), TRUE) : NULL;
     if (sc) {
-        gs = g_settings_new("org.nemo.desktop");
+        gs = g_settings_new(desk_schema());
         g_signal_connect(gs, "changed", G_CALLBACK(on_changed), NULL);
         g_settings_schema_unref(sc);
     }
