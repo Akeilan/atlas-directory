@@ -65,8 +65,6 @@ void dl_init(void)
         for (char **q = v; *q; q++) if (**q) add_profile(*q);
         g_strfreev(v);
     }
-    snprintf(p, sizeof p, "%s/.local/share/mint-vision-firefox/profile", home);   /* Firefox Glass */
-    add_profile(p);
     snprintf(p, sizeof p, "%s/.mozilla/firefox", home);
     add_profiles_in(p);
     snprintf(p, sizeof p, "%s/snap/firefox/common/.mozilla/firefox", home);
