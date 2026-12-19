@@ -113,6 +113,8 @@ install-save-dialog: install
 	{ cat /usr/share/xdg-desktop-portal/x-cinnamon-portals.conf; \
 	  echo 'org.freedesktop.impl.portal.FileChooser=atlas;gtk;'; } > $(PORTAL_CONF)
 	cp $(PORTAL_CONF) $(PORTALS)/    # with the folder set, the portal reads its settings from there
+	# and Orrery's own (Ubuntu's portal 1.18 looks for them only in that folder)
+	[ ! -f /usr/share/xdg-desktop-portal/orrery-portals.conf ] || cp /usr/share/xdg-desktop-portal/orrery-portals.conf $(PORTALS)/
 	# GTK programs that can ask the portal for file dialogs do so (from the next login)
 	install -Dm644 portal/environment.conf $(ENVD)
 	grep -q GDK_DEBUG=portals $(HOME)/.xsessionrc 2>/dev/null || \
