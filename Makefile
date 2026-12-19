@@ -145,10 +145,10 @@ uninstall-show-in-folder:
 
 # Atlas draws the desktop's icons, in place of nemo-desktop. Undo with: make uninstall-desktop
 # Nemo's own desktop is switched off the way Cinnamon expects (org.nemo.desktop
-# show-desktop-icons), so the session no longer starts it. The Commodore Solar live
+# show-desktop-icons), so the session no longer starts it. The SolarBase live
 # wallpaper, if it's there, is updated so it doesn't start nemo-desktop again.
 AUTOSTART = $(HOME)/.config/autostart/atlas-desktop.desktop
-SOLAR    ?= $(HOME)/src/commodore-solar
+SOLAR    ?= $(HOME)/src/solarbase
 WALLPAPER = $(HOME)/.local/share/retro-theme/live-wallpaper.py
 install-desktop: install
 	mkdir -p $(dir $(AUTOSTART))
