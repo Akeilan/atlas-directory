@@ -1,0 +1,5 @@
+[D-BUS Service]
+Name=org.freedesktop.FileManager1
+# a program that asks before the session has started atlas-show gets it started
+Exec=/usr/bin/systemctl --user start atlas-show.service
+SystemdService=atlas-show.service

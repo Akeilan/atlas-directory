@@ -133,6 +133,7 @@ uninstall-save-dialog:
 install-show-in-folder: install
 	install -Dm755 show/atlas-show $(HOME)/.local/libexec/atlas-show
 	install -Dm644 show/atlas-show.service $(HOME)/.config/systemd/user/atlas-show.service
+	install -Dm644 show/org.freedesktop.FileManager1.service $(HOME)/.local/share/dbus-1/services/org.freedesktop.FileManager1.service
 	systemctl --user daemon-reload
 	systemctl --user enable --now atlas-show.service
 .PHONY: install-show-in-folder
@@ -140,6 +141,7 @@ install-show-in-folder: install
 uninstall-show-in-folder:
 	-systemctl --user disable --now atlas-show.service
 	rm -f $(HOME)/.config/systemd/user/atlas-show.service $(HOME)/.local/libexec/atlas-show
+	rm -f $(HOME)/.local/share/dbus-1/services/org.freedesktop.FileManager1.service
 	systemctl --user daemon-reload
 .PHONY: uninstall-show-in-folder
 
