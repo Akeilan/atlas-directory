@@ -58,6 +58,11 @@ make && make install        # menu entry "Atlas", program in ~/.local/bin
 atlas [FOLDER]          # default: your home folder
 ```
 
+For the whole system there's a package: `make deb` builds
+`build/atlas-directory_*.deb` (Atlas in `/usr`, its looks and layouts, Show in
+folder started on a program's first ask, the Save dialog portal, and in the
+Orrery session the desktop's icons). `man atlas` lists its options.
+
 Linux only (made on Linux Mint with Cinnamon, X11). To build it needs a C
 compiler, `make`, `pkg-config` and the development files for SDL2, OpenGL 3.3
 (libepoxy), FreeType, Fontconfig, GdkPixbuf, GLib/GIO, Cairo, librsvg, Xlib (with

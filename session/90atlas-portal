@@ -1,0 +1,11 @@
+# Atlas as the Save dialog in the Orrery session: GTK programs that can ask the
+# desktop portal for their file dialogs do so, and Orrery's portal settings hand
+# Save to Atlas (opening files stays with the GTK dialog). Other sessions are
+# left as they are. (Sourced by /etc/X11/Xsession; installed by atlas-directory.)
+case "$DESKTOP_SESSION" in
+  orrery)
+    GDK_DEBUG="${GDK_DEBUG:+$GDK_DEBUG,}portals"
+    GTK_USE_PORTAL=1
+    export GDK_DEBUG GTK_USE_PORTAL
+    ;;
+esac

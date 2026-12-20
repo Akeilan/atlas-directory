@@ -1,0 +1,59 @@
+Source: atlas-directory
+Section: utils
+Priority: optional
+Maintainer: Atlas <348769635+Akeilan@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13),
+               pkgconf,
+               libsdl2-dev,
+               libepoxy-dev,
+               libfreetype-dev,
+               libfontconfig-dev,
+               libgdk-pixbuf-2.0-dev,
+               libglib2.0-dev,
+               libcairo2-dev,
+               libx11-dev,
+               libudev-dev,
+               libxfixes-dev,
+               libxrender-dev,
+               libjson-glib-dev,
+               librsvg2-dev
+Standards-Version: 4.6.2
+Rules-Requires-Root: no
+Homepage: https://github.com/Akeilan/atlas-directory
+
+Package: atlas-directory
+Architecture: any
+Depends: ${shlibs:Depends},
+         ${misc:Depends},
+         python3,
+         python3-gi,
+         gir1.2-glib-2.0,
+         libglib2.0-bin,
+         gvfs,
+         gvfs-backends,
+         gvfs-fuse,
+         udisks2,
+         zenity,
+         xdg-utils,
+         xdg-desktop-portal
+Recommends: 7zip | p7zip-full,
+            xz-utils,
+            xdg-desktop-portal-gtk,
+            x-terminal-emulator
+Suggests: binutils
+Description: Atlas: a 3D file manager
+ Atlas shows folders and files as a landscape to fly over: folders are
+ platforms along roads, files are blocks sized by how big they are. It does
+ everything a file manager does: copy, move, rename, the Trash, drives and
+ network places, archives, Open with, properties, and the desktop's icons.
+ .
+ The package installs:
+  - atlas, the file manager, the folder opener for the whole system;
+  - its looks (Solar built in, Expedition and Burrows) and layouts (City
+    built in, Radial and Village);
+  - atlas-show, which answers "Show in folder" (org.freedesktop.FileManager1),
+    started when a program first asks;
+  - atlas-portal, Atlas as the Save dialog through xdg-desktop-portal, for
+    desktops whose portal settings choose it (Orrery's do);
+  - in the Orrery session: the desktop's icons drawn by Atlas, and GTK
+    programs asking the portal for their file dialogs.

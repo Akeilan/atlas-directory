@@ -1,0 +1,8 @@
+atlas-directory (0.1.0) noble; urgency=medium
+
+  * First package: Atlas for the whole system, in /usr. Before this it was
+    installed per user with make install into ~/.local.
+  * Show in folder starts through D-Bus activation; the desktop's icons and
+    the Save dialog's environment are set up for the Orrery session.
+
+ -- Atlas <348769635+Akeilan@users.noreply.github.com>  Sun, 20 Dec 2026 06:51:05 +0100

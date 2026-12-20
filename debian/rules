@@ -1,0 +1,13 @@
+#!/usr/bin/make -f
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+
+%:
+	dh $@
+
+override_dh_auto_install:
+	$(MAKE) install-system PREFIX=/usr DESTDIR=$(CURDIR)/debian/atlas-directory
+
+# "Show in folder" starts on a program's first ask (D-Bus activation), so the
+# user unit isn't switched on for every login (it would start outside a desktop too)
+override_dh_installsystemduser:
+	dh_installsystemduser --no-enable

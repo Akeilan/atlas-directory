@@ -16,31 +16,31 @@ src/look_builtin.h: $(LOOK) tools/embed.sh
 	tools/embed.sh $(LOOK) > $@
 
 atlas: $(SRC) $(wildcard src/*.h) $(wildcard src/*.inc) src/look_builtin.h
-	$(CC) $(CFLAGS) -DCITY_BUILTIN -o $@ $(SRC) $(LDLIBS) -ldl
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -DCITY_BUILTIN -o $@ $(SRC) $(LDLIBS) -ldl
 
 # City as a layout library of its own: how any layout is built (atlas_layout.h).
 # Atlas doesn't need it (City is built in); the tests load it to check the interface.
 layouts/city.so: src/layout.c src/layout.h src/atlas_layout.h src/tree.h src/look.h
 	@mkdir -p layouts
-	$(CC) $(CFLAGS) -fPIC -shared -fvisibility=hidden -o $@ src/layout.c -lm
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -fPIC -shared -fvisibility=hidden -o $@ src/layout.c -lm
 # the example layout in docs/making-a-layout.md: built by make test, so a change
 # to the interface that would break it shows
 layouts/terraces.so: examples/layouts/terraces.c src/layout.h src/atlas_layout.h src/tree.h src/look.h
 	@mkdir -p layouts
-	$(CC) $(CFLAGS) -fPIC -shared -fvisibility=hidden -o $@ examples/layouts/terraces.c -lm
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -fPIC -shared -fvisibility=hidden -o $@ examples/layouts/terraces.c -lm
 # a test layout: a radial tree
 layouts/radial.so: examples/layouts/radial.c src/layout.h src/atlas_layout.h src/tree.h src/look.h
 	@mkdir -p layouts
-	$(CC) $(CFLAGS) -fPIC -shared -fvisibility=hidden -o $@ examples/layouts/radial.c -lm
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -fPIC -shared -fvisibility=hidden -o $@ examples/layouts/radial.c -lm
 
 # Village: each folder a village green, its subfolders' round it (goes with the Burrows look)
 layouts/village.so: examples/layouts/village.c src/layout.h src/atlas_layout.h src/tree.h src/look.h
 	@mkdir -p layouts
-	$(CC) $(CFLAGS) -fPIC -shared -fvisibility=hidden -o $@ examples/layouts/village.c -lm
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -fPIC -shared -fvisibility=hidden -o $@ examples/layouts/village.c -lm
 
 clean:
 	rm -f atlas src/look_builtin.h layouts/city.so layouts/terraces.so layouts/radial.so layouts/village.so
-	rm -rf tests/bin
+	rm -rf tests/bin build
 .PHONY: clean
 
 # Tests that need no window: make test. Each one makes its own temp folder and
@@ -134,7 +134,8 @@ uninstall-save-dialog:
 # desktop's file manager to show a file). Undo with: make uninstall-show-in-folder
 install-show-in-folder: install
 	install -Dm755 show/atlas-show $(HOME)/.local/libexec/atlas-show
-	install -Dm644 show/atlas-show.service $(HOME)/.config/systemd/user/atlas-show.service
+	sed 's|@LIBEXEC@|$(HOME)/.local/libexec|; s|@BIN@|$(HOME)/.local/bin|' show/atlas-show.service.in \
+		> $(HOME)/.config/systemd/user/atlas-show.service
 	install -Dm644 show/org.freedesktop.FileManager1.service $(HOME)/.local/share/dbus-1/services/org.freedesktop.FileManager1.service
 	systemctl --user daemon-reload
 	systemctl --user enable --now atlas-show.service
@@ -170,3 +171,51 @@ uninstall-desktop:
 	gsettings set org.nemo.desktop show-desktop-icons true
 	pgrep -x nemo-desktop >/dev/null || (setsid nemo-desktop >/dev/null 2>&1 </dev/null &)
 .PHONY: install-desktop uninstall-desktop
+
+# For the whole system, what the package does (debian/rules): PREFIX=/usr into
+# DESTDIR. Show in folder starts through D-Bus activation; in the Orrery session
+# Atlas draws the desktop (/etc/xdg/autostart) and GTK programs ask the portal for
+# file dialogs (/etc/X11/Xsession.d). Orrery's portal settings choose Atlas for Save.
+PREFIX ?= /usr/local
+D = $(DESTDIR)$(PREFIX)
+install-system: atlas $(LAYOUTS_SHIPPED:%=layouts/%.so)
+	install -Dm755 atlas $(D)/bin/atlas
+	install -Dm644 atlas.desktop $(D)/share/applications/atlas.desktop
+	install -Dm644 atlas-trash.desktop $(D)/share/applications/atlas-trash.desktop
+	install -Dm644 icons/atlas.svg $(D)/share/icons/hicolor/scalable/apps/atlas.svg
+	install -Dm644 docs/atlas.1 $(D)/share/man/man1/atlas.1
+	# the looks and layouts that come with Atlas (Solar and City are built in)
+	for l in $(LOOKS_SHIPPED); do mkdir -p $(D)/share/atlas/looks/$$l && \
+	  cp -r looks/$$l/look.ini $$(ls -d looks/$$l/shaders looks/$$l/symbols looks/$$l/meshes 2>/dev/null) $(D)/share/atlas/looks/$$l/; done
+	for l in $(LAYOUTS_SHIPPED); do install -Dm644 layouts/$$l.so $(D)/lib/atlas/layouts/$$l.so; done
+	# to start your own from: Solar's look, the example layouts and the guides
+	mkdir -p $(D)/share/atlas/examples/looks $(D)/share/atlas/examples/layouts
+	cp -r looks/solar $(D)/share/atlas/examples/looks/solar
+	for f in examples/layouts/*.c; do sed 's|"../../src/atlas_layout.h"|"atlas_layout.h"|' $$f > $(D)/share/atlas/examples/layouts/$$(basename $$f); done
+	install -m644 src/atlas_layout.h src/layout.h src/look.h src/tree.h $(D)/share/atlas/examples/layouts/
+	install -m644 docs/making-a-look.md docs/making-a-layout.md $(D)/share/atlas/examples/
+	# Save dialog (xdg-desktop-portal backend)
+	install -Dm755 portal/atlas-portal $(D)/libexec/atlas-portal
+	install -Dm644 portal/atlas.portal $(D)/share/xdg-desktop-portal/portals/atlas.portal
+	mkdir -p $(D)/share/dbus-1/services
+	sed 's|@LIBEXEC@|$(PREFIX)/libexec|' portal/org.freedesktop.impl.portal.desktop.atlas.service.in \
+		> $(D)/share/dbus-1/services/org.freedesktop.impl.portal.desktop.atlas.service
+	# Show in folder (its own file name: Nautilus ships org.freedesktop.FileManager1.service)
+	install -Dm755 show/atlas-show $(D)/libexec/atlas-show
+	mkdir -p $(D)/lib/systemd/user
+	sed 's|@LIBEXEC@|$(PREFIX)/libexec|; s|@BIN@|$(PREFIX)/bin|' show/atlas-show.service.in > $(D)/lib/systemd/user/atlas-show.service
+	install -m644 show/org.freedesktop.FileManager1.service $(D)/share/dbus-1/services/atlas.FileManager1.service
+	# the Orrery session
+	install -Dm644 session/atlas-desktop.desktop $(DESTDIR)/etc/xdg/autostart/atlas-desktop.desktop
+	install -Dm644 session/90atlas-portal $(DESTDIR)/etc/X11/Xsession.d/90atlas-portal
+.PHONY: install-system
+
+# the system package, built from a copy of the tree (tracked and new files) in build/src
+deb:
+	rm -r -f build/src
+	mkdir -p build/src/atlas-directory
+	git ls-files -co --exclude-standard -z | xargs -0 tar -cf - | tar -C build/src/atlas-directory -xf -
+	cd build/src/atlas-directory && dpkg-buildpackage -b -us -uc
+	mv -f build/src/atlas-directory_* build/src/atlas-directory-dbgsym_* build/
+	-lintian --info build/atlas-directory_*.deb
+.PHONY: deb

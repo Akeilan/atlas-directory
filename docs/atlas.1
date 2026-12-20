@@ -1,0 +1,77 @@
+.TH ATLAS 1 "December 2026" "atlas-directory 0.1.0" "User Commands"
+.SH NAME
+atlas \- a 3D file manager
+.SH SYNOPSIS
+.B atlas
+.RI [ FOLDER ]
+.br
+.B atlas
+.BR \-\-open | \-\-select
+.I PATH
+.br
+.B atlas
+.BR \-\-computer | \-\-trash | \-\-network | \-\-connect | \-\-open\-all
+.br
+.B atlas
+.BR \-\-desktop | \-\-desktop\-quit
+.br
+.B atlas \-\-report
+.RB [ all ]
+.SH DESCRIPTION
+Atlas shows folders and files as a landscape to fly over: folders are
+platforms along roads, files are blocks sized by how big they are. Double-click
+opens and closes folders, a click shows a file's details, left-drag on the ground
+pans, right-drag turns and the wheel zooms.
+.SH OPTIONS
+.TP
+.I FOLDER
+Open the map at this folder (home when none is given).
+.TP
+.BI \-\-open " PATH"
+Open the folder, and the folders it is in.
+.TP
+.BI \-\-select " PATH"
+Show a file or folder picked out in its parent ("Show in folder").
+.TP
+.B \-\-computer
+The whole computer: home, the drives and network places.
+.TP
+.B \-\-trash
+The Trash.
+.TP
+.B \-\-network
+The network places.
+.TP
+.B \-\-connect
+Ask for a network place to connect to.
+.TP
+.B \-\-open\-all
+Open every folder, this once.
+.TP
+.B \-\-desktop
+Draw the desktop's icons (one window under all others).
+.TP
+.B \-\-desktop\-quit
+Stop the desktop started with \-\-desktop.
+.TP
+.BR \-\-report " [" all ]
+Print what Atlas couldn't do: crashes, errors and gaps (only recent ones
+unless \fBall\fR).
+.SH ENVIRONMENT
+.TP
+.BR ATLAS_LOOK ", " ATLAS_LAYOUT
+A look or layout for this run, over the one chosen in the menu.
+.SH FILES
+.TP
+.IR ~/.config/atlas/look ", " ~/.config/atlas/layout
+The chosen look and layout; \fI/etc/xdg/atlas/\fR holds the system's choice.
+.TP
+.IR ~/.local/share/atlas/looks/ ", " /usr/share/atlas/looks/
+Looks. \fI/usr/share/atlas/examples/\fR has Solar's look to start your own from,
+and the guides.
+.TP
+.IR ~/.local/lib/atlas/layouts/ ", " /usr/lib/atlas/layouts/
+Layouts.
+.TP
+.I ~/.local/state/atlas/
+Where things stand on the map, and the problem record (\-\-report).

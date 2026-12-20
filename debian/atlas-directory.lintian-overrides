@@ -1,0 +1,2 @@
+# Atlas Trash only ever opens trash:/// itself, so its Exec line takes no URL
+atlas-directory: desktop-mime-but-no-exec-code [usr/share/applications/atlas-trash.desktop]

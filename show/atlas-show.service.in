@@ -4,8 +4,8 @@ Description=Atlas for "Show in folder" (org.freedesktop.FileManager1)
 # through org.freedesktop.FileManager1.service
 
 [Service]
-ExecStart=%h/.local/libexec/atlas-show
-Environment=ATLAS_BIN=%h/.local/bin/atlas
+ExecStart=@LIBEXEC@/atlas-show
+Environment=ATLAS_BIN=@BIN@/atlas
 Restart=on-failure
 
 [Install]

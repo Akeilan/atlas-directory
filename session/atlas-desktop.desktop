@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Atlas desktop
+Comment=The desktop icons, drawn by Atlas
+Exec=atlas --desktop
+TryExec=atlas
+OnlyShowIn=Orrery;
+NoDisplay=true
+X-GNOME-AutoRestart=true
