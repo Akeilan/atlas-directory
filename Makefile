@@ -47,7 +47,7 @@ clean:
 # removes it again; the Trash test points XDG_DATA_HOME there.
 TESTS = tests/bin/test_tree tests/bin/test_layout tests/bin/test_layout_lib tests/bin/test_slow tests/bin/test_trash tests/bin/test_mesh tests/bin/test_copymode tests/bin/test_actions
 test: $(TESTS)
-	@fail=0; for t in $(TESTS); do $$t || fail=1; done; \
+	@fail=0; for t in $(TESTS); do $$t || fail=1; done; sh tests/test_portal.sh || fail=1; \
 	if [ $$fail = 0 ]; then echo "all tests passed"; else echo "TESTS FAILED"; exit 1; fi
 .PHONY: test
 

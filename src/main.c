@@ -545,7 +545,9 @@ int main(int argc, char **argv)
     /* SDL keeps the screensaver away while it has a window (it resets X's idle timer every 30 s);
        a file manager and the desktop's icons mustn't */
     SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1");
-    if (SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
+    /* couldn't start: in save mode not 1 (that is "cancelled"), so the portal hands the save to another dialog */
+    const int start_failed = save_mode ? SAVE_START_FAILED : 1;
+    if (SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return start_failed; }
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
@@ -570,7 +572,7 @@ int main(int argc, char **argv)
         smooth = 0;
         win = SDL_CreateWindow(title, wx, wy, win_w, win_h, (Uint32)wflags);
     }
-    if (!win) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
+    if (!win) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return start_failed; }
     if (save_mode) {
         SDL_SysWMinfo wm;
         SDL_VERSION(&wm.version);
@@ -607,12 +609,12 @@ int main(int argc, char **argv)
     }
     dl_init();
     SDL_GLContext gl = SDL_GL_CreateContext(win);
-    if (!gl) { fprintf(stderr, "OpenGL 3.3: %s\n", SDL_GetError()); return 1; }
+    if (!gl) { fprintf(stderr, "OpenGL 3.3: %s\n", SDL_GetError()); return start_failed; }
     SDL_GL_SetSwapInterval(1);
     SDL_StopTextInput();                    /* typed text only in the text box */
     glEnable(GL_MULTISAMPLE);
     render_init();
-    if (text_init()) return 1;
+    if (text_init()) return start_failed;
 
     unsigned wake = SDL_RegisterEvents(7), wake_watch = wake + 1, wake_thumb = wake + 2, wake_drives = wake + 3,
              wake_xfer = wake + 4, wake_share = wake + 5, wake_desk = wake + 6;

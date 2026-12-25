@@ -215,6 +215,7 @@ extern float still_z;
 extern uint32_t layout_gen;
 extern int save_mode;
 extern int save_status;
+#define SAVE_START_FAILED 3              /* atlas --save exits: 0 chosen (path on stdout), 1 cancelled, 3 couldn't start */
 extern char save_want[PATH_MAX];
 extern uint32_t ghost;
 extern int running;
