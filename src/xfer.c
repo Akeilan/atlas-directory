@@ -36,6 +36,8 @@ static mode_t mode_for(const char *src, const struct stat *s)
     return copy_mode(s->st_mode, archive, !archive && !S_ISDIR(s->st_mode) && fs_all_runnable(src), mask);
 }
 
+#define XFER_STACK ((size_t)64 << 20)
+
 typedef struct Job {
     int kind, undo, n, nr, dead;
     unsigned id;
@@ -230,10 +232,13 @@ static void on_file(const char *name)
 
 /* ---- measuring first, for the progress ---------------------------------------------- */
 
-static void measure(int dfd, const char *name, uint64_t *bytes, uint32_t *files)
+/* deeper than this, nothing can be copied anyway (a path is PATH_MAX at most): not measured */
+#define MEASURE_DEPTH (PATH_MAX / 2)
+
+static void measure(int dfd, const char *name, uint64_t *bytes, uint32_t *files, int depth)
 {
     struct stat s;
-    if (hold() || fstatat(dfd, name, &s, AT_SYMLINK_NOFOLLOW) != 0) return;
+    if (depth > MEASURE_DEPTH || hold() || fstatat(dfd, name, &s, AT_SYMLINK_NOFOLLOW) != 0) return;
     (*files)++;
     if (!S_ISDIR(s.st_mode)) { if (S_ISREG(s.st_mode)) *bytes += (uint64_t)s.st_size; return; }
     int fd = openat(dfd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
@@ -242,7 +247,7 @@ static void measure(int dfd, const char *name, uint64_t *bytes, uint32_t *files)
     if (!d) { close(fd); return; }
     struct dirent *e;
     while ((e = readdir(d)))
-        if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) measure(fd, e->d_name, bytes, files);
+        if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) measure(fd, e->d_name, bytes, files, depth + 1);
     closedir(d);
 }
 
@@ -411,7 +416,7 @@ static int move_across(const char *src, const char *dst, int *partial)
     if (!r && rmdir(src) != 0) {                  /* something new in it since: it stays */
         fail("Moved what was in %s, but it isn't empty now (something new?): it was left", base_of(src));
         r = -1;
-    }
+    } else if (!r) *partial = 1;                  /* it has left the original (an empty folder too): what's made must stay */
     return r;
 }
 
@@ -472,6 +477,9 @@ static int ask(const char *dir, const char *name, const struct stat *nw, const s
 /* ---- one thing to its new place --------------------------------------------------------- */
 
 static void item(int move, const char *src, const char *dir, const char *name, int top, int undo);
+#ifdef XFER_TEST
+static int xfer_test_across;
+#endif
 
 static void merge(int move, const char *src, const char *dst, int undo)
 {
@@ -533,8 +541,12 @@ static void item(int move, const char *src, const char *dir, const char *name, i
         fail("A name is too long"); return;
     }
     int r, partial = 0, renamed = 0;
-    if (move && s.st_dev == ds.st_dev && rename(src, dst) == 0) { renamed = 1; r = 0; on_file(base_of(src)); }   /* same drive: just its name changes */
-    else if (move && s.st_dev == ds.st_dev && errno != EXDEV) { fail("Couldn't move %s: %s", base_of(src), strerror(errno)); return; }
+    int same_drive = s.st_dev == ds.st_dev;
+#ifdef XFER_TEST
+    if (xfer_test_across) same_drive = 0;        /* the tests: as if to another drive */
+#endif
+    if (move && same_drive && rename(src, dst) == 0) { renamed = 1; r = 0; on_file(base_of(src)); }   /* same drive: just its name changes */
+    else if (move && same_drive && errno != EXDEV) { fail("Couldn't move %s: %s", base_of(src), strerror(errno)); return; }
     else r = move ? move_across(src, dst, &partial) : copy_new(src, dst);
     if (r) {
         if (!partial) { remove_tree(dst, 0); return; }   /* stopped or failed: nothing half-made stays */
@@ -597,7 +609,7 @@ static void run(Job *j)
         char dir[PATH_MAX];
         parent_of(j->src[k], dir, sizeof dir);
         int fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-        if (fd >= 0) { measure(fd, base_of(j->src[k]), &bytes, &files); close(fd); }
+        if (fd >= 0) { measure(fd, base_of(j->src[k]), &bytes, &files, 0); close(fd); }
     }
     pthread_mutex_lock(&mu);
     st.measuring = 0; st.bytes_total = bytes; st.files_total = files;
@@ -684,7 +696,14 @@ void xfer_init(unsigned wake)
     if (started) return;
     wake_ev = wake;
     pthread_t r;
-    pthread_create(&thr, NULL, worker, NULL);
+    /* copying and moving go down a tree one call per folder, each with two paths
+       (PATH_MAX) of its own: as deep as a path can go (PATH_MAX / 2 folders) is
+       about 17 MB of stack, more than a thread's usual 8 MB. Reserved, not used. */
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+    pthread_attr_setstacksize(&at, XFER_STACK);
+    if (pthread_create(&thr, &at, worker, NULL)) pthread_create(&thr, NULL, worker, NULL);
+    pthread_attr_destroy(&at);
     pthread_detach(thr);
     pthread_create(&r, NULL, rate_watch, NULL);
     pthread_detach(r);
