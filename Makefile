@@ -71,7 +71,7 @@ tests/bin/test_trash: tests/test_trash.c tests/check.h src/trash.c src/trash.h s
 tests/bin/test_copymode: tests/test_copymode.c tests/check.h src/copymode.c src/copymode.h
 	@mkdir -p tests/bin
 	$(CC) $(CFLAGS) -o $@ tests/test_copymode.c src/copymode.c
-tests/bin/test_actions: tests/test_actions.c tests/check.h src/actions.c src/actions.h src/slow.c src/slow.h
+tests/bin/test_actions: tests/test_actions.c tests/check.h src/actions.c src/actions.h src/slow.c src/slow.h src/pathname.h
 	@mkdir -p tests/bin
 	$(CC) $(CFLAGS) -o $@ tests/test_actions.c src/slow.c $(LDLIBS)
 tests/bin/test_mesh: tests/test_mesh.c tests/check.h src/mesh.c src/mesh.h $(wildcard looks/*/meshes/*.obj) $(wildcard looks/*/meshes/carriers/*.obj) $(wildcard looks/*/meshes/scenery/*.obj)

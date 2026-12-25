@@ -5,6 +5,7 @@
 #include "app.h"
 #include "symbol.h"
 #include "spots.h"
+#include "pathname.h"
 
 static int perm_mode;                          /* the menu is the tick boxes of who may use perm_id */
 static uint32_t perm_id = NONE;
@@ -343,8 +344,10 @@ static void run_script(const char *script)
     env = g_environ_setenv(env, "NEMO_SCRIPT_CURRENT_URI", cur ? cur : "file:///", TRUE);
     char **argv = calloc((size_t)pick_n + 2, sizeof *argv);
     argv[0] = (char *)script;
-    for (int k = 0; k < pick_n; k++) argv[k + 1] = strrchr(pick_paths[k], '/') && pick_folder[0] && !strncmp(pick_paths[k], pick_folder, strlen(pick_folder))
-                                                  ? pick_paths[k] + strlen(pick_folder) + (pick_folder[1] ? 1 : 0) : pick_paths[k];   /* as Nemo: names, from the folder */
+    for (int k = 0; k < pick_n; k++) {            /* as Nemo: names, from the folder (whole names: not /a/src2 for /a/src) */
+        const char *in = pick_folder[0] ? path_in_folder(pick_folder, pick_paths[k]) : NULL;
+        argv[k + 1] = (char *)(in ? in : pick_paths[k]);
+    }
     GError *err = NULL;
     if (!g_spawn_async(pick_folder[0] ? pick_folder : NULL, argv, env, G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, NULL, &err)) {
         sayf("Couldn't run %s: %s", strrchr(script, '/') + 1, err->message);

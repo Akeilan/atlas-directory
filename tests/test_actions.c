@@ -5,6 +5,7 @@
  * in a temp folder, and what it prints is checked; nothing else is started. */
 #define _GNU_SOURCE
 #include "../src/actions.c"
+#include "../src/pathname.h"
 #include "check.h"
 #include <limits.h>
 #include <sys/stat.h>
@@ -55,6 +56,18 @@ int main(void)
     CHECK(check_tmpdir(dir, sizeof dir) != NULL);
     int nn = sizeof names / sizeof *names;
     char *paths[64], want[8192];
+
+    /* a script's arguments: names from the folder, whole names only (SR-66) */
+    CHECK_STR(path_in_folder("/a/src", "/a/src/x.c"), "x.c");
+    CHECK_STR(path_in_folder("/a/src", "/a/src/sub/x.c"), "sub/x.c");
+    CHECK(path_in_folder("/a/src", "/a/src2/x.c") == NULL);      /* a folder whose name starts the same */
+    CHECK(path_in_folder("/a/src", "/a/srcx") == NULL);
+    CHECK(path_in_folder("/a/src", "/a/src") == NULL);           /* the folder itself */
+    CHECK(path_in_folder("/a/src", "/a/sr") == NULL);
+    CHECK(path_in_folder("/a/src", "/a/src/") == NULL);
+    CHECK_STR(path_in_folder("/", "/etc"), "etc");
+    CHECK(path_in_folder("/", "/") == NULL);
+    CHECK(path_in_folder("", "/etc") == NULL);
 
     /* where the script word is */
     CHECK_EQ(find_script_word("sh -c 'x'"), 2);
