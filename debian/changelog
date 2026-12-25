@@ -1,3 +1,14 @@
+atlas-directory (0.1.2) noble; urgency=medium
+
+  * Files copied off a FAT, exFAT or NTFS drive, where every file looks
+    runnable, no longer arrive marked runnable. A launcher that isn't
+    marked safe to start goes by its file name, not the name it gives
+    itself.
+  * Nemo actions quote each file name for where it falls in the command,
+    also inside a shell's -c script, so no name can change the command.
+
+ -- Atlas <348769635+Akeilan@users.noreply.github.com>  Fri, 25 Dec 2026 12:56:52 +0100
+
 atlas-directory (0.1.1) noble; urgency=medium
 
   * Empty the Trash only ever empties a real Trash folder of yours: a
