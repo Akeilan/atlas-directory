@@ -1,3 +1,17 @@
+atlas-directory (0.1.3) noble; urgency=medium
+
+  * Paste shows in the menus when another program holds files.
+  * Programs without an extension run; far-future file dates don't crash.
+  * The Save dialog falls back to GTK's when Atlas can't start.
+  * Copies are never set-user-ID or set-group-ID; deep folder trees copy
+    without crashing; a cross-drive move that stops keeps its empty folders.
+  * Scripts get the right folder names; terminal actions keep each file
+    name whole in every terminal.
+  * Files copied out of an archive are runnable only when the archive says
+    so, and launchers out of an archive are never trusted.
+
+ -- Atlas <348769635+Akeilan@users.noreply.github.com>  Fri, 25 Dec 2026 14:48:28 +0100
+
 atlas-directory (0.1.2) noble; urgency=medium
 
   * Files copied off a FAT, exFAT or NTFS drive, where every file looks
