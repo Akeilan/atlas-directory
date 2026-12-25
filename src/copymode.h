@@ -13,6 +13,7 @@ int    fs_type_all_runnable(unsigned long f_type, const char *fstype);
 int    fs_all_runnable(const char *path);
 /* the permissions for a copy of something with mode m. from_archive: read out of
  * a gvfs archive (read-only for you alone: the usual ones instead); all_runnable:
- * from a drive where every file looks runnable; mask: the umask */
+ * from a drive where every file looks runnable; mask: the umask. A file's copy is
+ * never set-user-ID or set-group-ID. */
 mode_t copy_mode(mode_t m, int from_archive, int all_runnable, mode_t mask);
 #endif

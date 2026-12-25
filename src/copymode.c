@@ -54,5 +54,8 @@ mode_t copy_mode(mode_t m, int from_archive, int all_runnable, mode_t mask)
 {
     if (from_archive) return (S_ISDIR(m) || (m & 0111) ? 0777 : 0666) & ~mask;
     if (all_runnable && !S_ISDIR(m)) return m & 0666;   /* the mark (and set-id bits) meant nothing there */
-    return m & 07777;
+    /* a copy is a new file: never set-user-ID or set-group-ID (as cp without -p); a
+       folder keeps its set-group-ID (new files there get its group: no one's rights) and sticky bit */
+    if (S_ISDIR(m)) return m & (07777 & ~S_ISUID);
+    return m & 01777;
 }

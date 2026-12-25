@@ -36,6 +36,13 @@ int main(void)
     CHECK_EQ(copy_mode(S_IFREG | 0755, 0, 0, 022), 0755);
     CHECK_EQ(copy_mode(S_IFREG | 0644, 0, 0, 022), 0644);
     CHECK_EQ(copy_mode(S_IFDIR | 0700, 0, 0, 022), 0700);
+    /* but never set-user-ID or set-group-ID (SR-66): a folder keeps set-group-ID and sticky */
+    CHECK_EQ(copy_mode(S_IFREG | 04755, 0, 0, 022), 0755);
+    CHECK_EQ(copy_mode(S_IFREG | 02755, 0, 0, 022), 0755);
+    CHECK_EQ(copy_mode(S_IFREG | 06711, 0, 0, 022), 0711);
+    CHECK_EQ(copy_mode(S_IFREG | 01755, 0, 0, 022), 01755);
+    CHECK_EQ(copy_mode(S_IFDIR | 02775, 0, 0, 022), 02775);
+    CHECK_EQ(copy_mode(S_IFDIR | 05777, 0, 0, 022), 01777);
     /* out of an archive: the usual ones, programs kept runnable (as before) */
     CHECK_EQ(copy_mode(S_IFREG | 0500, 1, 0, 022), 0755);
     CHECK_EQ(copy_mode(S_IFREG | 0400, 1, 0, 022), 0644);

@@ -321,7 +321,7 @@ static int copy_new(const char *src, const char *dst)
         utimensat(AT_FDCWD, dst, t, AT_SYMLINK_NOFOLLOW);
         return 0;
     }
-    if (S_ISFIFO(s.st_mode)) return mkfifo(dst, s.st_mode & 07777) ? (fail("Couldn't copy %s", base_of(src)), -1) : 0;
+    if (S_ISFIFO(s.st_mode)) return mkfifo(dst, s.st_mode & 01777) ? (fail("Couldn't copy %s", base_of(src)), -1) : 0;
     if (!S_ISDIR(s.st_mode)) { fail("%s is a special file: not copied", base_of(src)); return -1; }
     if (mkdir(dst, 0700) != 0) { fail("Couldn't make %s: %s", base_of(dst), strerror(errno)); return -1; }
     DIR *d = opendir(src);
