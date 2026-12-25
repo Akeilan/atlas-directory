@@ -2,6 +2,7 @@
  * programs and scripts, other windows, a terminal. Split from main.c. */
 #define _GNU_SOURCE
 #include "app.h"
+#include "runkind.h"
 
 /* ---- Recent: the desktop's own list of files opened lately (what Nemo's Recent
  * and every GTK app read and write), ~/.local/share/recently-used.xbel ---- */
@@ -188,21 +189,6 @@ void run_program(const char *path, int in_term)
     g_free(term); g_free(targ);
 }
 
-static int is_script(const char *path)            /* runnable text (a script), not a built program */
-{
-    char head[2] = {0};
-    if (!slow_ok(path)) return 0;                 /* a network drive that isn't answering */
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return 0;
-    ssize_t r = read(fd, head, 2);
-    close(fd);
-    if (r == 2 && head[0] == '#' && head[1] == '!') return 1;
-    char *ct = g_content_type_guess(path, NULL, 0, NULL);
-    int text = ct && g_content_type_is_a(ct, "text/plain");
-    g_free(ct);
-    return text;
-}
-
 static char *nemo_pref(const char *key)            /* Nemo's own setting, if it's there */
 {
     GSettingsSchemaSource *src = g_settings_schema_source_get_default();
@@ -223,17 +209,9 @@ static int open_runnable(uint32_t i, const char *path)
         else { snprintf(confirm_path, sizeof confirm_path, "%s", path); confirm = Q_LAUNCH; }
         return 1;
     }
-    struct stat st;
-    if (safe_stat(path, &st) || !S_ISREG(st.st_mode) || !(st.st_mode & S_IXUSR)) return 0;
-    if (!is_script(path)) {                         /* a built program (or an AppImage): it runs */
-        char *ct = g_content_type_guess(path, NULL, 0, NULL);
-        int prog = ct && (g_content_type_is_a(ct, "application/x-executable") || g_content_type_is_a(ct, "application/x-sharedlib") ||
-                          g_content_type_is_a(ct, "application/vnd.appimage") || g_content_type_is_a(ct, "application/x-iso9660-appimage"));
-        g_free(ct);
-        if (!prog) return 0;
-        run_program(path, 0);
-        return 1;
-    }
+    int kind = run_kind(path);                      /* by what's in it: a program needn't have an extension */
+    if (kind == RUN_NOT) return 0;
+    if (kind == RUN_PROGRAM) { run_program(path, 0); return 1; }   /* a built program (or an AppImage): it runs */
     char *how = nemo_pref("executable-text-activation");
     int r = 1;
     if (how && !strcmp(how, "launch")) run_program(path, 0);
