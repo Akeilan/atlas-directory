@@ -45,6 +45,63 @@ static void try(const char *exec, const char *quote, char *const *paths, int n, 
     g_free(out); g_strfreev(argv); g_free(cmd);
 }
 
+/* stand-ins for terminals, each told what to run the way the real one is (SR-81):
+ * the ones that hand a single word to a shell again do so here too */
+static char terms[PATH_MAX];
+static const struct { const char *name, *body; } stubs[] = {
+    {"gnome-terminal", "[ \"$1\" = -- ] || exit 9; shift; exec \"$@\""},
+    {"xfce4-terminal", "[ \"$1\" = -x ] || exit 9; shift; exec \"$@\""},
+    {"wezterm", "[ \"$1\" = start ] && [ \"$2\" = -- ] || exit 9; shift 2; exec \"$@\""},
+    {"kitty", "exec \"$@\""},
+    /* xterm, and Debian's x-terminal-emulator wrappers: -e, and one word alone goes to sh -c unless it can be run as it is */
+    {"xterm", "[ \"$1\" = -e ] || exit 9; shift; if [ $# = 1 ] && ! [ -x \"$1\" ]; then exec sh -c \"$1\"; fi; exec \"$@\""},
+    {"x-terminal-emulator", "[ \"$1\" = -e ] || exit 9; shift; if [ $# = 1 ] && ! [ -x \"$1\" ]; then exec sh -c \"$1\"; fi; exec \"$@\""},
+    {"gnome-terminal.wrapper", "[ \"$1\" = -e ] || exit 9; shift; if [ $# = 1 ] && ! [ -x \"$1\" ]; then exec sh -c \"$1\"; fi; exec \"$@\""},
+    /* not known to Atlas: -e and one string, which it runs with sh -c (the worst a terminal does) */
+    {"lxterminal", "[ \"$1\" = -e ] && [ $# = 2 ] || exit 9; exec sh -c \"$2\""},
+};
+
+static void make_terms(void)
+{
+    snprintf(terms, sizeof terms, "%s/terms", dir);
+    mkdir(terms, 0755);
+    for (size_t k = 0; k < sizeof stubs / sizeof *stubs; k++) {
+        char p[PATH_MAX];
+        snprintf(p, sizeof p, "%s/%s", terms, stubs[k].name);
+        FILE *f = fopen(p, "w");
+        CHECK(f != NULL);
+        if (f) { fprintf(f, "#!/bin/sh\n%s\n", stubs[k].body); fclose(f); }
+        chmod(p, 0755);
+    }
+    char p[PATH_MAX], q[PATH_MAX];
+    snprintf(p, sizeof p, "%s/xterm", terms); snprintf(q, sizeof q, "%s/myterm", terms);
+    CHECK(symlink(p, q) == 0);                     /* another name for xterm */
+    snprintf(p, sizeof p, "%s/gnome-terminal.wrapper", terms); snprintf(q, sizeof q, "%s/x2", terms);
+    CHECK(symlink(p, q) == 0);                     /* x-terminal-emulator -> a Debian wrapper */
+}
+
+/* inner run through the stand-in terminal: prints want, and nothing a name says is run */
+static void try_term(const char *term, const char *arg, char **inner, const char *want)
+{
+    char exec[PATH_MAX], mark[PATH_MAX], *out = NULL;
+    snprintf(exec, sizeof exec, "%s/%s", terms, term);
+    char **argv = actions_terminal_wrap(exec, arg, inner);
+    int st = -1;
+    CHECK(g_spawn_sync(dir, argv, NULL, G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, &out, NULL, &st, NULL));
+    int same = out && !strcmp(out, want) && g_spawn_check_wait_status(st, NULL);
+    CHECK(same);
+    if (!same) {
+        fprintf(stderr, "  terminal %s:", term);
+        for (int k = 0; argv[k]; k++) fprintf(stderr, " [%s]", argv[k]);
+        fprintf(stderr, "\n  want: %s\n  got:  %s\n", want, out ? out : "(null)");
+    }
+    snprintf(mark, sizeof mark, "%s/PWNED", dir);
+    struct stat sb;
+    CHECK(lstat(mark, &sb) != 0);
+    unlink(mark);
+    g_free(out); g_strfreev(argv);
+}
+
 static const char *names[] = {
     "plain.txt", "two words.txt", "it's.txt", "say \"hi\".txt", "$(touch PWNED).txt", "`touch PWNED`.txt",
     "$HOME.txt", "back\\slash.txt", "semi;colon&.txt", "new\nline.txt", "-dash.txt", "*.txt", "%F.txt",
@@ -126,6 +183,37 @@ int main(void)
     try("printf '[%s]\\n' \"%F\"", NULL, paths, nn, joined->str);
     for (int k = 0; k < nn; k++) g_free(paths[k]);
     g_string_free(each, TRUE); g_string_free(joined, TRUE);
+
+    /* Terminal=true: through each kind of terminal, the names come back as they are (SR-81) */
+    make_terms();
+    const char *tnames[] = {"gnome-terminal", "xfce4-terminal", "wezterm", "kitty", "xterm", "x-terminal-emulator", "myterm", "x2", "lxterminal"};
+    for (int k = 0; k < nn; k++) {
+        paths[0] = g_build_filename(dir, names[k], NULL);
+        snprintf(want, sizeof want, "[%s]\n", paths[0]);
+        const char *lines[] = {"printf '[%s]\\n' %F", "sh -c \"printf '[%s]\\n' %F\""};
+        for (int l = 0; l < 2; l++) {
+            char *cmd = fill(lines[l], NULL, paths, 1), **inner = NULL;
+            CHECK(cmd && g_shell_parse_argv(cmd, NULL, &inner, NULL));
+            for (size_t t = 0; inner && t < sizeof tnames / sizeof *tnames; t++) try_term(tnames[t], "-e", inner, want);
+            g_strfreev(inner); g_free(cmd);
+        }
+        /* a program alone (Run in a terminal): one word, an awkward name, runnable */
+        char *prog = g_strconcat(paths[0], ".prog", NULL);
+        FILE *f = fopen(prog, "w");
+        if (f) { fputs("#!/bin/sh\nprintf 'ran\\n'\n", f); fclose(f); }
+        chmod(prog, 0755);
+        char *alone[] = {prog, NULL};
+        for (size_t t = 0; t < sizeof tnames / sizeof *tnames; t++) try_term(tnames[t], "-e", alone, "ran\n");
+        unlink(prog); g_free(prog);
+        g_free(paths[0]);
+    }
+    /* the setting's own option is used only for a terminal not known */
+    {
+        char *inner[] = {"printf", "[%s]\n", "a b", NULL};
+        try_term("kitty", "", inner, "[a b]\n");
+        try_term("gnome-terminal", "-e", inner, "[a b]\n");      /* its old -e would split "a b": not used */
+        try_term("xfce4-terminal", "-e", inner, "[a b]\n");
+    }
 
     /* a backslash in the script just before the value would take its first character: not run */
     paths[0] = g_build_filename(dir, "$(touch PWNED)", NULL);

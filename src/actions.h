@@ -15,5 +15,9 @@ void actions_label(int k, char *const *paths, int n, const char *parent, char *o
 int  actions_run(int k, char *const *paths, int n, const char *parent, char *msg, size_t len);   /* 0: started */
 
 void actions_desktop(int on);            /* this is the desktop: its own actions show too */
+/* the desktop's terminal running inner (a program and its arguments) as it is, in
+ * the terminal's own form for that (no shell reading it again) */
+char **actions_terminal_argv(char *const *inner);
+char **actions_terminal_wrap(const char *exec, const char *arg, char *const *inner);   /* exec, told how by arg */
 
 #endif

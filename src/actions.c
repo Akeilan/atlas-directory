@@ -11,6 +11,7 @@
 #include "log.h"
 #include "slow.h"
 #include <gio/gio.h>
+#include <limits.h>
 #include <gio/gunixmounts.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -617,7 +618,69 @@ static const char *desktop_schema(const char *rest)
     return buf[t];
 }
 
-static char **terminal_argv(char **inner)          /* the desktop's terminal running this */
+/* How each terminal is told "run this program with these arguments, as they are".
+ * Many take -e and hand what follows to a shell again (gnome-terminal's old -e,
+ * Debian's x-terminal-emulator and xterm with a single word, xfce4-terminal,
+ * lxterminal), which would undo the quoting of names (SR-45); these forms don't. */
+static const struct { const char *name, *a1, *a2; int one_word_shell; } term_forms[] = {
+    {"gnome-terminal", "--", NULL, 0}, {"kgx", "--", NULL, 0}, {"gnome-console", "--", NULL, 0}, {"ptyxis", "--", NULL, 0},
+    {"mate-terminal", "-x", NULL, 0}, {"xfce4-terminal", "-x", NULL, 0}, {"terminator", "-x", NULL, 0}, {"tilix", "-x", NULL, 0},
+    {"wezterm", "start", "--", 0}, {"kitty", NULL, NULL, 0}, {"foot", NULL, NULL, 0},
+    /* -e and the words after it, as they are: but one word alone may go to a shell */
+    {"x-terminal-emulator", "-e", NULL, 1}, {"xterm", "-e", NULL, 1}, {"uxterm", "-e", NULL, 1}, {"konsole", "-e", NULL, 1},
+    {"urxvt", "-e", NULL, 1}, {"urxvtc", "-e", NULL, 1}, {"rxvt", "-e", NULL, 1}, {"st", "-e", NULL, 1},
+    {"alacritty", "-e", NULL, 1}, {"cool-retro-term", "-e", NULL, 1},
+};
+
+static int term_form(const char *exec)
+{
+    const char *b = strrchr(exec, '/');
+    b = b ? b + 1 : exec;
+    for (size_t k = 0; k < sizeof term_forms / sizeof *term_forms; k++) if (!strcmp(b, term_forms[k].name)) return (int)k;
+    return -1;
+}
+
+/* the terminal exec (told how by arg, the desktop's setting) running inner as it is */
+char **actions_terminal_wrap(const char *exec, const char *arg, char *const *inner)
+{
+    int f = term_form(exec);
+    if (f < 0) {                                  /* a link to one (by another name): go by what it really is */
+        char *found = strchr(exec, '/') ? g_strdup(exec) : g_find_program_in_path(exec), real[PATH_MAX];
+        if (found && realpath(found, real)) {
+            size_t l = strlen(real);
+            /* Debian's wrappers (gnome-terminal.wrapper and the like) take x-terminal-emulator's -e */
+            f = l > 8 && !strcmp(real + l - 8, ".wrapper") ? term_form("x-terminal-emulator") : term_form(real);
+        }
+        g_free(found);
+    }
+    GPtrArray *v = g_ptr_array_new();
+    g_ptr_array_add(v, g_strdup(exec));
+    int ninner = 0;
+    while (inner[ninner]) ninner++;
+    if (f >= 0) {
+        if (term_forms[f].a1) g_ptr_array_add(v, g_strdup(term_forms[f].a1));
+        if (term_forms[f].a2) g_ptr_array_add(v, g_strdup(term_forms[f].a2));
+        if (term_forms[f].one_word_shell && ninner == 1) { g_ptr_array_add(v, g_strdup("env")); g_ptr_array_add(v, g_strdup("--")); }
+        for (int k = 0; k < ninner; k++) g_ptr_array_add(v, g_strdup(inner[k]));
+    } else if (arg && arg[0]) {
+        /* a terminal not known: its option, and the command as one word quoted for a shell.
+           Read again by a shell or split as one would, it comes back as it is; a terminal
+           that wanted separate words just can't start it (nothing else is run) */
+        g_ptr_array_add(v, g_strdup(arg));
+        GString *line = g_string_new(NULL);
+        for (int k = 0; k < ninner; k++) {
+            char *q = g_shell_quote(inner[k]);
+            if (k) g_string_append_c(line, ' ');
+            g_string_append(line, q);
+            g_free(q);
+        }
+        g_ptr_array_add(v, g_string_free(line, FALSE));
+    } else for (int k = 0; k < ninner; k++) g_ptr_array_add(v, g_strdup(inner[k]));   /* it takes the words themselves */
+    g_ptr_array_add(v, NULL);
+    return (char **)g_ptr_array_free(v, FALSE);
+}
+
+char **actions_terminal_argv(char *const *inner)    /* the desktop's terminal running this */
 {
     char *exec = NULL, *arg = NULL;
     GSettingsSchemaSource *src = g_settings_schema_source_get_default();
@@ -628,17 +691,16 @@ static char **terminal_argv(char **inner)          /* the desktop's terminal run
         GSettings *s = g_settings_new(schemas[k]);
         exec = g_settings_get_string(s, "exec");
         if (g_settings_schema_has_key(sc, "exec-arg")) arg = g_settings_get_string(s, "exec-arg");
-        if (exec && !exec[0]) { g_free(exec); exec = NULL; }
+        char *f = exec && exec[0] ? g_find_program_in_path(exec) : NULL;
+        if (!f) { g_free(exec); exec = NULL; g_free(arg); arg = NULL; }   /* not installed: the next, or the system's */
+        g_free(f);
         g_object_unref(s);
         g_settings_schema_unref(sc);
     }
     if (!exec) { exec = g_strdup("x-terminal-emulator"); g_free(arg); arg = g_strdup("-e"); }
-    GPtrArray *v = g_ptr_array_new();
-    g_ptr_array_add(v, exec);
-    if (arg && arg[0]) g_ptr_array_add(v, arg); else g_free(arg);
-    for (int k = 0; inner[k]; k++) g_ptr_array_add(v, g_strdup(inner[k]));
-    g_ptr_array_add(v, NULL);
-    return (char **)g_ptr_array_free(v, FALSE);
+    char **r = actions_terminal_wrap(exec, arg, inner);
+    g_free(exec); g_free(arg);
+    return r;
 }
 
 int actions_run(int k, char *const *paths, int n, const char *parent, char *msg, size_t len)
@@ -660,7 +722,7 @@ int actions_run(int k, char *const *paths, int n, const char *parent, char *msg,
     else if (g_shell_parse_argv(cmd, NULL, &argv, &err)) {
         if (local && argv[0][0] != '/') { char *p = g_build_filename(a->dir, argv[0], NULL); g_free(argv[0]); argv[0] = p; }
         char **run = argv;
-        if (a->terminal) run = terminal_argv(argv);
+        if (a->terminal) run = actions_terminal_argv(argv);
         if (g_spawn_async(parent, run, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, &err)) {
             snprintf(msg, len, "Running \u201c%s\u201d", label);
             r = 0;

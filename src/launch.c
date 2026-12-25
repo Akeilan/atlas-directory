@@ -148,45 +148,21 @@ static const char *desktop_schema(const char *rest)
     return buf[t];
 }
 
-static char *term_exec(char **arg)                 /* the desktop's terminal, and how it's told what to run */
-{
-    const char *schemas[] = {desktop_schema("desktop.default-applications.terminal"), "org.gnome.desktop.default-applications.terminal"};
-    GSettingsSchemaSource *src = g_settings_schema_source_get_default();
-    *arg = NULL;
-    for (int k = 0; k < 2 && src; k++) {
-        GSettingsSchema *sc = g_settings_schema_source_lookup(src, schemas[k], TRUE);
-        if (!sc) continue;
-        GSettings *gs = g_settings_new(schemas[k]);
-        char *t = g_settings_get_string(gs, "exec");
-        *arg = g_settings_schema_has_key(sc, "exec-arg") ? g_settings_get_string(gs, "exec-arg") : NULL;
-        g_object_unref(gs);
-        g_settings_schema_unref(sc);
-        char *f = t && *t ? g_find_program_in_path(t) : NULL;
-        if (f) { g_free(f); return t; }
-        g_free(t); g_free(*arg); *arg = NULL;
-    }
-    *arg = g_strdup("-e");
-    return g_strdup("x-terminal-emulator");
-}
-
 void run_program(const char *path, int in_term)
 {
     char dir[PATH_MAX];
     snprintf(dir, sizeof dir, "%s", path);
     char *sl = strrchr(dir, '/');
     if (sl && sl != dir) *sl = 0;
-    char *targ = NULL, *term = in_term ? term_exec(&targ) : NULL;
-    char *argv[5];
-    int n = 0;
-    if (term) { argv[n++] = term; if (targ && *targ) argv[n++] = targ; }
-    argv[n++] = (char *)path; argv[n] = NULL;
+    char *alone[] = {(char *)path, NULL};
+    char **argv = in_term ? actions_terminal_argv(alone) : alone;   /* the terminal's own form: no shell reads the name again */
     GError *err = NULL;
     if (!g_spawn_async(dir, argv, NULL, (in_term ? G_SPAWN_SEARCH_PATH : 0) | G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL,
                        NULL, NULL, NULL, &err)) {
         sayf("Couldn't run it: %s", err->message);
         g_error_free(err);
     } else sayf("Running %s%s", strrchr(path, '/') + 1, in_term ? " in a terminal" : "");
-    g_free(term); g_free(targ);
+    if (argv != alone) g_strfreev(argv);
 }
 
 static char *nemo_pref(const char *key)            /* Nemo's own setting, if it's there */
