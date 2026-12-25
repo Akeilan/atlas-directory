@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #include "look.h"
 #include "app.h"
+#include "timetext.h"
 
 static Btn btns[8];
 static int nbtn;
@@ -484,7 +485,7 @@ void draw_hud(void)
         human(n->size, sz, sizeof sz);
         char when[64] = "";
         time_t t = (time_t)n->mtime;
-        strftime(when, sizeof when, "%-d %b %Y, %H:%M", localtime(&t));
+        time_text(t, "%-d %b %Y, %H:%M", when, sizeof when);
         if (n->arch) {                          /* an archive, open */
             group(n->nfiles, b, sizeof b);
             group(n->ndirs, c, sizeof c);
@@ -509,7 +510,7 @@ void draw_hud(void)
             if (!trash_origin(a, from, sizeof from, &w)) {
                 char *sl = strrchr(from, '/');
                 if (sl && sl != from) *sl = 0;
-                strftime(when, sizeof when, "%-d %b %Y, %H:%M", localtime(&w));
+                time_text(w, "%-d %b %Y, %H:%M", when, sizeof when);
                 snprintf(line, sizeof line, "%s · was in %s · put in the Trash %s · right-click: Put back",
                          n->kind == K_DIR ? "folder" : sz, from, when);
             }
@@ -594,7 +595,7 @@ static void when_words(const struct stat *st, char *out, size_t len)
 {
     char sz[32], w[48];
     time_t t = st->st_mtime;
-    strftime(w, sizeof w, "%-d %b %Y, %H:%M", localtime(&t));
+    time_text(t, "%-d %b %Y, %H:%M", w, sizeof w);
     if (S_ISDIR(st->st_mode)) snprintf(out, len, "a folder, %s", w);
     else { human((uint64_t)st->st_size, sz, sizeof sz); snprintf(out, len, "%s, %s", sz, w); }
 }

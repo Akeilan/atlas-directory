@@ -1,6 +1,7 @@
 /* Atlas: a record of what went wrong and of what was asked for that Atlas doesn't do (see log.h). */
 #define _GNU_SOURCE
 #include "log.h"
+#include "timetext.h"
 #include <errno.h>
 #include <execinfo.h>
 #include <fcntl.h>
@@ -251,10 +252,7 @@ static gint by_last(gconstpointer a, gconstpointer b)
 
 static void when(long t, char *out, size_t len)
 {
-    time_t tt = (time_t)t;
-    struct tm tm;
-    localtime_r(&tt, &tm);
-    strftime(out, len, "%Y-%m-%d %H:%M", &tm);
+    time_text((time_t)t, "%Y-%m-%d %H:%M", out, len);
 }
 
 /* a crash's calls, as places in the source, if this is still the program that crashed */

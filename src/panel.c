@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #include "look.h"
 #include "app.h"
+#include "timetext.h"
 
 /* the list on the right */
 #define ROW_H 24
@@ -198,9 +199,8 @@ static void fit_path(const char *path, int px, float w, char *out, size_t len)
 
 static void date_text(int64_t t, char *out, size_t len)
 {
-    time_t tt = (time_t)t;
-    struct tm *tm = localtime(&tt);
-    if (!t || !tm || !strftime(out, len, "%-d %b %Y, %H:%M", tm)) snprintf(out, len, "unknown");
+    if (!t) snprintf(out, len, "unknown");
+    else time_text((time_t)t, "%-d %b %Y, %H:%M", out, len);
 }
 
 /* everything about the clicked thing, read fresh from disk */
