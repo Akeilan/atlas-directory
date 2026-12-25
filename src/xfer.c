@@ -19,11 +19,14 @@
 /* what a copy's permissions should be (copymode.h). Out of an archive, gvfs says
  * everything is read-only for you alone: that's its way of saying the archive
  * can't be changed, not how the files were meant to be, so the copy gets the
- * usual ones (keeping programs runnable). Off a drive that marks every file
- * runnable (FAT, exFAT, NTFS) a file isn't marked runnable. */
+ * usual ones; it is runnable only if the archive itself records that (a zip made
+ * on Unix), as from any source that can't be trusted, and a launcher never is.
+ * Off a drive that marks every file runnable (FAT, exFAT, NTFS) a file isn't
+ * marked runnable. */
 static mode_t mode_for(const char *src, const struct stat *s)
 {
-    int archive = strstr(src, "/gvfs/archive:") != NULL;
+    int archive = strstr(src, "/gvfs/archive:") != NULL ? ARCHIVE_PLAIN : ARCHIVE_NO;
+    if (archive && S_ISREG(s->st_mode) && archive_runnable(src)) archive = ARCHIVE_RUNNABLE;
     static mode_t mask = (mode_t)-1;
     if (archive && mask == (mode_t)-1) {        /* read, not set: setting it would touch other threads */
         mask = 022;

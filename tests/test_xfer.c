@@ -6,6 +6,7 @@
 #define XFER_TEST
 #include "../src/xfer.c"
 #include "check.h"
+#include "zip.h"
 #include <limits.h>
 #include <sys/resource.h>
 
@@ -88,6 +89,41 @@ int main(void)
     CHECK_EQ(mode_of("b/a/plain"), 0644);
     CHECK_EQ(mode_of("b/a/shared"), 02775);
     CHECK_EQ(mode_of("a/suid"), 04755);          /* the original as it was */
+
+    /* out of an opened archive (SR-82): runnable only if the zip records it, never a
+     * launcher; gvfs shows them all read-only for you alone (0500 here, as it may) */
+    {
+        char zip[PATH_MAX], mnt[PATH_MAX * 2], p[PATH_MAX * 3];
+        snprintf(zip, sizeof zip, "%s/stuff.zip", dir);
+        ZEnt ents[] = {{"z/run.sh", 3, S_IFREG | 0755}, {"z/notes.txt", 3, S_IFREG | 0644}, {"z/go.desktop", 3, S_IFREG | 0755},
+                       {"z/win.exe", 0, 0x20}, {"z/", 3, S_IFDIR | 0755}};
+        make_zip(zip, ents, 5);
+        archive_mount(dir, zip, mnt, sizeof mnt);
+        snprintf(p, sizeof p, "%s/z", mnt);
+        mkdir(p, 0755);
+        const char *files[] = {"run.sh", "notes.txt", "go.desktop", "win.exe"};
+        for (int k = 0; k < 4; k++) {
+            snprintf(p, sizeof p, "%s/z/%s", mnt, files[k]);
+            FILE *f = fopen(p, "w");
+            if (f) { fputs("x\n", f); fclose(f); }
+            chmod(p, 0500);
+        }
+        snprintf(p, sizeof p, "%s/z", mnt);
+        chmod(p, 0500);
+        md("out");
+        char rel[PATH_MAX * 3];
+        snprintf(rel, sizeof rel, "%s/z", mnt + strlen(dir) + 1);
+        mode_t um = umask(022); umask(um);
+        XferDone *z = job(X_COPY, rel, "out");
+        if (z) { CHECK_EQ(z->failed, 0); xfer_free(z); }
+        CHECK_EQ(mode_of("out/z/run.sh"), 0777 & ~um);
+        CHECK_EQ(mode_of("out/z/notes.txt"), 0666 & ~um);
+        CHECK_EQ(mode_of("out/z/go.desktop"), 0666 & ~um);
+        CHECK_EQ(mode_of("out/z/win.exe"), 0666 & ~um);
+        CHECK_EQ(mode_of("out/z"), 0777 & ~um);
+        snprintf(p, sizeof p, "%s/z", mnt);
+        chmod(p, 0755);
+    }
 
     /* a move to another drive that stops partway loses no empty folder (SR-66):
      * every one is where it was or where it went */

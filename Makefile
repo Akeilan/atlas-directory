@@ -70,13 +70,13 @@ tests/bin/test_slow: tests/test_slow.c tests/check.h src/slow.c src/slow.h
 tests/bin/test_trash: tests/test_trash.c tests/check.h src/trash.c src/trash.h src/rmtree.c src/rmtree.h
 	@mkdir -p tests/bin
 	$(CC) $(CFLAGS) -o $@ tests/test_trash.c src/trash.c src/rmtree.c
-tests/bin/test_copymode: tests/test_copymode.c tests/check.h src/copymode.c src/copymode.h
+tests/bin/test_copymode: tests/test_copymode.c tests/check.h tests/zip.h src/copymode.c src/copymode.h
 	@mkdir -p tests/bin
 	$(CC) $(CFLAGS) -o $@ tests/test_copymode.c src/copymode.c
 tests/bin/test_actions: tests/test_actions.c tests/check.h src/actions.c src/actions.h src/slow.c src/slow.h src/pathname.h
 	@mkdir -p tests/bin
 	$(CC) $(CFLAGS) -o $@ tests/test_actions.c src/slow.c $(LDLIBS)
-tests/bin/test_xfer: tests/test_xfer.c tests/check.h src/xfer.c src/xfer.h src/copymode.c src/copymode.h src/trash.c src/trash.h src/rmtree.c src/rmtree.h
+tests/bin/test_xfer: tests/test_xfer.c tests/check.h tests/zip.h src/xfer.c src/xfer.h src/copymode.c src/copymode.h src/trash.c src/trash.h src/rmtree.c src/rmtree.h
 	@mkdir -p tests/bin
 	$(CC) $(CFLAGS) -o $@ tests/test_xfer.c src/copymode.c src/trash.c src/rmtree.c $(LDLIBS)
 # needs an X server of its own: run under xvfb-run by make test
