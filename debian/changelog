@@ -1,3 +1,13 @@
+atlas-directory (0.1.1) noble; urgency=medium
+
+  * Empty the Trash only ever empties a real Trash folder of yours: a
+    Trash on a drive that is a link to somewhere else is not taken for
+    one, so its target is never emptied, and links inside a Trash are
+    removed as links. What is counted in the question is exactly what is
+    emptied.
+
+ -- Atlas <348769635+Akeilan@users.noreply.github.com>  Fri, 25 Dec 2026 08:55:00 +0100
+
 atlas-directory (0.1.0) noble; urgency=medium
 
   * First package: Atlas for the whole system, in /usr. Before this it was
