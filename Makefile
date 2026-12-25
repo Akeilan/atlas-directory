@@ -45,7 +45,7 @@ clean:
 
 # Tests that need no window: make test. Each one makes its own temp folder and
 # removes it again; the Trash test points XDG_DATA_HOME there.
-TESTS = tests/bin/test_tree tests/bin/test_layout tests/bin/test_layout_lib tests/bin/test_slow tests/bin/test_trash tests/bin/test_mesh
+TESTS = tests/bin/test_tree tests/bin/test_layout tests/bin/test_layout_lib tests/bin/test_slow tests/bin/test_trash tests/bin/test_mesh tests/bin/test_copymode
 test: $(TESTS)
 	@fail=0; for t in $(TESTS); do $$t || fail=1; done; \
 	if [ $$fail = 0 ]; then echo "all tests passed"; else echo "TESTS FAILED"; exit 1; fi
@@ -68,6 +68,9 @@ tests/bin/test_slow: tests/test_slow.c tests/check.h src/slow.c src/slow.h
 tests/bin/test_trash: tests/test_trash.c tests/check.h src/trash.c src/trash.h src/rmtree.c src/rmtree.h
 	@mkdir -p tests/bin
 	$(CC) $(CFLAGS) -o $@ tests/test_trash.c src/trash.c src/rmtree.c
+tests/bin/test_copymode: tests/test_copymode.c tests/check.h src/copymode.c src/copymode.h
+	@mkdir -p tests/bin
+	$(CC) $(CFLAGS) -o $@ tests/test_copymode.c src/copymode.c
 tests/bin/test_mesh: tests/test_mesh.c tests/check.h src/mesh.c src/mesh.h $(wildcard looks/*/meshes/*.obj) $(wildcard looks/*/meshes/carriers/*.obj) $(wildcard looks/*/meshes/scenery/*.obj)
 	@mkdir -p tests/bin
 	$(CC) $(CFLAGS) -o $@ tests/test_mesh.c src/mesh.c -lm

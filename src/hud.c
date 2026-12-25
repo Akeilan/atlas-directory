@@ -619,12 +619,8 @@ void draw_box(void)
     if (confirm == Q_LAUNCH || confirm == Q_RUN) {      /* run something? */
         const char *nm = strrchr(confirm_path, '/') ? strrchr(confirm_path, '/') + 1 : confirm_path;
         if (confirm == Q_LAUNCH) {
-            GKeyFile *kf = g_key_file_new();
-            char *ln = g_key_file_load_from_file(kf, confirm_path, G_KEY_FILE_NONE, NULL)
-                     ? g_key_file_get_locale_string(kf, G_KEY_FILE_DESKTOP_GROUP, G_KEY_FILE_DESKTOP_KEY_NAME, NULL, NULL) : NULL;
-            g_key_file_free(kf);
-            snprintf(l1, sizeof l1, "“%s” is a launcher that isn't marked safe to start", ln && *ln ? ln : nm);
-            g_free(ln);
+            /* by its file name: the name it gives itself inside (Name=) could be anything, a document's included */
+            snprintf(l1, sizeof l1, "“%s” is a launcher that isn't marked safe to start", nm);
             snprintf(l2, sizeof l2, "It runs: start it only if you trust where it came from. Starting it marks it trusted, as Nemo's Allow launching does.");
             text_draw(bx2, by + 26, 16, l1, PINK);
             text_draw(bx2, by + 48, 12, l2, DIM);

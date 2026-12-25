@@ -435,13 +435,30 @@ static int desk_is_launcher(uint32_t i)
     return dot && !strcmp(dot, ".desktop");
 }
 
+/* is this launcher trusted (launcher_trusted)? Asked again every couple of seconds, not every frame */
+typedef struct { gint64 at; int ok; } DeskTrust;
+static GHashTable *dtrust;                         /* launcher path -> DeskTrust */
+static int desk_trusted(const char *p)
+{
+    if (!dtrust) dtrust = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+    gint64 now = g_get_monotonic_time();
+    DeskTrust *t = g_hash_table_lookup(dtrust, p);
+    if (t && now - t->at < 2 * G_USEC_PER_SEC) return t->ok;
+    if (!t) { t = g_new0(DeskTrust, 1); g_hash_table_insert(dtrust, g_strdup(p), t); }
+    t->at = now; t->ok = launcher_trusted(p);
+    return t->ok;
+}
+static void desk_trust_changed(const char *p) { if (dtrust) g_hash_table_remove(dtrust, p); }
+
+/* a launcher not marked safe goes by its file name, with no icon of its own: the
+ * name and icon it gives itself could be a document's */
 const char *desk_label(uint32_t id)
 {
     if (id >= DESK_IDS) return desk_spec_title(id);
     if (id >= tree.count) return "";
     if (!desk_is_launcher(id)) return tree_name(&tree, id);
     char p[PATH_MAX];
-    if (tree_path(&tree, id, p, sizeof p)) return tree_name(&tree, id);
+    if (tree_path(&tree, id, p, sizeof p) || !desk_trusted(p)) return tree_name(&tree, id);
     if (!dlaunch) dlaunch = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
     char *k = g_strdup_printf("%s\n%lld", p, (long long)tree.n[id].mtime);
     const char *got = g_hash_table_lookup(dlaunch, k);
@@ -526,7 +543,7 @@ static const char *desk_icon(uint32_t id)
 {
     if (!desk_mode || id >= tree.count || !desk_is_launcher(id)) return NULL;
     char p[PATH_MAX];
-    if (tree_path(&tree, id, p, sizeof p)) return NULL;
+    if (tree_path(&tree, id, p, sizeof p) || !desk_trusted(p)) return NULL;
     if (!dicons) dicons = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
     char *k = g_strdup_printf("%s\n%lld", p, (long long)tree.n[id].mtime);
     const char *got = g_hash_table_lookup(dicons, k);
@@ -1034,7 +1051,7 @@ int desk_menu_do(int a)
         if (t < tree.count && !tree_path(&tree, t, p, sizeof p)) desk_atlas(p, NULL);   /* a file: its folder, on it */
         break;
     case A_D_TRUST:
-        if (t < tree.count && !tree_path(&tree, t, p, sizeof p)) { launcher_trust(p); sayf("%s can be launched now", desk_label(t)); }
+        if (t < tree.count && !tree_path(&tree, t, p, sizeof p)) { launcher_trust(p); desk_trust_changed(p); sayf("%s can be launched now", desk_label(t)); }
         break;
     case A_D_PROPS:
         if (t < tree.count) {

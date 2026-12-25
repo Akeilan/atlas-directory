@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "xfer.h"
+#include "copymode.h"
 #include "trash.h"
 #include "rmtree.h"
 #include <SDL.h>
@@ -15,15 +16,16 @@
 #include <time.h>
 #include <unistd.h>
 
-/* what a copy's permissions should be. Out of an archive, gvfs says everything
- * is read-only for you alone: that's its way of saying the archive can't be
- * changed, not how the files were meant to be, so the copy gets the usual
- * ones (keeping programs runnable) */
-static mode_t mode_for(const char *src, mode_t m)
+/* what a copy's permissions should be (copymode.h). Out of an archive, gvfs says
+ * everything is read-only for you alone: that's its way of saying the archive
+ * can't be changed, not how the files were meant to be, so the copy gets the
+ * usual ones (keeping programs runnable). Off a drive that marks every file
+ * runnable (FAT, exFAT, NTFS) a file isn't marked runnable. */
+static mode_t mode_for(const char *src, const struct stat *s)
 {
-    if (!strstr(src, "/gvfs/archive:")) return m & 07777;
+    int archive = strstr(src, "/gvfs/archive:") != NULL;
     static mode_t mask = (mode_t)-1;
-    if (mask == (mode_t)-1) {                   /* read, not set: setting it would touch other threads */
+    if (archive && mask == (mode_t)-1) {        /* read, not set: setting it would touch other threads */
         mask = 022;
         FILE *f = fopen("/proc/self/status", "r");
         char l[128];
@@ -31,7 +33,7 @@ static mode_t mode_for(const char *src, mode_t m)
         while (f && fgets(l, sizeof l, f)) if (sscanf(l, "Umask: %o", &u) == 1) { mask = (mode_t)u; break; }
         if (f) fclose(f);
     }
-    return (S_ISDIR(m) || (m & 0111) ? 0777 : 0666) & ~mask;
+    return copy_mode(s->st_mode, archive, !archive && !S_ISDIR(s->st_mode) && fs_all_runnable(src), mask);
 }
 
 typedef struct Job {
@@ -295,7 +297,7 @@ static int copy_file(const char *src, const char *dst, const struct stat *s)
     close(in);
     if (r == 0) {
         if (fchown(out, s->st_uid, s->st_gid)) { /* only root may give files away; fine */ }
-        fchmod(out, mode_for(src, s->st_mode));
+        fchmod(out, mode_for(src, s));
         struct timespec t[2] = {s->st_atim, s->st_mtim};
         futimens(out, t);
     }
@@ -339,7 +341,7 @@ static int copy_new(const char *src, const char *dst)
     }
     closedir(d);
     if (chown(dst, s.st_uid, s.st_gid)) { /* as above */ }
-    chmod(dst, mode_for(src, s.st_mode));
+    chmod(dst, mode_for(src, &s));
     struct timespec t[2] = {s.st_atim, s.st_mtim};
     utimensat(AT_FDCWD, dst, t, 0);
     return r;
@@ -403,7 +405,7 @@ static int move_across(const char *src, const char *dst, int *partial)
     }
     free(names);
     if (chown(dst, s.st_uid, s.st_gid)) { /* only root may give files away; fine */ }
-    chmod(dst, mode_for(src, s.st_mode));
+    chmod(dst, mode_for(src, &s));
     struct timespec t[2] = {s.st_atim, s.st_mtim};
     utimensat(AT_FDCWD, dst, t, 0);
     if (!r && rmdir(src) != 0) {                  /* something new in it since: it stays */
