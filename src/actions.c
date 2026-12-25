@@ -436,57 +436,133 @@ static char *device_of(const char *path)
     return d;
 }
 
-/* Exec="sh -c '... %F ...'": the shell reads what's in its quotes a second time, so a name there
- * is quoted for it too. Otherwise a file called $(something) would run something. */
-static int inner_shell;
+/* Exec="sh -c '... %F ...'": the shell reads that word a second time, so a value going into
+ * it is quoted for that shell too, for where it falls there (outside quotes, in '...' or in
+ * "..."). Otherwise a file called $(something) would run something.
+ *
+ * Two levels are followed as the line is filled in: the outer one, how g_shell_parse_argv
+ * splits the line into words (q), and the inner one, how the shell given -c reads its
+ * script word (iq). script_word: which word that is; -1 none, -2 can't tell (all, the careful way). */
+static int script_word = -1;
 
-static int runs_shell(const char *exec)
+static int is_shell(const char *arg)
+{
+    const char *b = strrchr(arg, '/');
+    b = b ? b + 1 : arg;
+    static const char *shells[] = {"sh", "bash", "dash", "zsh", "ksh", "mksh", "fish", "busybox", NULL};
+    for (int k = 0; shells[k]; k++) if (!strcmp(b, shells[k])) return 1;
+    return 0;
+}
+
+/* the word a shell runs as its script ("sh -c SCRIPT", "env bash -lc SCRIPT", "xterm -e sh -c SCRIPT") */
+static int find_script_word(const char *exec)
 {
     char **v = NULL;
-    if (!g_shell_parse_argv(exec, NULL, &v, NULL)) return 1;   /* can't tell: the careful way */
-    const char *b = strrchr(v[0], '/');
-    b = b ? b + 1 : v[0];
-    int sh = 0, c = 0;
-    static const char *shells[] = {"sh", "bash", "dash", "zsh", "ksh", "mksh", "fish", "busybox", NULL};
-    for (int k = 0; shells[k]; k++) if (!strcmp(b, shells[k])) sh = 1;
-    if (!strcmp(b, "env") || !strcmp(b, "pkexec") || !strcmp(b, "sudo")) sh = 1;   /* "env bash -c ..." and the like */
-    for (int k = 1; v[k]; k++) if (v[k][0] == '-' && v[k][1] != '-' && strchr(v[k], 'c')) c = 1;
+    if (!g_shell_parse_argv(exec, NULL, &v, NULL)) return -2;
+    int r = -1, sh = 0;
+    for (int k = 0; v[k] && r < 0; k++) {
+        if (is_shell(v[k])) sh = 1;
+        else if (sh && v[k][0] == '-' && v[k][1] != '-' && strchr(v[k], 'c')) r = v[k + 1] ? k + 1 : -1;
+    }
     g_strfreev(v);
-    return sh && c;
+    return r;
 }
 
-static void put_value(GString *g, const char *s, int how, int quoted)
+typedef struct {
+    int q;                    /* outer: 0, '\'' or '"' */
+    int word, inword;         /* which word (as g_shell_parse_argv counts them), and whether it's begun */
+    int iq, iesc;             /* inner, in the script word: its quoting, and a backslash waiting for the next character */
+} Fill;
+
+static int in_script(const Fill *f) { return script_word == -2 || (script_word >= 0 && f->word == script_word); }
+
+static void inner_char(Fill *f, char d)       /* d: a character of the word, as the outer level leaves it */
 {
-    if (quoted && inner_shell && how >= 0) {
-        char *x = g_shell_quote(s);
-        put(g, x, how);
-        g_free(x);
-    } else put(g, s, how);
+    if (!in_script(f)) return;
+    if (f->iesc) { f->iesc = 0; return; }
+    if (d == '\\' && f->iq != '\'') f->iesc = 1;
+    else if (f->iq == 0 && (d == '\'' || d == '"')) f->iq = d;
+    else if (f->iq && d == f->iq) f->iq = 0;
 }
 
+/* one or two characters of the line itself, followed at both levels; how many were used */
+static int line_chars(Fill *f, GString *g, const char *s)
+{
+    char c = s[0];
+    if (f->q == 0) {
+        if (c == ' ' || c == '\t' || c == '\n') {
+            if (f->inword) { f->word++; f->inword = 0; }
+            f->iq = f->iesc = 0;
+            g_string_append_c(g, c);
+            return 1;
+        }
+        f->inword = 1;
+        if (c == '\\' && s[1]) { g_string_append_len(g, s, 2); if (s[1] != '\n') inner_char(f, s[1]); return 2; }
+        if (c == '\'' || c == '"') { f->q = c; g_string_append_c(g, c); return 1; }
+        g_string_append_c(g, c); inner_char(f, c);
+        return 1;
+    }
+    if (c == f->q) { f->q = 0; g_string_append_c(g, c); return 1; }
+    if (f->q == '"' && c == '\\' && s[1]) {      /* escaped, so not a %-code; the outer level drops the \ before these */
+        g_string_append_len(g, s, 2);
+        if (!strchr("\"\\$`\n", s[1])) inner_char(f, '\\');
+        if (s[1] != '\n') inner_char(f, s[1]);
+        return 2;
+    }
+    g_string_append_c(g, c); inner_char(f, c);
+    return 1;
+}
+
+/* a value (a path, a name...) where the line has got to. how: the outer quoting it goes in
+ * (-1: plain text, a label). 0 done, -1 it can't go there safely */
+static int put_value(Fill *f, GString *g, const char *v, int how)
+{
+    if (how < 0) { g_string_append(g, v); return 0; }
+    if (f->q == 0) f->inword = 1;
+    if (!in_script(f)) { put(g, v, how); return 0; }
+    if (f->iesc) return -1;                       /* "\%f": a backslash in the script would take the value's first character */
+    GString *x = g_string_new(NULL);
+    if (f->iq == '"') { for (const char *s = v; *s; s++) { if (strchr("\"\\$`", *s)) g_string_append_c(x, '\\'); g_string_append_c(x, *s); } }
+    else {
+        char *sq = g_shell_quote(v);              /* '...', each ' as '\'' */
+        if (f->iq == '\'') g_string_append_c(x, '\'');   /* out of the script's own '...' and back in */
+        g_string_append(x, sq);
+        if (f->iq == '\'') g_string_append_c(x, '\'');
+        g_free(sq);
+    }
+    put(g, x->str, how);
+    g_string_free(x, TRUE);
+    return 0;
+}
+
+/* the line with its %-codes filled in; NULL if a value can't go where it's asked for safely */
 static char *expand(const Action *a, const char *src, char *const *paths, int n, const char *parent, int label)
 {
     GString *g = g_string_new(NULL);
-    int q = 0;                                    /* the quoting we're in */
+    Fill f = {0};
     const char *sep = a->sep && a->sep[0] ? a->sep : " ";
     int wrap = !label && a->quote && a->quote[0];  /* Quote=: each one in quotes of its own */
-    for (const char *s = src; *s; s++) {
-        if (!label) {
-            if (q == 0 && (*s == '\'' || *s == '"')) q = *s;
-            else if (q && *s == q) q = 0;
-            else if (q == '"' && *s == '\\' && s[1]) { g_string_append_c(g, *s++); g_string_append_c(g, *s); continue; }
+    int bad = 0;
+    for (const char *s = src; *s && !bad;) {
+        if (*s != '%' || !s[1]) {
+            if (label) g_string_append_c(g, *s++);
+            else s += line_chars(&f, g, s);
+            continue;
         }
-        if (*s != '%' || !s[1]) { g_string_append_c(g, *s); continue; }
-        char t = *++s;
-        int how = label ? -1 : wrap ? '"' : q;
-        if (t == '%') { g_string_append_c(g, '%'); continue; }
+        char t = s[1];
+        s += 2;
+        int how = label ? -1 : f.q ? f.q : wrap ? '"' : 0;   /* Quote= adds quotes only where there are none */
+        int wrapped = wrap && !f.q;
+        if (t == '%') { g_string_append_c(g, '%'); if (!label) { if (!f.q) f.inword = 1; inner_char(&f, '%'); } continue; }
         if (t == 'U' || t == 'F') {
-            for (int k = 0; k < n; k++) {
-                if (k) g_string_append(g, sep);
+            for (int k = 0; k < n && !bad; k++) {
+                if (k) { if (label) g_string_append(g, sep); else for (const char *p = sep; *p;) p += line_chars(&f, g, p); }
+                how = label ? -1 : f.q ? f.q : wrap ? '"' : 0;
+                wrapped = wrap && !f.q;
                 char *u = t == 'U' ? g_filename_to_uri(paths[k], NULL, NULL) : g_strdup(paths[k]);
-                if (wrap && !q) g_string_append_c(g, '"');
-                put_value(g, u ? u : paths[k], how, q != 0);
-                if (wrap && !q) g_string_append_c(g, '"');
+                if (wrapped) g_string_append_c(g, '"');
+                bad = put_value(&f, g, u ? u : paths[k], how);
+                if (wrapped) g_string_append_c(g, '"');
                 g_free(u);
             }
             continue;
@@ -500,13 +576,21 @@ static char *expand(const Action *a, const char *src, char *const *paths, int n,
         case 'e': { v = display(first); char *dot = strrchr(v, '.'); if (dot && dot != v) *dot = 0; break; }
         case 'D': v = device_of(first); break;
         case 'X': v = g_strdup_printf("%lu", win_xid); break;
-        default:  g_string_append_c(g, '%'); g_string_append_c(g, t); continue;
+        default:
+            g_string_append_c(g, '%');
+            if (label) g_string_append_c(g, t);
+            else { if (!f.q) f.inword = 1; inner_char(&f, '%'); s--; }    /* not a code: the next character is the line's own */
+            continue;
         }
-        if (wrap && !q && t != 'X') g_string_append_c(g, '"');
-        put_value(g, v, t == 'X' ? -1 : how, q != 0);
-        if (wrap && !q && t != 'X') g_string_append_c(g, '"');
+        if (t == 'X') { g_string_append(g, v); if (!label) { if (!f.q) f.inword = 1; for (const char *p = v; *p; p++) inner_char(&f, *p); } }
+        else {
+            if (wrapped) g_string_append_c(g, '"');
+            bad = put_value(&f, g, v, how);
+            if (wrapped) g_string_append_c(g, '"');
+        }
         g_free(v);
     }
+    if (bad) { g_string_free(g, TRUE); return NULL; }
     return g_string_free(g, FALSE);
 }
 
@@ -567,12 +651,13 @@ int actions_run(int k, char *const *paths, int n, const char *parent, char *msg,
     size_t el = strlen(ex);
     int local = el >= 2 && ex[0] == '<' && ex[el - 1] == '>';   /* <prog args>: prog is in the action's folder */
     char *body = local ? g_strndup(ex + 1, el - 2) : g_strdup(ex);
-    inner_shell = runs_shell(body);
+    script_word = find_script_word(body);
     char *cmd = expand(a, body, paths, n, parent, 0), **argv = NULL;
-    inner_shell = 0;
+    script_word = -1;
     GError *err = NULL;
     int r = -1;
-    if (g_shell_parse_argv(cmd, NULL, &argv, &err)) {
+    if (!cmd) err = g_error_new_literal(G_SHELL_ERROR, G_SHELL_ERROR_FAILED, "a file name can't be put safely where its command line asks");
+    else if (g_shell_parse_argv(cmd, NULL, &argv, &err)) {
         if (local && argv[0][0] != '/') { char *p = g_build_filename(a->dir, argv[0], NULL); g_free(argv[0]); argv[0] = p; }
         char **run = argv;
         if (a->terminal) run = terminal_argv(argv);
