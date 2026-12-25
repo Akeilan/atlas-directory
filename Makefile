@@ -46,8 +46,10 @@ clean:
 # Tests that need no window: make test. Each one makes its own temp folder and
 # removes it again; the Trash test points XDG_DATA_HOME there.
 TESTS = tests/bin/test_tree tests/bin/test_layout tests/bin/test_layout_lib tests/bin/test_slow tests/bin/test_trash tests/bin/test_mesh tests/bin/test_copymode tests/bin/test_actions tests/bin/test_xfer
-test: $(TESTS)
+test: $(TESTS) tests/bin/test_xshare
 	@fail=0; for t in $(TESTS); do $$t || fail=1; done; sh tests/test_portal.sh || fail=1; \
+	if command -v xvfb-run >/dev/null; then env -u DISPLAY -u WAYLAND_DISPLAY ATLAS_TEST_XVFB=1 xvfb-run -a tests/bin/test_xshare || fail=1; \
+	else echo "xshare       skipped (no xvfb-run)"; fi; \
 	if [ $$fail = 0 ]; then echo "all tests passed"; else echo "TESTS FAILED"; exit 1; fi
 .PHONY: test
 
@@ -77,6 +79,10 @@ tests/bin/test_actions: tests/test_actions.c tests/check.h src/actions.c src/act
 tests/bin/test_xfer: tests/test_xfer.c tests/check.h src/xfer.c src/xfer.h src/copymode.c src/copymode.h src/trash.c src/trash.h src/rmtree.c src/rmtree.h
 	@mkdir -p tests/bin
 	$(CC) $(CFLAGS) -o $@ tests/test_xfer.c src/copymode.c src/trash.c src/rmtree.c $(LDLIBS)
+# needs an X server of its own: run under xvfb-run by make test
+tests/bin/test_xshare: tests/test_xshare.c tests/check.h src/xshare.c src/xshare.h
+	@mkdir -p tests/bin
+	$(CC) $(CFLAGS) -o $@ tests/test_xshare.c $(LDLIBS)
 tests/bin/test_mesh: tests/test_mesh.c tests/check.h src/mesh.c src/mesh.h $(wildcard looks/*/meshes/*.obj) $(wildcard looks/*/meshes/carriers/*.obj) $(wildcard looks/*/meshes/scenery/*.obj)
 	@mkdir -p tests/bin
 	$(CC) $(CFLAGS) -o $@ tests/test_mesh.c src/mesh.c -lm

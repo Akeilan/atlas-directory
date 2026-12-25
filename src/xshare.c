@@ -170,6 +170,13 @@ static Time server_time(void)          /* a real timestamp, as the rules want */
 
 /* ---- taking: what another program put on the clipboard -------------------------- */
 
+/* what n items of a property of this format take in memory: Xlib hands format 32
+ * over as longs (8 bytes here), not 4-byte items */
+static size_t prop_bytes(int fmt, unsigned long n)
+{
+    return (size_t)n * (fmt == 32 ? sizeof(long) : fmt == 16 ? sizeof(short) : 1);
+}
+
 static int read_prop(Atom prop, Atom *type, char **out, size_t *len)
 {
     unsigned long n, after;
@@ -191,13 +198,14 @@ static int read_prop(Atom prop, Atom *type, char **out, size_t *len)
             Atom t;
             if (XGetWindowProperty(dpy, win, prop, 0, 0x1fffffff, True, AnyPropertyType, &t, &fmt, &n, &after, &data) != Success) break;
             if (!n) { if (data) XFree(data); return 0; }
-            if (*len + n + 1 > cap) { cap = (*len + n + 1) * 2; *out = realloc(*out, cap); }
-            memcpy(*out + *len, data, n); *len += n; (*out)[*len] = 0;
+            size_t b = prop_bytes(fmt, n);
+            if (*len + b + 1 > cap) { cap = (*len + b + 1) * 2; *out = realloc(*out, cap); }
+            memcpy(*out + *len, data, b); *len += b; (*out)[*len] = 0;
             XFree(data);
         }
         return -1;
     }
-    if (data) { *out = malloc(n + 1); memcpy(*out, data, n); (*out)[n] = 0; *len = n; XFree(data); }
+    if (data) { size_t b = prop_bytes(fmt, n); *out = malloc(b + 1); memcpy(*out, data, b); (*out)[b] = 0; *len = b; XFree(data); }
     return 0;
 }
 
@@ -234,9 +242,9 @@ static void on_notify(XSelectionEvent *e)
         if (e->property != None) read_prop(e->property, &type, &data, &len);
         checking_targets = 0;
         int has = 0;
-        if (data && type == XA_ATOM)
-            for (size_t k = 0; k + sizeof(Atom) <= len; k += sizeof(Atom)) {
-                Atom a = *(Atom *)(data + k);
+        if (data && (type == XA_ATOM || type == A[A_TARGETS]))   /* (some older programs say TARGETS) */
+            for (size_t k = 0; k + sizeof(long) <= len; k += sizeof(long)) {
+                Atom a = (Atom)*(unsigned long *)(data + k);
                 if (a == A[A_GNOME] || a == A[A_URIS]) has = 1;
             }
         pthread_mutex_lock(&mu); clip_has = has; pthread_mutex_unlock(&mu);
@@ -378,10 +386,22 @@ static void drop(void)
 
 /* ---- the thread -------------------------------------------------------------------- */
 
+/* does what another program holds on the clipboard include files? (for Paste in the menus) */
+static void check_targets(Time t)
+{
+    pthread_mutex_lock(&mu); clip_ours = 0; clip_has = 0; pthread_mutex_unlock(&mu);
+    checking_targets = 1;
+    XConvertSelection(dpy, A[A_CLIPBOARD], A[A_TARGETS], targets_prop, win, t);
+    XFlush(dpy);
+}
+
 static void *run(void *arg)
 {
     (void)arg;
     struct pollfd pf[2] = {{ConnectionNumber(dpy), POLLIN, 0}, {pipe_fd[0], POLLIN, 0}};
+    /* XFixes tells of changes only: what was put there before Atlas started is asked for now */
+    Window first = XGetSelectionOwner(dpy, A[A_CLIPBOARD]);
+    if (first != None && first != win) check_targets(CurrentTime);
     for (;;) {
         while (XPending(dpy)) {
             XEvent e;
@@ -393,12 +413,8 @@ static void *run(void *arg)
             else if (e.type == ClientMessage) on_client(&e.xclient);
             else if (fixes_ev >= 0 && e.type == fixes_ev + XFixesSelectionNotify) {
                 XFixesSelectionNotifyEvent *f = (XFixesSelectionNotifyEvent *)&e;
-                if (f->owner != win && f->owner != None) {
-                    pthread_mutex_lock(&mu); clip_ours = 0; clip_has = 0; pthread_mutex_unlock(&mu);
-                    checking_targets = 1;
-                    XConvertSelection(dpy, A[A_CLIPBOARD], A[A_TARGETS], targets_prop, win, f->selection_timestamp);
-                    XFlush(dpy);
-                } else if (f->owner == None) { pthread_mutex_lock(&mu); clip_has = 0; pthread_mutex_unlock(&mu); }
+                if (f->owner != win && f->owner != None) check_targets(f->selection_timestamp);
+                else if (f->owner == None) { pthread_mutex_lock(&mu); clip_has = 0; pthread_mutex_unlock(&mu); }
             }
         }
         /* what the main thread wants */
