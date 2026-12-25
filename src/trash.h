@@ -15,6 +15,14 @@ char *trash_put(const char *path);
 int   trash_take_back(const char *name, const char *to);
 /* is this a top folder of things in a Trash (…/Trash/files, …/.Trash-1000/files)? */
 int   trash_is_files_dir(const char *dir);
+/* open a Trash's files folder for reading and deleting in, every step of the
+ * way checked and never through a link: …/Trash, …/.Trash-UID (a real folder
+ * of yours) or …/.Trash/UID (.Trash a real folder with the sticky bit, UID a
+ * real folder of yours), then files, a real folder of yours. fd or -1 */
+int   trash_open_files(const char *dir);
+/* a drive's Trash for you, .Trash-UID, or else .Trash/UID, checked as
+ * above; 0 and its files folder in out, or -1 */
+int   trash_drive_files(const char *mount, char *out, size_t len);
 /* where something in a Trash came from, and when it went in; 0 if known */
 int   trash_origin(const char *path, char *from, size_t len, time_t *when);
 /* put it back where it came from (making the folders on the way if they're

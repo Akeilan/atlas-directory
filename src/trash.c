@@ -135,6 +135,60 @@ int trash_is_files_dir(const char *dir)
     return 0;
 }
 
+/* one step down from dfd, not through a link: a real folder, owned by you
+ * (or, for a drive's shared .Trash, with the sticky bit); its fd or -1 */
+static int step(int dfd, const char *name, int shared)
+{
+    int fd = openat(dfd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return -1;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISDIR(st.st_mode) ||
+        (shared ? !(st.st_mode & S_ISVTX) : st.st_uid != getuid())) { close(fd); return -1; }
+    return fd;
+}
+
+int trash_open_files(const char *dir)
+{
+    if (!trash_is_files_dir(dir)) return -1;
+    char top[PATH_MAX], uid[16];
+    snprintf(uid, sizeof uid, "%u", (unsigned)getuid());
+    snprintf(top, sizeof top, "%s", dir);
+    top[strlen(top) - 6] = 0;                    /* …/Trash, …/.Trash-UID or …/.Trash/UID */
+    char *sl = strrchr(top, '/');
+    if (!sl) return -1;
+    char last[NAME_MAX + 1];
+    snprintf(last, sizeof last, "%s", sl + 1);
+    *sl = 0;
+    int shared = !strcmp(last, uid) && strlen(top) >= 7 && !strcmp(top + strlen(top) - 7, "/.Trash");
+    if (shared) top[strlen(top) - 7] = 0;        /* the drive's top */
+    int fd = open(top[0] ? top : "/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    int next;
+    if (shared) {
+        next = step(fd, ".Trash", 1);
+        close(fd);
+        if ((fd = next) < 0) return -1;
+    }
+    next = step(fd, last, 0);
+    close(fd);
+    if ((fd = next) < 0) return -1;
+    next = step(fd, "files", 0);
+    close(fd);
+    return next;
+}
+
+int trash_drive_files(const char *mount, char *out, size_t len)
+{
+    for (int form = 0; form < 2; form++) {
+        if (form == 0) snprintf(out, len, "%s/.Trash-%u/files", strcmp(mount, "/") ? mount : "", (unsigned)getuid());
+        else snprintf(out, len, "%s/.Trash/%u/files", strcmp(mount, "/") ? mount : "", (unsigned)getuid());
+        int fd = trash_open_files(out);
+        if (fd >= 0) { close(fd); return 0; }
+    }
+    out[0] = 0;
+    return -1;
+}
+
 /* the info file for a path directly in a Trash's files folder; the Trash's own folder in top */
 static int info_for(const char *path, char *info, size_t len, char *top, size_t tlen)
 {

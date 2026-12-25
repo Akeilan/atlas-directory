@@ -65,9 +65,9 @@ tests/bin/test_layout_lib: $(LAYOUT_TEST) layouts/city.so layouts/terraces.so la
 tests/bin/test_slow: tests/test_slow.c tests/check.h src/slow.c src/slow.h
 	@mkdir -p tests/bin
 	$(CC) $(CFLAGS) -o $@ tests/test_slow.c src/slow.c $(LDLIBS)
-tests/bin/test_trash: tests/test_trash.c tests/check.h src/trash.c src/trash.h
+tests/bin/test_trash: tests/test_trash.c tests/check.h src/trash.c src/trash.h src/rmtree.c src/rmtree.h
 	@mkdir -p tests/bin
-	$(CC) $(CFLAGS) -o $@ tests/test_trash.c src/trash.c
+	$(CC) $(CFLAGS) -o $@ tests/test_trash.c src/trash.c src/rmtree.c
 tests/bin/test_mesh: tests/test_mesh.c tests/check.h src/mesh.c src/mesh.h $(wildcard looks/*/meshes/*.obj) $(wildcard looks/*/meshes/carriers/*.obj) $(wildcard looks/*/meshes/scenery/*.obj)
 	@mkdir -p tests/bin
 	$(CC) $(CFLAGS) -o $@ tests/test_mesh.c src/mesh.c -lm

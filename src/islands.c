@@ -53,7 +53,9 @@ static float fullness(const Part *q)
     return q->mounted && q->used + q->avail ? (float)((double)q->used / (double)(q->used + q->avail)) : -1;
 }
 
-/* the Trash: home's, and that of any other drive that has one */
+/* the Trash: home's, and that of any other drive that has one. Only a Trash
+ * that checks out (trash_open_files: real folders of yours all the way, never
+ * a link) is one: what's shown, counted and emptied is this one set. */
 static void refresh_trashes(void)
 {
     Island *is = &trashes;
@@ -62,22 +64,19 @@ static void refresh_trashes(void)
     trash_home(td, sizeof td);
     snprintf(f, sizeof f, "%s/files", td);
     trash_ready();
-    int np = 0;
-    is->root[np] = root_for(f);
-    snprintf(trash_lbl[np++], sizeof *trash_lbl, "Trash");
+    int np = 0, fd = trash_open_files(f);
+    if (fd >= 0) {
+        close(fd);
+        is->root[np] = root_for(f);
+        snprintf(trash_lbl[np++], sizeof *trash_lbl, "Trash");
+    } else fprintf(stderr, "atlas: %s isn't a folder of yours (a link?): left out of the Trash\n", f);
     for (int d = 0; d < ndrv; d++)
         for (int p = 0; p < drv[d].nparts && np < ISLAND_PARTS; p++) {
             const Part *q = &drv[d].parts[p];
             if (drv[d].net || !q->mounted || !strcmp(q->mount, "/")) continue;
-            for (int form = 0; form < 2; form++) {
-                if (form == 0) snprintf(f, sizeof f, "%s/.Trash-%u/files", q->mount, (unsigned)getuid());
-                else snprintf(f, sizeof f, "%s/.Trash/%u/files", q->mount, (unsigned)getuid());
-                struct stat sb;
-                if (safe_stat(f, &sb) || !S_ISDIR(sb.st_mode)) continue;
-                is->root[np] = root_for(f);
-                snprintf(trash_lbl[np++], sizeof *trash_lbl, "Trash on %s", q->name);
-                break;
-            }
+            if (trash_drive_files(q->mount, f, sizeof f)) continue;
+            is->root[np] = root_for(f);
+            snprintf(trash_lbl[np++], sizeof *trash_lbl, "Trash on %s", q->name);
         }
     is->nparts = np;
 }

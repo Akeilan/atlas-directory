@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "xfer.h"
 #include "trash.h"
+#include "rmtree.h"
 #include <SDL.h>
 #include <dirent.h>
 #include <errno.h>
@@ -245,37 +246,7 @@ static void measure(int dfd, const char *name, uint64_t *bytes, uint32_t *files)
 
 /* ---- removing (a move's originals, what a cancelled copy left, the Trash) ----------- */
 
-static int remove_at(int dfd, const char *name, int count)
-{
-    struct stat s;
-    if (fstatat(dfd, name, &s, AT_SYMLINK_NOFOLLOW) != 0) return errno == ENOENT ? 0 : -1;
-    int bad = 0;
-    if (S_ISDIR(s.st_mode)) {
-        int fd = openat(dfd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-        if (fd < 0) return -1;
-        DIR *d = fdopendir(fd);
-        if (!d) { close(fd); return -1; }
-        struct dirent *e;
-        while ((e = readdir(d)))
-            if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..") && remove_at(fd, e->d_name, count)) bad = 1;
-        closedir(d);
-        if (!bad && unlinkat(dfd, name, AT_REMOVEDIR) != 0) bad = 1;
-    } else if (unlinkat(dfd, name, 0) != 0) bad = 1;
-    if (count) on_file(name);
-    return bad ? -1 : 0;
-}
-
-static int remove_tree(const char *path, int count)
-{
-    if (path[0] != '/' || !path[1]) return -1;   /* never the root */
-    char dir[PATH_MAX];
-    parent_of(path, dir, sizeof dir);
-    int fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (fd < 0) return -1;
-    int r = remove_at(fd, base_of(path), count);
-    close(fd);
-    return r;
-}
+static int remove_tree(const char *path, int count) { return rm_path(path, count ? on_file : NULL); }
 
 /* ---- copying ------------------------------------------------------------------------- */
 

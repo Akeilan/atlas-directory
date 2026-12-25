@@ -2,6 +2,9 @@
  * so the real Trash is never touched. */
 #define _GNU_SOURCE
 #include "../src/trash.h"
+#include "../src/rmtree.h"
+#include <dirent.h>
+#include <fcntl.h>
 #include "check.h"
 #include <limits.h>
 #include <stdlib.h>
@@ -27,6 +30,43 @@ static int slurp_has(const char *p, const char *what)
     buf[n] = 0;
     fclose(f);
     return strstr(buf, what) != NULL;
+}
+
+
+static void mkdirs3(const char *a, const char *b, const char *c, mode_t m, char *out, size_t len)
+{
+    snprintf(out, len, "%s%s%s%s%s", a, b ? "/" : "", b ? b : "", c ? "/" : "", c ? c : "");
+    CHECK(mkdir(out, m) == 0);
+}
+
+static int entries(int fd)                        /* how many things in the folder fd (closes it) */
+{
+    int n = 0;
+    DIR *d = fdopendir(fd);
+    if (!d) { close(fd); return -1; }
+    struct dirent *e;
+    while ((e = readdir(d))) if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) n++;
+    closedir(d);
+    return n;
+}
+
+/* empty a Trash the way Atlas does: the names in its checked files folder, each removed by path */
+static int empty_like_atlas(const char *files)
+{
+    int fd = trash_open_files(files);
+    if (fd < 0) return -1;
+    char names[64][256], p[PATH_MAX];
+    int n = 0, bad = 0;
+    DIR *d = fdopendir(fd);
+    struct dirent *e;
+    while (d && (e = readdir(d)) && n < 64)
+        if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) snprintf(names[n++], sizeof names[0], "%s", e->d_name);
+    if (d) closedir(d);
+    for (int k = 0; k < n; k++) {
+        snprintf(p, sizeof p, "%s/%s", files, names[k]);
+        if (rm_path(p, NULL)) bad = 1;
+    }
+    return bad ? -2 : n;
 }
 
 int main(void)
@@ -172,6 +212,129 @@ int main(void)
     CHECK_EQ(trash_restore(p, out, sizeof out), 0);
     CHECK_STR(out, from);
     CHECK(exists(from) && !exists(p) && !exists(q));
+
+
+    /* ---- a Trash that's a link is no Trash: never counted, never emptied ---- */
+    char a[PATH_MAX], b[PATH_MAX], c[PATH_MAX], v[PATH_MAX], keep[PATH_MAX], tf[PATH_MAX], nm[64];
+    snprintf(nm, sizeof nm, ".Trash-%s", uid);
+
+    /* (a) .Trash-UID/files a link to a folder of things */
+    mkdirs3(tmp, "victimA", NULL, 0755, v, sizeof v);
+    snprintf(keep, sizeof keep, "%s/precious.txt", v); touch(keep, "keep me");
+    snprintf(q, sizeof q, "%s/sub", v); mkdir(q, 0755);
+    snprintf(q, sizeof q, "%s/sub/deep.txt", v); touch(q, "me too");
+    mkdirs3(tmp, "driveA", NULL, 0755, a, sizeof a);
+    mkdirs3(a, nm, NULL, 0700, b, sizeof b);
+    snprintf(tf, sizeof tf, "%s/files", b);
+    CHECK(symlink(v, tf) == 0);
+    CHECK_EQ(trash_drive_files(a, out, sizeof out), -1);
+    CHECK_EQ(trash_open_files(tf), -1);
+    CHECK_EQ(empty_like_atlas(tf), -1);
+    snprintf(p, sizeof p, "%s/precious.txt", tf);
+    CHECK(rm_path(p, NULL) != 0);
+    snprintf(p, sizeof p, "%s/sub", tf);
+    CHECK(rm_path(p, NULL) != 0);
+    CHECK(exists(keep) && slurp_has(keep, "keep me"));
+    CHECK(exists(q));
+    CHECK(exists(tf));                              /* the link itself is left too */
+
+    /* (b) .Trash-UID itself a link (to a folder that looks like a Trash) */
+    mkdirs3(tmp, "victimB", NULL, 0700, v, sizeof v);
+    mkdirs3(v, "files", NULL, 0700, c, sizeof c);
+    snprintf(keep, sizeof keep, "%s/precious.txt", c); touch(keep, "keep me");
+    mkdirs3(tmp, "driveB", NULL, 0755, a, sizeof a);
+    snprintf(b, sizeof b, "%s/%s", a, nm);
+    CHECK(symlink(v, b) == 0);
+    snprintf(tf, sizeof tf, "%s/files", b);
+    CHECK_EQ(trash_drive_files(a, out, sizeof out), -1);
+    CHECK_EQ(trash_open_files(tf), -1);
+    CHECK_EQ(empty_like_atlas(tf), -1);
+    snprintf(p, sizeof p, "%s/precious.txt", tf);
+    CHECK(rm_path(p, NULL) != 0);
+    CHECK(exists(keep) && slurp_has(keep, "keep me"));
+
+    /* the shared .Trash: needs the sticky bit, and isn't a link */
+    mkdirs3(tmp, "driveS", NULL, 0755, a, sizeof a);
+    mkdirs3(a, ".Trash", NULL, 0777, b, sizeof b);
+    chmod(b, 0777);
+    mkdirs3(b, uid, NULL, 0700, c, sizeof c);
+    mkdirs3(c, "files", NULL, 0700, tf, sizeof tf);
+    CHECK_EQ(trash_drive_files(a, out, sizeof out), -1);          /* no sticky bit */
+    chmod(b, 01777);
+    CHECK_EQ(trash_drive_files(a, out, sizeof out), 0);
+    CHECK_STR(out, tf);
+    mkdirs3(tmp, "driveL", NULL, 0755, c, sizeof c);              /* .Trash a link to that sticky one */
+    snprintf(p, sizeof p, "%s/.Trash", c);
+    CHECK(symlink(b, p) == 0);
+    CHECK_EQ(trash_drive_files(c, out, sizeof out), -1);
+    snprintf(p, sizeof p, "%s/.Trash/%s/files", c, uid);
+    CHECK_EQ(trash_open_files(p), -1);
+    mkdirs3(tmp, "driveU", NULL, 0755, a, sizeof a);              /* .Trash/UID a link */
+    mkdirs3(a, ".Trash", NULL, 01777, b, sizeof b);
+    chmod(b, 01777);
+    snprintf(p, sizeof p, "%s/%s", b, uid);
+    snprintf(q, sizeof q, "%s/driveS/.Trash/%s", tmp, uid);
+    CHECK(symlink(q, p) == 0);
+    CHECK_EQ(trash_drive_files(a, out, sizeof out), -1);
+
+    /* the home Trash with files a link */
+    char data2[PATH_MAX];
+    snprintf(data2, sizeof data2, "%s/data2", tmp);
+    mkdir(data2, 0755);
+    setenv("XDG_DATA_HOME", data2, 1);
+    snprintf(p, sizeof p, "%s/Trash", data2); mkdir(p, 0700);
+    snprintf(q, sizeof q, "%s/victimA", tmp);
+    snprintf(p, sizeof p, "%s/Trash/files", data2);
+    CHECK(symlink(q, p) == 0);
+    CHECK_EQ(trash_open_files(p), -1);
+    CHECK_EQ(empty_like_atlas(p), -1);
+    snprintf(q, sizeof q, "%s/victimA/precious.txt", tmp);
+    CHECK(exists(q));
+    setenv("XDG_DATA_HOME", data, 1);
+    snprintf(p, sizeof p, "%s/files", td);
+    int hfd = trash_open_files(p);                                /* the real home one is fine */
+    CHECK(hfd >= 0);
+    if (hfd >= 0) close(hfd);
+
+    /* (c) an ordinary drive Trash empties, all of it; (d) a link in it goes as a link */
+    mkdirs3(tmp, "victimD", NULL, 0755, v, sizeof v);
+    snprintf(keep, sizeof keep, "%s/target.txt", v); touch(keep, "pointed at");
+    mkdirs3(tmp, "driveC", NULL, 0755, a, sizeof a);
+    mkdirs3(a, nm, NULL, 0700, b, sizeof b);
+    mkdirs3(b, "files", NULL, 0700, tf, sizeof tf);
+    mkdirs3(b, "info", NULL, 0700, c, sizeof c);
+    snprintf(p, sizeof p, "%s/one.txt", tf); touch(p, "1");
+    snprintf(p, sizeof p, "%s/dir", tf); mkdir(p, 0755);
+    snprintf(p, sizeof p, "%s/dir/two.txt", tf); touch(p, "2");
+    snprintf(p, sizeof p, "%s/dir/inner-link", tf); CHECK(symlink(v, p) == 0);
+    snprintf(p, sizeof p, "%s/file-link", tf); CHECK(symlink(keep, p) == 0);
+    snprintf(p, sizeof p, "%s/dir-link", tf); CHECK(symlink(v, p) == 0);
+    CHECK_EQ(trash_drive_files(a, out, sizeof out), 0);
+    CHECK_STR(out, tf);
+    int cfd = trash_open_files(tf);
+    CHECK(cfd >= 0);
+    CHECK_EQ(entries(cfd), 4);
+    CHECK_EQ(empty_like_atlas(tf), 4);
+    cfd = trash_open_files(tf);
+    CHECK(cfd >= 0);
+    CHECK_EQ(entries(cfd), 0);                                    /* empty, the folder kept */
+    CHECK(exists(keep) && slurp_has(keep, "pointed at"));         /* what the links pointed at survives */
+    CHECK_EQ(entries(open(v, O_RDONLY | O_DIRECTORY)), 1);
+
+    /* a folder in the Trash swapped for a link between the look and the delete: the link goes, not its target */
+    snprintf(p, sizeof p, "%s/swapped", tf);
+    CHECK(symlink(v, p) == 0);
+    int tfd = trash_open_files(tf);
+    CHECK(tfd >= 0);
+    if (tfd >= 0) { CHECK_EQ(rm_at(tfd, "swapped", NULL), 0); close(tfd); }
+    CHECK(!exists(p));
+    CHECK(exists(keep));
+
+    /* rm_path: never the root, never . or .. */
+    CHECK(rm_path("/", NULL) != 0);
+    snprintf(p, sizeof p, "%s/..", tf);
+    CHECK(rm_path(p, NULL) != 0);
+    CHECK(exists(tf));
 
     free(name); free(name2); free(nb); free(nf);
     check_rmtree(tmp);

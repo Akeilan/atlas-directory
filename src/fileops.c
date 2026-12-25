@@ -349,7 +349,10 @@ void do_confirm(int yes)
         for (int k = 0; k < trashes.nparts; k++) {
             uint32_t r = trashes.root[k];
             if (r == NONE || tree_path(&tree, r, dir, sizeof dir)) continue;
-            DIR *d = opendir(dir);
+            int fd = trash_open_files(dir);       /* checked again: it may have become a link since */
+            if (fd < 0) continue;
+            DIR *d = fdopendir(fd);
+            if (!d) { close(fd); continue; }
             struct dirent *e;
             while (d && (e = readdir(d))) {
                 if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
