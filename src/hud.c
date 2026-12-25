@@ -16,7 +16,7 @@ static int cmp_cand(const void *a, const void *b)
     return d < 0 ? -1 : d > 0;
 }
 
-#define OCC_CELL 8
+#define OCC_CELL 4
 static uint8_t *occ;
 static int occ_w, occ_h;
 
@@ -51,29 +51,64 @@ static int occupy_strip(float x, float y, float dx, float dy, float len, float h
 /* a name as a tag: turned 45 degrees to the right, its right-hand end on a
  * short stem from the file's top (or the folder's front edge), the rest
  * sticking up and away to the left, so its neighbours' tags stand beside it.
- * Past 60% of maxd it fades. */
+ * If blocked, try a slightly taller parallel stem, then up-right, then a
+ * horizontal pill above. Past 60% of maxd it fades. */
 #define TAG_TURN 0.78539816f
-static void tag(Mat4 vp, uint32_t id, float wx, float wy, float wz, int px, float maxd)
+static void tag_draw(Mat4 vp, uint32_t id, float wx, float wy, float wz, int px, float maxd, float alpha_mul, int force)
 {
     float sx, sy, depth;
     if (!project(vp, wx, wy, wz, view_w(), win_h, &sx, &sy, &depth) || depth > maxd) return;
+    if (alpha_mul <= 0.02f) return;
+    sy -= 2.0f;                                             /* clear the block roof slightly */
     char buf[96];
     snprintf(buf, sizeof buf, "%s", short_name(id));
-    float w = text_width(px, buf), stem = 7, pad = 5, hh = (px + 8) / 2.0f;
-    const float ux = -0.70710678f, uy = -0.70710678f;   /* from the file, up and to the left */
-    if (!occupy_strip(sx + ux * stem, sy + uy * stem, ux, uy, w + 2 * pad, hh - 5)) return;   /* (the cells round up: a tag's own height, near enough) */
-    float fade = depth < maxd * 0.6f ? 1 : 1 - (depth - maxd * 0.6f) / (maxd * 0.4f);
+    float w = text_width(px, buf), pad = 5, hh = (px + 8) / 2.0f;
+    float half = hh - 6.0f;
+    if (half < 3.0f) half = 3.0f;
+    const float ux_l = -0.70710678f, uy_u = -0.70710678f;   /* up and left */
+    const float ux_r =  0.70710678f;                        /* up and right */
+    float stem = 7.0f;
+    int mode = -1;                                          /* 0=up-left, 1=up-right, 2=horiz-above */
+    if (occupy_strip(sx + ux_l * 7.0f, sy + uy_u * 7.0f, ux_l, uy_u, w + 2 * pad, half)) { mode = 0; stem = 7.0f; }
+    else if (occupy_strip(sx + ux_l * 24.0f, sy + uy_u * 24.0f, ux_l, uy_u, w + 2 * pad, half)) { mode = 0; stem = 24.0f; }
+    else if (occupy_strip(sx + ux_r * 7.0f, sy + uy_u * 7.0f, ux_r, uy_u, w + 2 * pad, half)) { mode = 1; stem = 7.0f; }
+    else if (occupy_strip(sx + ux_r * 24.0f, sy + uy_u * 24.0f, ux_r, uy_u, w + 2 * pad, half)) { mode = 1; stem = 24.0f; }
+    else if (occupy(sx - w / 2 - pad, sy - 2 * hh - 4, sx + w / 2 + pad, sy - 4)) mode = 2;
+    else if (force) mode = 2;
+    else return;
+    float fade = (depth < maxd * 0.6f ? 1.0f : 1.0f - (depth - maxd * 0.6f) / (maxd * 0.4f)) * alpha_mul;
     uint8_t fg[4] = {LC(LK_TEXT), (uint8_t)(255 * fade)};
     if (tree.n[id].kind != K_DIR) memcpy(fg, LB(LK_FILE_TEXT), 3);
     if (is_sel(id)) memcpy(fg, LB(LK_CHOSEN_TEXT), 3);
-    uint8_t bg[4] = {LABEL_BG[0], LABEL_BG[1], LABEL_BG[2], (uint8_t)((LABEL_BG[3] > 200 ? LABEL_BG[3] : 200) * fade)};
-    text_turn(sx, sy, TAG_TURN);
-    float x0 = sx - stem - w - 2 * pad;                                 /* (laid out square, then turned round the file) */
-    text_rect(sx - stem, sy - 0.75f, stem, 1.5f, fg);                   /* the stem */
-    text_rect(x0, sy - hh, w + 2 * pad, 2 * hh, bg);                    /* the tag */
-    text_rect(sx - stem - 2, sy - hh, 2, 2 * hh, fg);                   /* its edge on the stem's side */
-    text_draw(x0 + pad - 1, sy + px * 0.36f, px, buf, fg);
-    text_turn(0, 0, 0);
+    uint8_t bg[4] = {LABEL_BG[0], LABEL_BG[1], LABEL_BG[2], (uint8_t)((LABEL_BG[3] > 220 ? LABEL_BG[3] : 220) * fade)};
+    if (mode == 0) {
+        text_turn(sx, sy, TAG_TURN);
+        float x0 = sx - stem - w - 2 * pad;                 /* laid out square, then turned round the file */
+        text_rect(sx - stem, sy - 0.75f, stem, 1.5f, fg);   /* the stem */
+        text_rect(x0, sy - hh, w + 2 * pad, 2 * hh, bg);    /* the tag */
+        text_rect(sx - stem - 2, sy - hh, 2, 2 * hh, fg);   /* its edge on the stem's side */
+        text_draw(x0 + pad - 1, sy + px * 0.36f, px, buf, fg);
+        text_turn(0, 0, 0);
+    } else if (mode == 1) {
+        text_turn(sx, sy, -TAG_TURN);
+        float x0 = sx + stem;                               /* up and right, reading left-to-right */
+        text_rect(sx, sy - 0.75f, stem, 1.5f, fg);          /* the stem */
+        text_rect(x0, sy - hh, w + 2 * pad, 2 * hh, bg);    /* the tag */
+        text_rect(x0, sy - hh, 2, 2 * hh, fg);              /* its edge on the stem's side */
+        text_draw(x0 + pad + 1, sy + px * 0.36f, px, buf, fg);
+        text_turn(0, 0, 0);
+    } else {
+        float x0 = sx - w / 2 - pad, y0 = sy - 2 * hh - 4;
+        if (force) occupy(x0, y0, x0 + w + 2 * pad, y0 + 2 * hh);
+        text_rect(x0, y0, w + 2 * pad, 2 * hh, bg);
+        text_rect(x0, y0 + 2 * hh - 2, w + 2 * pad, 2, fg);
+        text_draw(x0 + pad, y0 + hh + px * 0.36f, px, buf, fg);
+    }
+}
+
+static void tag(Mat4 vp, uint32_t id, float wx, float wy, float wz, int px, float maxd)
+{
+    tag_draw(vp, id, wx, wy, wz, px, maxd, 1.0f, 0);
 }
 
 /* a folder's name lying along the last stretch of road into it, reading the
@@ -107,7 +142,7 @@ static int road_label(Mat4 vp, uint32_t id, int px, float maxd)
     float w = text_width(px, buf), pad = 4, hh = (px + 8) / 2.0f;
     float back = w / 2 + pad + 3;                         /* up against the folder's edge */
     float cx = s1x - ox * back, cy = s1y - oy * back;
-    if (!occupy_strip(cx - ux * (w / 2 + pad), cy - uy * (w / 2 + pad), ux, uy, w + 2 * pad, hh - 5)) return 1;
+    if (!occupy_strip(cx - ux * (w / 2 + pad), cy - uy * (w / 2 + pad), ux, uy, w + 2 * pad, hh - 5)) return 0;
     float fade = depth < maxd * 0.6f ? 1 : 1 - (depth - maxd * 0.6f) / (maxd * 0.4f);
     uint8_t fg[4] = {LC(LK_TEXT), (uint8_t)(255 * fade)};
     if (is_sel(id)) memcpy(fg, LB(LK_CHOSEN_TEXT), 3);
@@ -119,7 +154,7 @@ static int road_label(Mat4 vp, uint32_t id, int px, float maxd)
     return 1;
 }
 
-static void label(Mat4 vp, uint32_t id, float wx, float wy, float wz, int px, float maxd)
+static void label_ex(Mat4 vp, uint32_t id, float wx, float wy, float wz, int px, float maxd, int force)
 {
     float sx, sy, depth;
     if (!project(vp, wx, wy, wz, view_w(), win_h, &sx, &sy, &depth) || depth > maxd) return;
@@ -127,7 +162,10 @@ static void label(Mat4 vp, uint32_t id, float wx, float wy, float wz, int px, fl
     snprintf(buf, sizeof buf, "%s", short_name(id));
     float w = text_width(px, buf);
     float x0 = sx - w / 2 - 4, y0 = sy + 4, x1 = sx + w / 2 + 4, y1 = sy + px + 10;
-    if (!occupy(x0, y0, x1, y1)) return;
+    if (!occupy(x0, y0, x1, y1)) {
+        if (!force) return;
+        /* force hovered/selected name to stay visible; still stamp cells if inside bounds */
+    }
     float fade = depth < maxd * 0.6f ? 1 : 1 - (depth - maxd * 0.6f) / (maxd * 0.4f);
     uint8_t bg[4] = {LABEL_BG[0], LABEL_BG[1], LABEL_BG[2], (uint8_t)(LABEL_BG[3] * fade)};
     uint8_t fg[4] = {LC(LK_TEXT), (uint8_t)(255 * fade)};
@@ -135,6 +173,11 @@ static void label(Mat4 vp, uint32_t id, float wx, float wy, float wz, int px, fl
     if (is_sel(id)) memcpy(fg, LB(LK_CHOSEN_TEXT), 3);
     text_rect(x0, y0, x1 - x0, y1 - y0, bg);
     text_draw(sx - w / 2, y0 + px + 1, px, buf, fg);
+}
+
+static void label(Mat4 vp, uint32_t id, float wx, float wy, float wz, int px, float maxd)
+{
+    label_ex(vp, id, wx, wy, wz, px, maxd, 0);
 }
 
 /* each island's drive on its front edge, and the bases not mounted. Far away
@@ -176,7 +219,30 @@ static void drive_labels(Mat4 vp, int far)
 
 }
 
-#define FILE_NAMES_IN 32                  /* a folder this near: its files' names show */
+#define FILE_NAMES_IN 32                  /* a folder this near: its files' names are at full opacity */
+#define FILE_NAMES_FADE_OUT 44            /* fade file tags out over 32..44 instead of snapping */
+
+static int is_priority_item(uint32_t id)
+{
+    if (id == NONE || id >= tree.count) return 0;
+    if (ghost_shown() && id == ghost) return 0;
+    if (id == hover) return 1;
+    return nsel <= 16 && is_sel(id);
+}
+
+static void draw_priority_item(Mat4 vp, uint32_t id, int force)
+{
+    if (id == NONE || id >= tree.count || (ghost_shown() && id == ghost)) return;
+    Node *n = &tree.n[id];
+    if (n->kind == K_DIR) {
+        float fx, fz;
+        node_front(&scene, n, &fx, &fz);
+        if (!road_label(vp, id, 14, 360))
+            label_ex(vp, id, fx, deck_y(n), fz, 14, 360, force);
+    } else {
+        tag_draw(vp, id, n->x, deck_y(n) + n->h, n->z, 13, 360, 1.0f, force);
+    }
+}
 
 /* the Landfill: its sign on its front edge, and close up, what's on it */
 static void landfill_labels(Mat4 vp)
@@ -207,9 +273,9 @@ void draw_labels(Mat4 vp)
     int need_w = win_w / OCC_CELL + 1, need_h = win_h / OCC_CELL + 1;
     if (need_w != occ_w || need_h != occ_h) { occ_w = need_w; occ_h = need_h; occ = realloc(occ, (size_t)occ_w * occ_h); }
     memset(occ, 0, (size_t)occ_w * occ_h);
-    /* keep the bars and the list clear */
-    for (int y = 0; y < 5; y++) memset(occ + y * occ_w, 1, (size_t)occ_w);
-    for (int y = occ_h - 9; y < occ_h; y++) if (y >= 0) memset(occ + y * occ_w, 1, (size_t)occ_w);
+    /* keep the bars and the list clear (top 40px, bottom 72px) */
+    for (int y = 0; y < 40 / OCC_CELL; y++) memset(occ + y * occ_w, 1, (size_t)occ_w);
+    for (int y = occ_h - 72 / OCC_CELL; y < occ_h; y++) if (y >= 0) memset(occ + y * occ_w, 1, (size_t)occ_w);
     if (panel_on)
         for (int y = 0; y < occ_h; y++)
             for (int x = panel_x() / OCC_CELL - 1; x < occ_w; x++) if (x >= 0) occ[y * occ_w + x] = 1;
@@ -249,8 +315,16 @@ void draw_labels(Mat4 vp)
 
     drive_labels(vp, 1);
 
-    /* folders nearest first; close up, the files on them too (judged by each
-     * platform's middle, so big platforms get their names when you're over them) */
+    /* Pass 0: hovered and selected items keep their names ahead of crowding */
+    if (hover != NONE && hover < tree.count && !(ghost_shown() && hover == ghost))
+        draw_priority_item(vp, hover, 1);
+    for (uint32_t k = 0; k < nsel && k < 16; k++) {
+        uint32_t id = sel[k];
+        if (id != hover) draw_priority_item(vp, id, nsel <= 4);
+    }
+
+    /* folders nearest first; test front edge as well as middle so zooming in
+     * over a large platform keeps both its name and its files visible. */
     static Cand *cand;
     static uint32_t cap;
     uint32_t n = 0;
@@ -258,13 +332,54 @@ void draw_labels(Mat4 vp)
     for (uint32_t k = 0; k < scene.ndirs; k++) {
         uint32_t id = scene.dirs[k];
         Node *d = &tree.n[id];
-        float sx, sy, depth;
-        if (!project(vp, d->x, deck_y(d), d->z, view_w(), win_h, &sx, &sy, &depth)) continue;
+        float fx, fz;
+        node_front(&scene, d, &fx, &fz);
+        float csx, csy, cdepth, fsx, fsy, fdepth;
+        int ok_c = project(vp, d->x, deck_y(d), d->z, view_w(), win_h, &csx, &csy, &cdepth);
+        int ok_f = project(vp, fx, deck_y(d), fz, view_w(), win_h, &fsx, &fsy, &fdepth);
+        if (!ok_c && !ok_f) continue;
         float reach = (d->w > d->d ? d->w : d->d) / 2;
-        if (depth - reach > 320 || sx < -win_w || sx > 2 * win_w || sy < -win_h || sy > 2 * win_h) continue;
-        cand[n++] = (Cand){sx, sy, depth - reach, id};
+        float sx = ok_f ? fsx : csx, sy = ok_f ? fsy : csy;
+        float near_d = ok_c ? cdepth - reach : fdepth;
+        if (near_d < 0) near_d = 0;
+        if (near_d > 320) continue;
+        int in_c = ok_c && csx >= -win_w && csx <= 2 * win_w && csy >= -win_h && csy <= 2 * win_h;
+        int in_f = ok_f && fsx >= -win_w && fsx <= 2 * win_w && fsy >= -win_h && fsy <= 2 * win_h;
+        if (!in_c && !in_f) continue;
+        cand[n++] = (Cand){sx, sy, near_d, id};
     }
     qsort(cand, n, sizeof *cand, cmp_cand);
+
+    /* Pass 1: all folder names first (nearest first) */
+    int shown = 0;
+    for (uint32_t k = 0; k < n && shown < 400; k++) {
+        uint32_t id = cand[k].id;
+        Node *d = &tree.n[id];
+        float fx, fz;
+        node_front(&scene, d, &fx, &fz);
+        if (!is_priority_item(id)) {
+            if (!road_label(vp, id, cand[k].depth < 70 ? 14 : 12, 320))   /* along the road in, where the layout says where that is */
+                label(vp, id, fx, deck_y(d), fz, cand[k].depth < 70 ? 14 : 12, 320);
+        }
+        shown++;
+    }
+
+    /* Pass 2: file tags on near folders, after every folder name is placed,
+     * fading smoothly over [FILE_NAMES_IN, FILE_NAMES_FADE_OUT] */
+    for (uint32_t k = 0; k < n && k < 400; k++) {
+        if (cand[k].depth >= FILE_NAMES_FADE_OUT) break;
+        float a = cand[k].depth <= FILE_NAMES_IN
+                      ? 1.0f
+                      : 1.0f - (cand[k].depth - FILE_NAMES_IN) / (FILE_NAMES_FADE_OUT - FILE_NAMES_IN);
+        Node *d = &tree.n[cand[k].id];
+        for (uint32_t c = d->first; c != NONE; c = tree.n[c].next) {
+            Node *f = &tree.n[c];
+            if (f->kind == K_DIR || (!show_hidden && f->hidden) || is_priority_item(c)) continue;
+            tag_draw(vp, c, f->x, deck_y(f) + f->h, f->z, 13, FILE_NAMES_FADE_OUT * 2.5f, a, 0);
+        }
+    }
+
+    /* Pass 3: type-group headings last, so they never crowd out folder or file names */
     for (uint32_t k = 0; k < scene.ngroups; k++) {        /* headings of the type groups */
         const Group *g = &scene.groups[k];
         float sx, sy, depth;
@@ -283,22 +398,6 @@ void draw_labels(Mat4 vp)
         layout_colour(f, rgb);
         text_rect(sx - w / 2 - 5, sy + 3, w + 10, 18, LABEL_BG);
         text_draw(sx - w / 2, sy + 17, 13, h, (const uint8_t[4]){rgb[0], rgb[1], rgb[2], 255});
-    }
-    int shown = 0;
-    for (uint32_t k = 0; k < n && shown < 400; k++) {
-        Node *d = &tree.n[cand[k].id];
-        float fx, fz;
-        node_front(&scene, d, &fx, &fz);
-        if (!road_label(vp, cand[k].id, cand[k].depth < 70 ? 14 : 12, 320))   /* along the road in, where the layout says where that is */
-            label(vp, cand[k].id, fx, deck_y(d), fz, cand[k].depth < 70 ? 14 : 12, 320);
-        shown++;
-        if (cand[k].depth < FILE_NAMES_IN)   /* close enough: its files' names too */
-            for (uint32_t c = d->first; c != NONE; c = tree.n[c].next) {
-                Node *f = &tree.n[c];
-                if (f->kind == K_DIR || (!show_hidden && f->hidden)) continue;
-                node_front(&scene, f, &fx, &fz);
-                tag(vp, c, f->x, deck_y(f) + f->h, f->z, 13, FILE_NAMES_IN * 2.5f);   /* from the top of it; that far: always shows while its folder's near */
-            }
     }
     landfill_labels(vp);
     drive_labels(vp, 0);
