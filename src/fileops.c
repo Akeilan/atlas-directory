@@ -516,6 +516,7 @@ static void name_new(uint32_t f)
     if (tree.n[f].kind != K_DIR && dot && dot != edit_buf) {
         snprintf(edit_tail, sizeof edit_tail, "%s", dot);
         *dot = 0;
+        edit_cursor = (int)strlen(edit_buf);
     }
 }
 

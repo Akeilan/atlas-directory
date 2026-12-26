@@ -80,6 +80,8 @@ int editing = E_NONE, swallow_key = 0;
 char edit_buf[1024];
 char edit_tail[NAME_MAX + 1];         /* a new thing's extension, kept aside while its name is typed */
 int edit_fresh;                        /* the name is still the made-up one: typing replaces it */
+int edit_cursor;                       /* byte offset of the caret inside edit_buf */
+uint32_t edit_blink_at;                /* last cursor move/edit, so caret stays visible right after input */
 uint32_t edit_target = NONE;
 
 /* selection (pink) and the clipboard */
@@ -650,7 +652,7 @@ int main(int argc, char **argv)
     }
     refresh_islands();
 
-    if (save_mode) start_edit(E_SAVE, NONE, save_name, 0);
+    if (save_mode) { start_edit(E_SAVE, NONE, "", 0); edit_set_save_name(save_name); }
     if (want_connect) start_edit(E_CONNECT, NONE, "", 0);
     if (!save_mode) {                           /* something new in the record: say so, once */
         int crashes = 0, fresh = log_unseen(&crashes);
@@ -927,12 +929,20 @@ int main(int argc, char **argv)
                 if (editing) {
                     if (swallow_key && !strcmp(ev.text.text, "/")) { swallow_key = 0; break; }
                     swallow_key = 0;
-                    if (edit_fresh) { edit_buf[0] = 0; edit_fresh = 0; }
-                    size_t l = strlen(edit_buf) + strlen(edit_tail);
+                    if (edit_fresh) { edit_buf[0] = 0; edit_cursor = 0; edit_fresh = 0; }
+                    size_t bl = strlen(edit_buf), tl = strlen(ev.text.text);
+                    size_t l = bl + strlen(edit_tail);
                     size_t most = editing == E_SAVE || editing == E_RENAME ? NAME_MAX : sizeof edit_buf - 1;
                     if (most > sizeof edit_buf - 1) most = sizeof edit_buf - 1;
-                    if (l + strlen(ev.text.text) <= most) strcat(edit_buf, ev.text.text);
+                    if (edit_cursor < 0) edit_cursor = 0;
+                    if (edit_cursor > (int)bl) edit_cursor = (int)bl;
+                    if (l + tl <= most) {
+                        memmove(edit_buf + edit_cursor + tl, edit_buf + edit_cursor, bl - (size_t)edit_cursor + 1);
+                        memcpy(edit_buf + edit_cursor, ev.text.text, tl);
+                        edit_cursor += (int)tl;
+                    }
                     if (editing == E_SAVE) ghost_name();
+                    edit_blink_at = SDL_GetTicks();
                     dirty = 1;
                 }
                 break;
@@ -984,24 +994,44 @@ int main(int argc, char **argv)
                     break;
                 }
                 if (editing) {
+                    int bl = (int)strlen(edit_buf);
+                    if (edit_cursor < 0) edit_cursor = 0;
+                    if (edit_cursor > bl) edit_cursor = bl;
                     if (k == SDLK_ESCAPE) end_edit(0);
                     else if ((k == SDLK_RETURN || k == SDLK_KP_ENTER) && editing == E_BATCH) { if (batch_go()) end_edit(0); }
                     else if (k == SDLK_RETURN || k == SDLK_KP_ENTER) end_edit(1);
-                    else if (k == SDLK_BACKSPACE && edit_fresh) { edit_buf[0] = 0; edit_fresh = 0; }
-                    else if (k == SDLK_BACKSPACE && !edit_buf[0] && edit_tail[0]) {   /* into the extension */
+                    else if (k == SDLK_BACKSPACE && edit_fresh) { edit_buf[0] = 0; edit_cursor = 0; edit_fresh = 0; }
+                    else if (k == SDLK_BACKSPACE && edit_cursor > 0) {
+                        int prev = utf8_prev(edit_buf, edit_cursor);
+                        memmove(edit_buf + prev, edit_buf + edit_cursor, (size_t)(bl - edit_cursor + 1));
+                        edit_cursor = prev;
+                    }
+                    else if (k == SDLK_BACKSPACE && editing != E_SAVE && !edit_buf[0] && edit_tail[0]) {   /* into the extension (rename only) */
                         snprintf(edit_buf, sizeof edit_buf, "%s", edit_tail);
                         edit_tail[0] = 0;
-                        size_t l = strlen(edit_buf);
-                        do l--; while (l > 0 && ((unsigned char)edit_buf[l] & 0xC0) == 0x80);
-                        edit_buf[l] = 0;
+                        int nl = (int)strlen(edit_buf);
+                        edit_buf[utf8_prev(edit_buf, nl)] = 0;
+                        edit_cursor = (int)strlen(edit_buf);
                     }
-                    else if (k == SDLK_BACKSPACE && edit_buf[0]) {
-                        size_t l = strlen(edit_buf);
-                        do l--; while (l > 0 && ((unsigned char)edit_buf[l] & 0xC0) == 0x80);   /* whole UTF-8 letter */
-                        edit_buf[l] = 0;
-                    } else if (k == SDLK_u && ctrl) { edit_buf[0] = 0; edit_fresh = 0; }
+                    else if (k == SDLK_DELETE && edit_fresh) { edit_buf[0] = 0; edit_cursor = 0; edit_fresh = 0; }
+                    else if (k == SDLK_DELETE && edit_cursor < bl) {
+                        int next = utf8_next(edit_buf, edit_cursor);
+                        memmove(edit_buf + edit_cursor, edit_buf + next, (size_t)(bl - next + 1));
+                    }
+                    else if (k == SDLK_LEFT) {
+                        if (edit_fresh) { edit_fresh = 0; edit_cursor = 0; }
+                        else edit_cursor = ctrl ? utf8_word_prev(edit_buf, edit_cursor) : utf8_prev(edit_buf, edit_cursor);
+                    }
+                    else if (k == SDLK_RIGHT) {
+                        if (edit_fresh) { edit_fresh = 0; edit_cursor = bl; }
+                        else edit_cursor = ctrl ? utf8_word_next(edit_buf, edit_cursor) : utf8_next(edit_buf, edit_cursor);
+                    }
+                    else if (k == SDLK_HOME) { edit_fresh = 0; edit_cursor = 0; }
+                    else if (k == SDLK_END) { edit_fresh = 0; edit_cursor = bl; }
+                    else if (k == SDLK_a && ctrl) { edit_fresh = 1; edit_cursor = bl; }
+                    else if (k == SDLK_u && ctrl) { edit_buf[0] = 0; edit_cursor = 0; edit_fresh = 0; }
                     else if ((editing == E_GOTO || editing == E_COPYTO || editing == E_MOVETO) && k == SDLK_TAB) { edit_fresh = 0; path_complete(); }
-                    else if (k == SDLK_RIGHT || k == SDLK_END) edit_fresh = 0;
+                    edit_blink_at = SDL_GetTicks();
                     if (editing == E_SAVE) ghost_name();
                     break;
                 }

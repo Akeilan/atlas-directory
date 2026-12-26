@@ -1,3 +1,18 @@
+atlas-directory (0.1.5) noble; urgency=medium
+
+  * Save dialog and text box improvements:
+    - Select the suggested filename stem when opening Save (or clicking a
+      file to replace) so typing immediately replaces it.
+    - Keep the file extension (including compound .tar.* extensions)
+      uneditable and dim on a simple save, preventing Backspace/Delete
+      from editing it while always keeping it on the saved name.
+    - Add caret navigation and mid-string editing across text boxes:
+      Left/Right (UTF-8 aware), Ctrl+Left/Ctrl+Right by word, Home/End,
+      Delete, Backspace, Ctrl+A, caret-following horizontal scroll, and
+      blink reset on cursor movement or input.
+
+ -- Atlas <348769635+Akeilan@users.noreply.github.com>  Sat, 26 Dec 2026 14:32:29 +0100
+
 atlas-directory (0.1.4) noble; urgency=medium
 
   * Keep file and folder labels visible while zooming: road labels fall

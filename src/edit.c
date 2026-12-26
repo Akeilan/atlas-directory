@@ -4,11 +4,79 @@
 #include "look.h"
 #include "app.h"
 
+int utf8_prev(const char *s, int pos)
+{
+    int len = (int)strlen(s);
+    if (pos > len) pos = len;
+    if (pos <= 0) return 0;
+    do pos--; while (pos > 0 && ((unsigned char)s[pos] & 0xC0) == 0x80);
+    return pos;
+}
+
+int utf8_next(const char *s, int pos)
+{
+    int len = (int)strlen(s);
+    if (pos < 0) pos = 0;
+    if (pos >= len) return len;
+    do pos++; while (pos < len && ((unsigned char)s[pos] & 0xC0) == 0x80);
+    return pos;
+}
+
+static int is_word_sep(unsigned char c)
+{
+    return c == ' ' || c == '\t' || c == '/' || c == '\\' || c == '-' || c == '_' || c == '.' || c == ',';
+}
+
+int utf8_word_prev(const char *s, int pos)
+{
+    int len = (int)strlen(s);
+    if (pos > len) pos = len;
+    while (pos > 0 && is_word_sep((unsigned char)s[utf8_prev(s, pos)])) pos = utf8_prev(s, pos);
+    while (pos > 0 && !is_word_sep((unsigned char)s[utf8_prev(s, pos)])) pos = utf8_prev(s, pos);
+    return pos;
+}
+
+int utf8_word_next(const char *s, int pos)
+{
+    int len = (int)strlen(s);
+    if (pos < 0) pos = 0;
+    while (pos < len && is_word_sep((unsigned char)s[pos])) pos = utf8_next(s, pos);
+    while (pos < len && !is_word_sep((unsigned char)s[pos])) pos = utf8_next(s, pos);
+    return pos;
+}
+
+void edit_split_ext(void)
+{
+    edit_tail[0] = 0;
+    char *dot = strrchr(edit_buf, '.');
+    if (!dot || dot == edit_buf || !dot[1]) return;
+    static const char *const tar_ext[] = {".gz", ".xz", ".bz2", ".zst", ".lz", ".lzma"};
+    for (size_t k = 0; k < sizeof tar_ext / sizeof *tar_ext; k++) {
+        if (!strcasecmp(dot, tar_ext[k]) && dot - edit_buf > 4 &&
+            !strncasecmp(dot - 4, ".tar", 4) && dot - 4 != edit_buf) {
+            dot -= 4;
+            break;
+        }
+    }
+    snprintf(edit_tail, sizeof edit_tail, "%s", dot);
+    *dot = 0;
+}
+
+void edit_set_save_name(const char *name)
+{
+    edit_tail[0] = 0;
+    snprintf(edit_buf, sizeof edit_buf, "%s", name ? name : "");
+    edit_split_ext();
+    edit_cursor = (int)strlen(edit_buf);
+    edit_fresh = edit_buf[0] != 0;
+}
+
 void start_edit(int mode, uint32_t target, const char *initial, int swallow)
 {
     editing = mode; edit_target = target; swallow_key = swallow;
     edit_tail[0] = 0; edit_fresh = 0;
     snprintf(edit_buf, sizeof edit_buf, "%s", initial ? initial : "");
+    edit_cursor = (int)strlen(edit_buf);
     SDL_StartTextInput();
 }
 
@@ -19,6 +87,7 @@ static void start_path_edit(int mode)            /* where you are, marked: type 
     if (d != NONE) tree_path(&tree, d, p, sizeof p);
     start_edit(mode, NONE, p, 0);
     if (strcmp(edit_buf, "/") && strlen(edit_buf) + 1 < sizeof edit_buf) strcat(edit_buf, "/");
+    edit_cursor = (int)strlen(edit_buf);
     edit_fresh = 1;
 }
 
@@ -31,6 +100,7 @@ void start_goto(void)
     if (d != NONE) tree_path(&tree, d, p, sizeof p);
     start_edit(E_GOTO, NONE, p, 0);
     if (strcmp(edit_buf, "/") && strlen(edit_buf) + 1 < sizeof edit_buf) strcat(edit_buf, "/");
+    edit_cursor = (int)strlen(edit_buf);
     edit_fresh = 1;
 }
 
@@ -55,7 +125,11 @@ int ghost_shown(void)
 void ghost_name(void)                    /* the square follows what is typed */
 {
     if (ghost == NONE) return;
-    const char *nm = edit_buf[0] && !strchr(edit_buf, '/') ? edit_buf : "untitled";
+    char nm[NAME_MAX + 1];
+    if (edit_buf[0] && !strchr(edit_buf, '/'))
+        snprintf(nm, sizeof nm, "%s%s", edit_buf, edit_tail);
+    else
+        snprintf(nm, sizeof nm, "untitled%s", edit_tail);
     if (strcmp(nm, tree_name(&tree, ghost))) { tree_rename(&tree, ghost, nm); relayout_soon(); }
     save_confirm = 0;
 }
@@ -226,7 +300,7 @@ void save_pick(uint32_t i, int twice)
     if (ghost == NONE || i == NONE || i == ghost) return;
     if (tree.n[i].kind == K_DIR) { ghost_to(i); inspect(i); return; }
     ghost_to(tree.n[i].parent);
-    snprintf(edit_buf, sizeof edit_buf, "%s", tree_name(&tree, i));
+    edit_set_save_name(tree_name(&tree, i));
     ghost_name();
     inspect(i);
     if (twice) save_commit();
@@ -235,8 +309,11 @@ void save_pick(uint32_t i, int twice)
 void save_commit(void)
 {
     if (ghost == NONE) { say("Still reading the folders…"); return; }
-    const char *nm = edit_buf;
-    if (!nm[0] || !strcmp(nm, ".") || !strcmp(nm, "..")) { say("Type a name for the file first"); return; }
+    if (!edit_buf[0]) { say("Type a name for the file first"); return; }
+    char nm[NAME_MAX + 1];
+    if (strlen(edit_buf) + strlen(edit_tail) >= sizeof nm) { say("That name is too long"); return; }
+    snprintf(nm, sizeof nm, "%s%s", edit_buf, edit_tail);
+    if (!strcmp(nm, ".") || !strcmp(nm, "..")) { say("Type a name for the file first"); return; }
     if (strchr(nm, '/')) { say("A name can't contain /"); return; }
     uint32_t dir = tree.n[ghost].parent;
     char path[PATH_MAX], full[PATH_MAX];
@@ -346,6 +423,7 @@ void path_complete(void)
     if (strlen(edit_buf) + add + 1 >= sizeof edit_buf) return;
     strcat(edit_buf, common + pl);
     if (n == 1 && isdir) strcat(edit_buf, "/");
+    edit_cursor = (int)strlen(edit_buf);
     if (n > 1) sayf("%d match that: type more, then Tab again", n);
 }
 

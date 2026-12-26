@@ -403,6 +403,8 @@ void draw_labels(Mat4 vp)
     drive_labels(vp, 0);
 }
 
+static float draw_edit_text(float qx, float base_y, float caret_y, float caret_h, int px, float room);
+
 /* the text box: searching, renaming, going to a path; bx: its left edge, oy: lower than the top by this much */
 void draw_edit(float bx, float oy)
 {
@@ -434,19 +436,7 @@ void draw_edit(float bx, float oy)
     text_rect(bx, oy + 46, bw, 44, BG);
     float qx = text_draw(bx + 14, oy + 74, 16, what, PINK);
     float room = bx + bw - text_width(11, hint) - 24 - (qx + 4);
-    const char *shown = edit_buf;            /* too long: its end, where you're typing */
-    while (*shown && text_width(16, shown) > room - text_width(16, "…")) {
-        shown++;
-        while (((unsigned char)*shown & 0xC0) == 0x80) shown++;
-    }
-    if (shown != edit_buf) qx = text_draw(qx + 4, oy + 74, 16, "…", WHITE) - 4;
-    if (edit_fresh) {                        /* marked: the first key replaces it */
-        const uint8_t MARK[4] = {LC(LK_MARK), 255};
-        text_rect(qx + 2, oy + 57, text_width(16, shown) + 4, 24, MARK);
-    }
-    qx = text_draw(qx + 4, oy + 74, 16, shown, WHITE);
-    if ((SDL_GetTicks() / 500) % 2 == 0) text_rect(qx + 2, oy + 58, 2, 22, WHITE);
-    if (edit_tail[0]) text_draw(qx + 5, oy + 74, 16, edit_tail, DIM);
+    draw_edit_text(qx + 4, oy + 74, oy + 58, 22, 16, room);
     if (editing == E_BATCH) {                /* what they'd be called: the first few */
         char why[200];
         char **names = batch_names(edit_buf, why, sizeof why);
@@ -472,6 +462,68 @@ void draw_edit(float bx, float oy)
     text_draw(bx + bw - text_width(11, hint) - 12, oy + 74, 11, hint, DIM);
 }
 
+static float draw_edit_text(float qx, float base_y, float caret_y, float caret_h, int px, float room)
+{
+    int len = (int)strlen(edit_buf);
+    int cur = edit_cursor < 0 ? 0 : edit_cursor > len ? len : edit_cursor;
+    float tail_w = edit_tail[0] ? text_width(px, edit_tail) + 6 : 0;
+    float ell_w = text_width(px, "…");
+    float avail = room - tail_w;
+    if (avail < 40) avail = 40;
+
+    int v0 = 0, v1 = len;
+    if (text_width(px, edit_buf) > avail) {
+        char tmp[1024];
+        while (v0 < cur) {
+            int n = cur - v0;
+            if (n >= (int)sizeof tmp) n = (int)sizeof tmp - 1;
+            memcpy(tmp, edit_buf + v0, (size_t)n);
+            tmp[n] = 0;
+            if (text_width(px, tmp) <= avail - (v0 > 0 ? ell_w : 0) - ell_w) break;
+            v0 = utf8_next(edit_buf, v0);
+        }
+        v1 = cur;
+        float left_ell = v0 > 0 ? ell_w : 0;
+        while (v1 < len) {
+            int nxt = utf8_next(edit_buf, v1);
+            int n = nxt - v0;
+            if (n >= (int)sizeof tmp) break;
+            memcpy(tmp, edit_buf + v0, (size_t)n);
+            tmp[n] = 0;
+            float right_ell = nxt < len ? ell_w : 0;
+            if (text_width(px, tmp) > avail - left_ell - right_ell) break;
+            v1 = nxt;
+        }
+    }
+
+    char shown[1024], before[1024];
+    int sn = v1 - v0;
+    if (sn >= (int)sizeof shown) sn = (int)sizeof shown - 1;
+    memcpy(shown, edit_buf + v0, (size_t)sn);
+    shown[sn] = 0;
+    int bn = cur - v0;
+    if (bn < 0) bn = 0;
+    if (bn > sn) bn = sn;
+    memcpy(before, edit_buf + v0, (size_t)bn);
+    before[bn] = 0;
+
+    if (v0 > 0) qx = text_draw(qx, base_y, px, "…", WHITE);
+    float start_x = qx;
+    float shown_w = text_width(px, shown);
+    if (edit_fresh && sn > 0) {
+        const uint8_t MARK[4] = {LC(LK_MARK), 255};
+        text_rect(start_x - 2, caret_y - 1, shown_w + 4, caret_h + 2, MARK);
+    }
+    qx = text_draw(start_x, base_y, px, shown, WHITE);
+    if (!edit_fresh && ((SDL_GetTicks() - edit_blink_at) / 500) % 2 == 0) {
+        float cx = start_x + text_width(px, before);
+        text_rect(cx - 1, caret_y, 2, caret_h, WHITE);
+    }
+    if (v1 < len) qx = text_draw(qx, base_y, px, "…", WHITE);
+    if (edit_tail[0]) text_draw(qx + 4, base_y, px, edit_tail, DIM);
+    return qx;
+}
+
 /* the address at the top: click it (or Ctrl+L) and type where to go, there */
 float addr_x0, addr_x1;
 
@@ -483,20 +535,7 @@ static void draw_address_edit(void)
     text_rect(x0 - 1, 4, w + 2, 26, EDGE);
     text_rect(x0, 5, w, 24, BG);
     float hw = text_width(11, hint), room = w - 16 - (hw + 40 < w / 2 ? hw + 16 : 0);
-    const char *shown = edit_buf;            /* too long: its end, where you're typing */
-    while (*shown && text_width(14, shown) > room - text_width(14, "…")) {
-        shown++;
-        while (((unsigned char)*shown & 0xC0) == 0x80) shown++;
-    }
-    float qx = addr_x0;
-    if (shown != edit_buf) qx = text_draw(qx, 23, 14, "…", WHITE);
-    if (edit_fresh) {                        /* marked: the first key replaces it */
-        const uint8_t MARK[4] = {LC(LK_MARK), 255};
-        text_rect(qx - 2, 8, text_width(14, shown) + 4, 18, MARK);
-    }
-    qx = text_draw(qx, 23, 14, shown, WHITE);
-    if ((SDL_GetTicks() / 500) % 2 == 0) text_rect(qx + 1, 8, 2, 18, WHITE);
-    if (edit_tail[0]) text_draw(qx + 4, 23, 14, edit_tail, DIM);
+    draw_edit_text(addr_x0, 23, 8, 18, 14, room);
     if (hw + 40 < w / 2) text_draw(x0 + w - hw - 10, 22, 11, hint, DIM);
 }
 
